@@ -1,9 +1,10 @@
 # stonesoup-bridge Specification
 
 ## Purpose
-Optional Rust-to-Python bridge, built on PyO3, for instantiating and calling Stone Soup tracking components from Rust, including GIL management and conversion between Rust (nalgebra) types and Stone Soup's numpy/State objects. It exposes Stone Soup's JPDA, MHT, IMM, and Gaussian Mixture PHD algorithms as reference implementations and operational fallbacks, and sits behind the `stonesoup` Cargo feature so that the Rust-native tracking algorithms compile and run without Python or Stone Soup installed.
+Optional Rust-to-Python bridge, built on PyO3, for instantiating and calling Stone Soup tracking components from Rust, including GIL management and conversion between Rust (nalgebra) types and Stone Soup's numpy/State objects. It exposes Stone Soup's JPDA and Gaussian Mixture PHD algorithms as reference implementations and operational fallbacks, and sits behind the `stonesoup` Cargo feature so that the Rust-native tracking algorithms compile and run without Python or Stone Soup installed.
 
 ## Requirements
+
 ### Requirement: PyO3 bridge to Stone Soup
 The system SHALL provide a Rust-to-Python bridge via PyO3 that can instantiate and call Stone Soup tracking components (filters, data associators, hypothesisers, trackers) from Rust code. The bridge SHALL handle Python GIL management and type conversion between Rust types and Stone Soup's numpy/State objects.
 
@@ -14,17 +15,6 @@ The system SHALL provide a Rust-to-Python bridge via PyO3 that can instantiate a
 #### Scenario: Pass measurements to Stone Soup
 - **WHEN** Rust provides a set of detections as nalgebra vectors
 - **THEN** the bridge SHALL convert them to Stone Soup `Detection` objects with appropriate `StateVector` and `CovarianceMatrix` and pass them to the Stone Soup component
-
-### Requirement: Stone Soup algorithm access
-The system SHALL expose the following Stone Soup algorithms via the bridge: Joint Probabilistic Data Association (JPDA), Multi-Hypothesis Tracking (MHT), Interacting Multiple Model (IMM) filter, and Gaussian Mixture PHD filter. These serve as reference implementations and operational fallbacks until Rust-native versions exist.
-
-#### Scenario: IMM filter for maneuvering target
-- **WHEN** a target transitions between constant velocity and coordinated turn maneuvers
-- **THEN** the IMM filter accessed via Stone Soup SHALL maintain multiple model hypotheses and correctly adapt the blended state estimate as the target maneuvers
-
-#### Scenario: MHT for ambiguous associations
-- **WHEN** multiple detections fall within the gates of multiple tracks creating association ambiguity
-- **THEN** the MHT accessed via Stone Soup SHALL maintain a hypothesis tree and defer hard association decisions over a configurable sliding window
 
 ### Requirement: Graceful degradation without Python
 The system SHALL compile and run without Python/Stone Soup installed, with the bridge module disabled via a Cargo feature flag (`stonesoup`). Core tracking functionality (KF, EKF, UKF, Hungarian) SHALL work without the Python dependency.
@@ -295,3 +285,14 @@ The required optional-runtime lane SHALL execute every new JPDA and GM-PHD refer
 #### Scenario: Required tests cannot disappear
 - **WHEN** a required reference test is missing, ignored, renamed without a manifest update, fails, or executes zero assertions because its dependencies are absent
 - **THEN** the lane fails rather than treating a dependency skip or dispatch double as algorithm verification
+
+### Requirement: Stone Soup reference algorithm access
+The system SHALL expose the following Stone Soup algorithms via the bridge: Joint Probabilistic Data Association (JPDA) and Gaussian Mixture PHD filter. These serve as reference implementations and operational fallbacks until Rust-native versions exist. The bridge SHALL NOT expose, or claim to provide, a Stone Soup Multi-Hypothesis Tracking or Interacting Multiple Model reference. Native capabilities own those contracts: `mht-tracking` and `imm-estimation`.
+
+#### Scenario: Supported reference algorithms
+- **WHEN** the optional bridge is enabled and the host supplies supported linear-Gaussian components
+- **THEN** executable JPDA association and GM-PHD scan references are available through the bridge, with behaviour defined by the JPDA and GM-PHD reference requirements
+
+#### Scenario: No bridge MHT or IMM reference
+- **WHEN** a caller needs multi-hypothesis tracking or interacting-multiple-model estimation
+- **THEN** the bridge offers no Stone Soup MHT or IMM entry point and makes no MHT or IMM reference claim; the native MHT tracking and IMM estimation capabilities define those contracts
