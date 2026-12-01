@@ -223,7 +223,7 @@
 
 ## 7. Archive handoff
 
-- [ ] 7.1 In the archive/sync PR, before running `openspec archive resolve-stonesoup-mht-imm-claims`, hand-edit the Purpose at `openspec/specs/stonesoup-bridge/spec.md:4` to the JPDA/GM-PHD text recorded in design.md Decision 3. This edit is needed because OpenSpec ignores a delta Purpose for an existing spec.
+- [x] 7.1 In the archive/sync PR, before running `openspec archive resolve-stonesoup-mht-imm-claims`, hand-edit the Purpose at `openspec/specs/stonesoup-bridge/spec.md:4` to the JPDA/GM-PHD text recorded in design.md Decision 3. This edit is needed because OpenSpec ignores a delta Purpose for an existing spec.
   - **Verify before archiving:** `openspec/specs/stonesoup-bridge/spec.md:4` names neither MHT nor IMM, and `openspec validate --all --strict` passes.
 
 **Archive-PR acceptance (checked after `openspec archive`; not a tracked task):**
