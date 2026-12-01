@@ -19,4 +19,4 @@
 
 ## 4. Follow-on (deferred)
 
-- [ ] 4.1 Drop in a trained `imm_mode_classifier.onnx` and record a representative analytic-vs-learned A/B (gated on the GPU training run — `flight-data-training-pipeline` tasks 6.8 / 8.5).
+- [x] 4.1 ~~Drop in a trained `imm_mode_classifier.onnx` and record a representative analytic-vs-learned A/B (gated on the GPU training run — `flight-data-training-pipeline` tasks 6.8 / 8.5).~~ **Deferred** 2026-12-01 by maintainer decision: this change is archived with the trained-classifier A/B carried by `flight-data-training-pipeline` tasks 6.8 and 8.5. Its analytic comparator is re-baselined by `correct-native-imm-mode-policies`, which deliberately changes classical IMM results (F1–F8).
