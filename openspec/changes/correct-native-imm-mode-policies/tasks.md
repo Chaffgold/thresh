@@ -220,7 +220,7 @@ Every `openspec` command below uses OpenSpec 1.13.2, the CI pin: `openspec --ver
     - `harness_*` self-tests cover truth geometry, determinism, a hand-computed NIS, bound boundaries, the strict CV-largest rule, and a pinned stream of the first deviates for seed 0;
     - a one-off check confirms that `ChaCha12Rng::seed_from_u64` reproduces rand 0.9 `StdRng`'s deviates for seeds 0–9. Record it in the test documentation;
     - `git diff Cargo.lock` shows new dependency edges and no new package entries.
-- [ ] 12.2 Obtain maintainer approval of the fixed values listed in design Decision 13 under "Fixed values not stated in the preregistration", before any pin is measured. Record the approver, the date and the PR comment link in Decision 13 under "Maintainer approval".
+- [x] 12.2 Obtain maintainer approval of the fixed values listed in design Decision 13 under "Fixed values not stated in the preregistration", before any pin is measured. Record the approver and the date in Decision 13 under "Maintainer approval". Approved by the maintainer on 2026-12-05 in the planning session.
   - **Verify:** Decision 13 cites the approval, and its date precedes the measurement run of 12.3.
 - [ ] 12.3 Run the criterion on the final code and record the table. Add the 12 pin tests `current_policy_maneuvering_<bank>_<altitude>m_<rate>`, each asserting the measured P1–P4 verdicts.
   - **Verify:**
@@ -253,7 +253,7 @@ Every `openspec` command below uses OpenSpec 1.13.2, the CI pin: `openspec --ver
   - at `design.md:98`, `:159` and `:224-228`, and at `TRAINING.md:172`: D-C's comparator note, plus each line's own clause from Decision 15;
   - at `design.md:444-446`, where the 0.890 MOTA and 20.6 m MOTP comparators actually appear: the comparator note, recorded as an extension beyond D-C's list.
 
-  In the PR description, state that D-C's cited lines do not contain the comparators, and ask the maintainer to confirm the two extensions (this note and the `:133` edit of 14.1) and the per-line clauses.
+  In the PR description, state that D-C's cited lines do not contain the comparators, and list the two extensions (this note and the `:133` edit of 14.1), which the maintainer approved on 2026-12-05, together with the per-line clauses.
   - **Verify:** the diff shows only these edits and the `:133` edit; the checked state of 6.8 is unchanged; the historical numbers remain, including the completed 9.4 (`tasks.md:103`).
 - [ ] 14.3 Check whether PR #173 (archive `learned-imm-tracker-integration`) has merged. If it has, rebase onto it. If not, leave that change untouched and record its status in design.md Decision 15.
   - **Verify:** `openspec list` matches the recorded status.

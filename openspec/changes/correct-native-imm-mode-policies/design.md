@@ -293,7 +293,7 @@ The spec keeps rate semantics unspecified. The three `current_policy_f7_*` tests
 
 **Not tuned to the criterion.** At the criterion's 100 m/s, with P0 velocity variance 25, it is never active. The criterion sees no change.
 
-**Status.** The rule was not part of the prototype. Its effect is measured on the verifier's hover scenarios (0, 0.5 and 2 m/s in `cv_ctrv(1, 5, 0.5)`), on the stationary-target eval test (`crates/thresh/src/eval_harness.rs:367-397`, MOTA > 0.95) and on the zero-velocity adapter tests (`src/imm_adapter.rs:280-298`). It is pinned as characterisation. Low-speed behaviour stays unspecified in `imm-estimation`.
+**Status.** The rule was not part of the prototype. The maintainer confirmed the rule, with its fallback, on 2026-12-05. Its effect is measured on the verifier's hover scenarios (0, 0.5 and 2 m/s in `cv_ctrv(1, 5, 0.5)`), on the stationary-target eval test (`crates/thresh/src/eval_harness.rs:367-397`, MOTA > 0.95) and on the zero-velocity adapter tests (`src/imm_adapter.rs:280-298`). It is pinned as characterisation. Low-speed behaviour stays unspecified in `imm-estimation`.
 
 **Pre-declared fallback, applied without tuning:** if the rule makes any of those tests fail, keep only the birth rule, pin the measured low-speed ω as a documented limitation, and record the outcome here.
 
@@ -381,7 +381,7 @@ It keeps the nalgebra-and-std independence check.
 - **Geometry:** a counter-clockwise turn (positive ω), starting at the origin.
 - **Scoring:** μ is the posterior after scan k's update. CV-largest is strict, so ties fail. NIS uses the c-weighted predicted combined estimate. RMSE uses the posterior combined estimate. The RMSE bound is the literal 17.32. Noise-free NIS and RMSE are informational.
 
-**Maintainer approval.** The verifier required these fixed values to carry a recorded reason and maintainer approval. The reasons are above. Approval is not yet recorded: D-A approves committing the harness with the preregistered values unchanged, but not these values, which the planning brief left as agent decisions. Approval is requested in the implementation PR, and the approver, date and PR comment link are recorded here before the pins are measured (task 12.2).
+**Maintainer approval.** The verifier required these fixed values to carry a recorded reason and maintainer approval. The reasons are above. D-A approved committing the harness with the preregistered values unchanged, but not these values, which the planning brief left as agent decisions. **Approved by the maintainer on 2026-12-05**, in the planning session, after the artifacts were committed and before any pin was measured (task 12.2). The approval covered every value listed above and was given with the ChaCha8 sensitivity (6/12) disclosed.
 
 **Disclosed sensitivity.** These were verifier diagnostics on copies of the stage-4b code:
 - `ChaCha8Rng` with the same seeds gave 6/12: B2/*/0.15 flipped to pass, and B1's seeded P1 reached 10/10.
@@ -440,11 +440,11 @@ All edits land in this change's PR.
 - `design.md:224-228`: the core `ImmFilter` was later changed by `correct-native-imm-mode-policies`, and two `imm::tests` assertions were corrected; "passes verbatim" describes 6.7 when it was completed.
 - `TRAINING.md:172`: "passing IMM tests" means the suite in force, and "no worse than analytic" compares against the post-change analytic baseline.
 
-**Placement found in review, flagged for the maintainer.** D-C's cited lines do not contain the comparator numbers. In `flight-data-training-pipeline` they appear at `design.md:444-446`, in the pending 6.8 text (covered by its reword), and in the completed 9.4 (`tasks.md:103`). The eval report's table (`docs/eval/flight-data-training-pipeline.md:32-34`) is labelled pre-fix by task 13.1. Two edits therefore go beyond D-C's list:
+**Placement found in review, approved by the maintainer.** D-C's cited lines do not contain the comparator numbers. In `flight-data-training-pipeline` they appear at `design.md:444-446`, in the pending 6.8 text (covered by its reword), and in the completed 9.4 (`tasks.md:103`). The eval report's table (`docs/eval/flight-data-training-pipeline.md:32-34`) is labelled pre-fix by task 13.1. Two edits therefore go beyond D-C's list:
 - one further dated comparator note at `design.md:444-446`;
 - the in-place edit of `spec.md:133`.
 
-The completed 9.4 stays as a historical record. The PR description asks the maintainer to confirm both extensions and the per-line clauses above, rather than re-targeting D-C silently.
+The completed 9.4 stays as a historical record. The maintainer approved both extensions on 2026-12-05, in the planning session. The PR description lists them and the per-line clauses above, so the extension of D-C is visible in review rather than silent.
 
 **Left unchanged:** `spec.md:134` already reads relationally.
 
@@ -512,7 +512,7 @@ Tests follow phase-helper decomposition, with SonarCloud S3776 ≤ 15 (CLAUDE.md
 **Criterion.**
 - **[Final verdicts differ from the prototype's 3/12]** → Pins are measured on the final code, with stage 4b as evidence only. If all 12 configurations pass, implementation stops for a maintainer decision.
 - **[Pins depend on the noise stream]** → Exact crate pins, a stream self-test and the disclosed ChaCha8 sensitivity (6/12). B2/0.15's one-seed margin is stated.
-- **[The harness's fixed values are not yet maintainer-approved]** → Approval is obtained and recorded in Decision 13 before the pins are measured (task 12.2).
+- **[The harness's fixed values were not preregistered]** → The maintainer approved them on 2026-12-05, before any pin was measured; recorded in Decision 13 (task 12.2).
 
 **Behaviour.**
 - **[Behaviour changes for every IMM and CTRV/CT user: gating, posteriors, altitude, model numbers]** → A BREAKING behaviour entry in the CHANGELOG, dated re-baselines, and existing tracker tests run unmodified. If one fails, implementation stops and records it, because the tracker stays untouched.
