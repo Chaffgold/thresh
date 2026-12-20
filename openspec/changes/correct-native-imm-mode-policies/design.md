@@ -188,7 +188,7 @@ See `proposal.md` for motivation and scope.
 - Components outside the common state are never mixed across modes.
 - A bank whose modes share such a component is therefore not the full-state textbook IMM, and those components lack the between-mode spread. Examples are CA+CA, and CTRV ω against CT ω in B2.
 - A verifier probe used a CA(1)+CA(3) bank with Π = [[0.9, 0.1], [0.2, 0.8]] and μ = [0.6, 0.4]. Mode 0's acceleration was [1.077, 0.500, 0.000] with var(ax) 0.325. Full-state mixing gives [0.613, 0.565, 0.039] with var(ax) 1.358.
-- The spec lists shared-component mixing as unspecified. A characterisation test pins the measured behaviour beside the full-state value.
+- The spec lists shared-component mixing as unspecified. The committed characterisation test `current_policy_shared_acceleration_is_not_mixed_across_modes` uses the worked CA estimate and a second CA estimate at the worked CV common moments with acceleration [−0.5, 1, 0.2]. It pins mode 1's carried acceleration [1.4705069124, 0.5, 0] with var(ax) 0.9998148187, beside the full-state value [1.2419354839, 0.5645161290, 0.0258064516] with var(ax) 1.5785639958.
 
 **Alternatives considered:**
 - **K = 0 augmentation:** each destination keeps its own marginal of the extras, uncorrelated with the common block. The prototype diagnostic gave the same verdict pattern (B2 noise-free P1 0.1658 against 0.1906). It was rejected because the update would then not equal the full-state Kalman update.

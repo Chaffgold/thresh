@@ -96,6 +96,19 @@ mathematics. In the common state `[x, vx, y, vy, z, vz]` (m, m/s):
   `x = Σ_j μ⁺_j x_j`, `P = Σ_j μ⁺_j [P_j + (x_j − x)(x_j − x)ᵀ]` under
   whichever mode probabilities are in effect, including probabilities
   supplied by the learned classifier.
+- **Components outside the common state are carried.** Interaction and the
+  measurement update carry each mode's acceleration, turn rate or ballistic
+  coefficient from its own estimate through
+  `StateMapping::from_common_with_prior`, a conditional Gaussian regression
+  on the mode's prior (its pre-mixing estimate at interaction, its
+  prediction at the update). Fixed initial values (acceleration 0 with
+  variance 100 (m/s²)², turn rate 0 with variance 1 (rad/s)², the configured
+  ballistic coefficient) are used only at construction. For a mode whose
+  state contains every common component (CA, the vertical CT, Reentry7) the
+  common block is exactly the new common moments, and with the default EKF
+  leaf the update equals the Kalman update of the full state. A
+  caller-supplied mapping that does not override the method keeps the old
+  reset.
 - **Vertical channel of the preset turn modes.** In `ImmConfig::cv_ctrv` and
   `ImmConfig::cv_ca_ctrv_ct`, each turn mode is a planar CTRV or coordinated
   turn extended by `models::vertical_cv::VerticalCv`, so it carries its own
@@ -120,9 +133,13 @@ them deliberately:
   gating (currently the prior `μ`);
 - mode-probability propagation when a prediction is not followed by an
   update (currently left unchanged);
-- the reconstruction of a mode's own state from common-state moments,
-  including components outside the common state such as acceleration
-  (currently mean 0, variance 100 (m/s²)²) and turn rate;
+- whether components outside the common state that two modes share in
+  meaning (two CA modes' accelerations, CTRV's and CT's turn rates) are mixed
+  across modes, as a full-state IMM would; the library carries each mode's
+  own and does not mix them;
+- for CTRV, the moment approximation of speed and heading (the library
+  linearises at the prior mean) and how correlated components are carried
+  through it;
 - the common-state representation of a caller-assembled mode whose state
   lacks common-state components, such as the planar `CtrvMapping` and
   `CtMapping`, which still write `z = vz = 0` with variance 100 and are valid

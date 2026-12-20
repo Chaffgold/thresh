@@ -54,17 +54,17 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
 
 ## 3. F1: carry mode-specific components
 
-- [ ] 3.1 Add the provided method `StateMapping::from_common_with_prior`. Its default calls `from_common`. Add the private conditional-regression helper and augmented-form implementations for `CvMapping`, `CaMapping`, `CtrvMapping`, `CtMapping`, `CtrvVerticalMapping`, `CtVerticalMapping` and `Reentry7Mapping` (design Decision 4). Follow the phase-helper rule.
+- [x] 3.1 Add the provided method `StateMapping::from_common_with_prior`. Its default calls `from_common`. Add the private conditional-regression helper and augmented-form implementations for `CvMapping`, `CaMapping`, `CtrvMapping`, `CtMapping`, `CtrvVerticalMapping`, `CtVerticalMapping` and `Reentry7Mapping` (design Decision 4). Follow the phase-helper rule.
   - **Verify:** unit tests show:
     - every library mapping round-trips its prior within the verification tolerance (atol 1e-10 + rtol 1e-9) when the common moments are unchanged;
     - a CA update through the rule equals the 9-D Kalman update within 1e-10 + 1e-9·|ref|;
     - a CTRV turn rate uncorrelated with the common components is unchanged by an update;
     - a caller-style mapping without an override keeps its reset.
-- [ ] 3.2 Use the method in `interaction_step`, with the pre-mixing estimate as the prior, and in the update, with the predicted estimate as the prior. Call `from_common` only at construction. Rewrite the rustdoc that becomes false: `src/imm.rs:442-443`, `:776-777`, `:792-795`, `:894-895` and `:1035-1039`.
+- [x] 3.2 Use the method in `interaction_step`, with the pre-mixing estimate as the prior, and in the update, with the predicted estimate as the prior. Call `from_common` only at construction. Rewrite the rustdoc that becomes false: `src/imm.rs:442-443`, `:776-777`, `:792-795`, `:894-895` and `:1035-1039`.
   - **Verify:** `cargo test -p thresh-filter --lib` passes, except the two tests handled in 3.6. The 46 pre-existing `imm_reference` tests pass unedited, and the target passes 50/50 (with the four tests of 1.3).
-- [ ] 3.3 Add a specified carried-component path to `tests/support/imm_oracle.rs`: augmented coordinates by selector, then the conditional regression. Keep it independent of production code.
+- [x] 3.3 Add a specified carried-component path to `tests/support/imm_oracle.rs`: augmented coordinates by selector, then the conditional regression. Keep it independent of production code.
   - **Verify:** new oracle phase tests reproduce the conditional moments of a hand-built 2+1-dimensional case; `oracle_source_imports_only_nalgebra_and_std` passes.
-- [ ] 3.4 Re-home the five `current_policy_f1_*` tests into `imm_reference` under the names in design Decision 12, with oracle or hand expectations. Add these `imm_reference` tests, with a manifest line each:
+- [x] 3.4 Re-home the five `current_policy_f1_*` tests into `imm_reference` under the names in design Decision 12, with oracle or hand expectations. Add these `imm_reference` tests, with a manifest line each:
   - `native_interaction_cv_ca_asymmetric_ca_leaf_follows_conditional_rule`;
   - `native_ctrv_uncorrelated_turn_rate_kept_by_interaction_and_update`: a `cv_ctrv` bank whose vertical CTRV mode moves at 100 m/s, with small velocity variances so that its speed is identifiable, is set through `set_x`/`set_p` to ω = 0.1 with variance 0.01 and zero cross-covariance. One `interaction_step` under the preset's Π, then one update with no prediction, each leaves ω's mean and variance unchanged within tolerance;
   - `native_construction_is_the_only_reset`, in two steps. First, after construction of a `cv_ca_ctrv_ct` bank and of a caller-assembled CA + Reentry7 bank from a moving common estimate, assert the birth values: CA acceleration 0 with variance 100, CTRV and CT ω 0 with variance 1, and Reentry7's configured β and variance. Second, overwrite the extras with non-birth values, uncorrelated with the common block: a = [1.5, 0.5, 0] with variance 0.3, ω = 0.1 with variance 0.01, and β different from β_init. Run one Π = I interaction and one update with no prediction, and assert that the overwritten values persist. A re-creation would reinstall the birth values and fail, which is why the overwrite comes first.
@@ -74,15 +74,15 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
     - the identity cycle gives μ⁺ = [0.866616032108139, 0.13338396789186124] within tolerance;
     - every spec scenario under "Mode-specific state components", "Conditional regression for linear-selection modes", "Linear-selection round trip and full-state Kalman update" and "Carried components of speed-and-heading modes" maps to a named `imm_reference` test, including "Turn rate uncorrelated with the common components is kept" and "Construction is the only reset", and passes;
     - the checker passes.
-- [ ] 3.5 Re-target `current_policy_f3_*`, `current_policy_f4_*` (two tests), `current_policy_f5_*` and `current_policy_f6_*` to CV+CV banks, pinned through the oracle's current-policy layer, so they no longer depend on F1. Add `current_policy_shared_acceleration_is_not_mixed_across_modes`. It pins a CA(1)+CA(3) bank's mixed acceleration, with the full-state IMM value recorded beside it. Update the manifest.
+- [x] 3.5 Re-target `current_policy_f3_*`, `current_policy_f4_*` (two tests), `current_policy_f5_*` and `current_policy_f6_*` to CV+CV banks, pinned through the oracle's current-policy layer, so they no longer depend on F1. Add `current_policy_shared_acceleration_is_not_mixed_across_modes`. It pins a CA(1)+CA(3) bank's mixed acceleration, with the full-state IMM value recorded beside it. Update the manifest.
   - **Verify:** `cargo test -p thresh-filter --test imm_current_policy` and the checker pass.
-- [ ] 3.6 Handle the two `imm::tests` tests as described in design Decision 11, recording each reason in the test's comment:
-  - correct `cv_ca_straight_line_cv_dominant` in place;
+- [x] 3.6 Handle the two `imm::tests` tests as described in design Decision 11, recording each reason in the test's comment:
+  - correct `cv_ca_straight_line_cv_dominant` in place; _renamed `cv_ca_straight_line_tighter_model_dominant`, because the old name asserts what the correction falsifies; with acceleration carried, CA dominates `cv_ca(5, 1)` (μ_CA ≈ 0.74 after 20 scans) and CV dominates `cv_ca(1, 5)` (μ_CV ≈ 0.97); the assertion is "dominant" (> 0.5) both ways, with no threshold tuned to these values;_
   - move `cv_ctrv_mode_switching_on_maneuver` to `tests/imm_current_policy.rs` as `current_policy_cv_ctrv_turn_raises_ctrv_probability`, rewritten as Decision 11 describes. Its doc comment states that it characterises the preset's maneuvering response, which `imm-estimation` lists as unspecified. Add its manifest line.
   - **Verify:**
     - `cargo test -p thresh-filter --lib` passes, and the diff of `cv_ca_straight_line_cv_dominant` shows only the recorded correction;
     - `cargo test -p thresh-filter --test imm_current_policy` and the checker pass.
-- [ ] 3.7 Update the README: move carried components to the specified list, and add the shared-component limitation to "Not specified".
+- [x] 3.7 Update the README: move carried components to the specified list, and add the shared-component limitation to "Not specified".
   - **Verify:** checked by review, and the doc build passes.
 
 ## 4. F4 and LL-SHIFT: one exclusion predicate, exact posterior

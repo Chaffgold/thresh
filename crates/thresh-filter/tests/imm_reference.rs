@@ -13,8 +13,10 @@
 //! Scope: every native test here uses a configuration whose outputs depend on
 //! no listed unspecified policy — floor 0; every predicted probability above
 //! 1e-12 at every asserted cycle, except the declared zero-destination case;
-//! no dependence on CA reconstruction; no coasting; and a non-identity
-//! transition matrix only at dt = 1. Behaviour under the unspecified
+//! components outside the common state carried by the specified conditional
+//! regression (CA, and CTRV only through the clause that holds for any
+//! moment approximation); no coasting; and a non-identity transition matrix
+//! only at dt = 1. Behaviour under the unspecified
 //! policies is pinned in the separate current-policy characterisation target,
 //! which this target never references.
 //!
@@ -25,24 +27,31 @@
 mod support;
 
 use nalgebra::{DMatrix, DVector, SymmetricEigen};
-use thresh_filter::imm::{ImmConfig, ImmFilter, ImmLeafKind, StateMapping};
+use thresh_core::orbital::GravityModel;
+use thresh_filter::imm::{
+    CaMapping, ImmConfig, ImmFilter, ImmLeafKind, ImmStepResult, Reentry7Mapping, StateMapping,
+};
+use thresh_filter::models::ballistic_reentry::BallisticReentry;
+use thresh_filter::models::ca::ConstantAcceleration;
 
 use support::imm_fixtures::{
     ATOL, CycleRecord, ELAPSED_TIMES, END_TO_END_CYCLES, PROBABILITY_SUM_TOL, RTOL, Residual,
-    SIGMA_A_MODE_1, SIGMA_A_MODE_2, assert_close, assert_gaussian_close, assert_matrix_close,
-    assert_predicted_probabilities_above_bound, assert_probabilities_sum_to_one,
-    assert_slice_close, assert_vector_close, measurement_sequence, mu_worked, native_cv_bank,
-    native_cv_ca_bank, native_cv_cv_bank, native_leaf, native_step, oracle_cv_ca_modes,
-    oracle_cv_cv_modes, pi_asymmetric, pi_identity, pi_symmetric, pi_zero_destination,
-    position_observation, ratio, rational_vector, run_cv_cv_end_to_end, underflow_sequence,
-    worked_ca_common, worked_ca_leaf, worked_cv_ca_leaves, worked_cv_cv_leaves, worked_cv_leaf,
-    worked_measurement, zero_destination_exact_mean,
+    SIGMA_A_MODE_1, SIGMA_A_MODE_2, SIGMA_J, assert_close, assert_gaussian_close,
+    assert_matrix_close, assert_predicted_probabilities_above_bound,
+    assert_probabilities_sum_to_one, assert_slice_close, assert_vector_close, measurement_sequence,
+    mu_worked, native_cv_bank, native_cv_ca_bank, native_cv_cv_bank, native_leaf, native_step,
+    oracle_cv_ca_modes, oracle_cv_cv_modes, pi_asymmetric, pi_identity, pi_symmetric,
+    pi_zero_destination, position_measurement, position_observation, ratio, rational_vector,
+    run_cv_cv_end_to_end, underflow_sequence, worked_ca_common, worked_ca_leaf,
+    worked_cv_ca_leaves, worked_cv_cv_leaves, worked_cv_leaf, worked_measurement,
+    zero_destination_exact_mean,
 };
 use support::imm_oracle::{
-    Gaussian, LinearMode, Measurement, MixedEstimate, ca_common_selector, ca_process_noise,
-    ca_transition, combine, common_marginals, cv_process_noise, cv_transition,
-    gaussian_log_likelihood, joseph_update, log_det_spd, mix_common, mix_destination,
-    mixing_weights, mode_posterior, predict_common, predicted_mode_probabilities, specified_cycle,
+    CA_ACCEL_INDICES, Gaussian, LinearMode, Measurement, MixedEstimate, SpecifiedCycle,
+    ca_common_selector, ca_process_noise, ca_transition, carry_extras, combine, common_marginals,
+    condition_on_common, cv_process_noise, cv_transition, gaussian_log_likelihood, joseph_update,
+    log_det_spd, mix_common, mix_destination, mixing_weights, mode_posterior, predict_common,
+    predicted_mode_probabilities, specified_cycle,
 };
 
 /// Worked CV log-likelihood ℓ_CV (`imm-estimation`, worked constant-velocity mode).
@@ -1275,4 +1284,300 @@ fn native_presets_keep_parameters_and_mode_order() {
     let dims: Vec<usize> = ctrv_preset.models.iter().map(|m| m.state_dim()).collect();
     assert_eq!(dims, [6, 7]);
     assert_eq!(probe_common(ctrv_preset.mappings[1].as_ref()), commons[2]);
+}
+
+// ---------------------------------------------------------------------------
+// 7. Carried components outside the common state (F1)
+// ---------------------------------------------------------------------------
+
+/// Posterior of two independent single-model filters on the worked CV and
+/// CA estimates (Π = I): the CA mode predicted from its own 9-D estimate.
+const MU_IDENTITY_OWN_STATE: [f64; 2] = [0.866616032108139, 0.13338396789186124];
+
+#[test]
+fn oracle_phase_conditional_regression_matches_hand_case() {
+    // 2 + 1 dimensions: common components 0 and 1, other component 2.
+    // A_cc = diag(4, 1) and A_ec = [2, 1/2], so K = [1/2, 1/2].
+    let mut cov = DMatrix::from_diagonal(&DVector::from_column_slice(&[4.0, 1.0, 3.0]));
+    for (i, j, v) in [(0, 2, 2.0), (1, 2, 0.5)] {
+        cov[(i, j)] = v;
+        cov[(j, i)] = v;
+    }
+    let prior = Gaussian::new(&[1.0, 2.0, 3.0], cov);
+    let p0 = DMatrix::from_diagonal(&DVector::from_column_slice(&[2.0, 0.5]));
+    let common = Gaussian::new(&[3.0, 1.0], p0);
+    let got = condition_on_common(&prior, &[0, 1], &[2], &common);
+    // e0 = 3 + (3 − 1)/2 + (1 − 2)/2 = 7/2; cross = K P0 = [1, 1/4];
+    // var = 3 + K (P0 − A_cc) Kᵀ = 3 − 1/2 − 1/8 = 19/8.
+    let mut expected =
+        DMatrix::from_diagonal(&DVector::from_column_slice(&[2.0, 0.5, ratio(19, 8)]));
+    for (i, j, v) in [(0, 2, 1.0), (1, 2, 0.25)] {
+        expected[(i, j)] = v;
+        expected[(j, i)] = v;
+    }
+    let expected = Gaussian::new(&[3.0, 1.0, 3.5], expected);
+    assert_gaussian_close(Residual::OracleVsHand, "2+1 regression", &got, &expected);
+}
+
+#[test]
+fn oracle_phase_conditional_regression_drops_gain_for_singular_common_block() {
+    // A_cc = diag(4, 0) is not positive definite, so K = 0: the other
+    // component keeps its prior marginal, with zero cross-covariance.
+    let mut cov = DMatrix::from_diagonal(&DVector::from_column_slice(&[4.0, 0.0, 3.0]));
+    cov[(0, 2)] = 2.0;
+    cov[(2, 0)] = 2.0;
+    let prior = Gaussian::new(&[1.0, 2.0, 3.0], cov);
+    let common = Gaussian::new(&[3.0, 1.0], DMatrix::identity(2, 2));
+    let got = condition_on_common(&prior, &[0, 1], &[2], &common);
+    let mut expected = DMatrix::identity(3, 3);
+    expected[(2, 2)] = 3.0;
+    let expected = Gaussian::new(&[3.0, 1.0, 3.0], expected);
+    assert_gaussian_close(Residual::OracleVsHand, "singular A_cc", &got, &expected);
+}
+
+/// The worked measurement expressed in the CA state: `H·S` with the CA
+/// common selector `S`.
+fn worked_measurement_in_ca_state() -> Measurement {
+    let w = worked_measurement();
+    Measurement {
+        h: &w.h * ca_common_selector(),
+        ..w
+    }
+}
+
+/// One native worked CV+CA step under `pi`, checked against the specified
+/// oracle cycle: posterior, every leaf in its own state, and the combined
+/// estimate.
+fn check_native_worked_cv_ca_cycle(
+    label: &str,
+    pi: &DMatrix<f64>,
+) -> (ImmFilter, ImmStepResult, SpecifiedCycle) {
+    let m = worked_measurement();
+    let oracle = specified_cycle(
+        &oracle_cv_ca_modes(1.0),
+        &worked_cv_ca_leaves(),
+        &mu_worked(),
+        pi,
+        &m,
+    );
+    assert_predicted_probabilities_above_bound(label, &oracle.c);
+    let mut bank = native_cv_ca_bank(pi, &mu_worked(), 0.0);
+    let result = native_step(&mut bank, 1.0, &m);
+    assert_probabilities_sum_to_one(&format!("{label} μ⁺"), &result.mode_probabilities);
+    let kind = Residual::NativeVsOracle;
+    assert_vector_close(
+        kind,
+        &format!("{label} μ⁺"),
+        &result.mode_probabilities,
+        &oracle.posterior_mu,
+    );
+    for (j, expected) in oracle.posterior_leaves().iter().enumerate() {
+        let leaf = native_leaf(&bank, j);
+        assert_gaussian_close(kind, &format!("{label} leaf {j}"), &leaf, expected);
+    }
+    let combined = Gaussian {
+        mean: result.state.clone(),
+        cov: result.covariance.clone(),
+    };
+    assert_gaussian_close(
+        kind,
+        &format!("{label} combined"),
+        &combined,
+        &oracle.combined,
+    );
+    (bank, result, oracle)
+}
+
+#[test]
+fn native_worked_cv_ca_cycle_asymmetric_matches_oracle() {
+    check_native_worked_cv_ca_cycle("asymmetric", &pi_asymmetric());
+}
+
+#[test]
+fn native_worked_cv_ca_cycle_symmetric_matches_oracle() {
+    check_native_worked_cv_ca_cycle("symmetric", &pi_symmetric());
+}
+
+#[test]
+fn native_worked_cv_ca_cycle_identity_equals_independent_filters() {
+    let (bank, result, _) = check_native_worked_cv_ca_cycle("identity", &pi_identity());
+    assert_slice_close(
+        Residual::NativeVsHand,
+        "identity μ⁺",
+        result.mode_probabilities.as_slice(),
+        &MU_IDENTITY_OWN_STATE,
+    );
+    // The CA leaf is the Kalman posterior of its full state, predicted from
+    // its own 9-D estimate.
+    let ca = LinearMode::ca(1.0, SIGMA_J);
+    let predicted = ca.predict(&worked_ca_leaf());
+    let full = joseph_update(&predicted, &worked_measurement_in_ca_state()).posterior;
+    assert_gaussian_close(
+        Residual::NativeVsOracle,
+        "identity CA leaf",
+        &native_leaf(&bank, 1),
+        &full,
+    );
+}
+
+#[test]
+fn native_ca_leaf_update_equals_full_state_kalman_update() {
+    let (bank, _, oracle) = check_native_worked_cv_ca_cycle("update", &pi_asymmetric());
+    let predicted = oracle.predicted_native[1].as_ref().expect("CA mode active");
+    let full = joseph_update(predicted, &worked_measurement_in_ca_state()).posterior;
+    let leaf = native_leaf(&bank, 1);
+    assert_gaussian_close(
+        Residual::NativeVsOracle,
+        "CA leaf vs full-state update",
+        &leaf,
+        &full,
+    );
+    // The update informs the acceleration through its correlations.
+    let moved = CA_ACCEL_INDICES
+        .iter()
+        .any(|&k| (leaf.mean[k] - predicted.mean[k]).abs() > 1e-3);
+    assert!(moved, "acceleration should move in the update");
+}
+
+#[test]
+fn native_interaction_cv_ca_identity_ca_leaf_keeps_own_estimate() {
+    let mut bank = native_cv_ca_bank(&pi_identity(), &mu_worked(), 0.0);
+    bank.interaction_step();
+    let kind = Residual::NativeVsHand;
+    assert_gaussian_close(kind, "CV leaf", &native_leaf(&bank, 0), &worked_cv_leaf());
+    assert_gaussian_close(kind, "CA leaf", &native_leaf(&bank, 1), &worked_ca_leaf());
+}
+
+#[test]
+fn native_interaction_cv_ca_asymmetric_ca_leaf_follows_conditional_rule() {
+    let mut bank = native_cv_ca_bank(&pi_asymmetric(), &mu_worked(), 0.0);
+    bank.interaction_step();
+    let leaf = native_leaf(&bank, 1);
+    let ca = LinearMode::ca(1.0, SIGMA_J);
+    let exact = exact_mixed(&asymmetric_mixing(), 1).estimate;
+    assert_gaussian_close(
+        Residual::NativeVsHand,
+        "CA common block",
+        &ca.marginal(&leaf),
+        &exact,
+    );
+    let expected = carry_extras(&ca, &worked_ca_leaf(), &exact);
+    assert_gaussian_close(Residual::NativeVsOracle, "CA leaf", &leaf, &expected);
+}
+
+/// Overwrite component `k` of leaf `j` with `mean` and `var`, uncorrelated
+/// with every other component.
+fn overwrite_uncorrelated(bank: &mut ImmFilter, j: usize, k: usize, mean: f64, var: f64) {
+    let leaf = &mut bank.filters[j].leaf;
+    let mut x = leaf.x().clone();
+    let mut p = leaf.p().clone();
+    x[k] = mean;
+    p.row_mut(k).fill(0.0);
+    p.column_mut(k).fill(0.0);
+    p[(k, k)] = var;
+    leaf.set_x(x);
+    leaf.set_p(p);
+}
+
+/// Assert component `k` of leaf `j` has mean `mean` and variance `var`.
+fn assert_component(label: &str, bank: &ImmFilter, j: usize, k: usize, mean: f64, var: f64) {
+    let leaf = native_leaf(bank, j);
+    assert_slice_close(
+        Residual::NativeVsHand,
+        label,
+        &[leaf.mean[k], leaf.cov[(k, k)]],
+        &[mean, var],
+    );
+}
+
+#[test]
+fn native_ctrv_uncorrelated_turn_rate_kept_by_interaction_and_update() {
+    // cv_ctrv's vertical CTRV leaf [x, y, θ, v, ω, z, vz] at 100 m/s with
+    // small speed and heading variances, so its speed is identifiable, and
+    // ω = 0.1 with variance 0.01, uncorrelated with every other component.
+    let x0 = DVector::from_column_slice(&[0.0, 80.0, 0.0, 60.0, 1000.0, 0.0]);
+    let p0 = DMatrix::identity(6, 6) * 25.0;
+    let mut bank = ImmFilter::new(ImmConfig::cv_ctrv(1.0, 5.0, 0.5), &x0, &p0);
+    let theta = 0.6_f64.atan2(0.8);
+    let x = DVector::from_column_slice(&[0.0, 0.0, theta, 100.0, 0.1, 1000.0, 0.0]);
+    let p = DMatrix::from_diagonal(&DVector::from_column_slice(&[
+        25.0, 25.0, 1e-3, 1.0, 0.01, 25.0, 4.0,
+    ]));
+    bank.filters[1].leaf.set_x(x);
+    bank.filters[1].leaf.set_p(p);
+    bank.interaction_step();
+    assert_component("ω after interaction", &bank, 1, 4, 0.1, 0.01);
+    let m = position_measurement(&[3.0, -2.0, 1002.0]);
+    bank.update_with_measurement(&m.z, &m.h, &m.r);
+    assert_component("ω after update", &bank, 1, 4, 0.1, 0.01);
+}
+
+/// Caller-assembled CA + Reentry7 bank (Π = I) from a common estimate.
+fn ca_reentry_bank(x0: &DVector<f64>, p0: &DMatrix<f64>) -> ImmFilter {
+    let config = ImmConfig {
+        models: vec![
+            Box::new(ConstantAcceleration::new(1.0)),
+            Box::new(BallisticReentry::new(GravityModel::EARTH_WGS84, 1.0)),
+        ],
+        mappings: vec![
+            Box::new(CaMapping),
+            Box::new(Reentry7Mapping::new(1000.0, 1.0e6)),
+        ],
+        transition_matrix: DMatrix::identity(2, 2),
+        initial_mode_probabilities: DVector::from_column_slice(&[0.5, 0.5]),
+    };
+    ImmFilter::new(config, x0, p0)
+}
+
+#[test]
+fn native_construction_is_the_only_reset() {
+    let x0 = DVector::from_column_slice(&[0.0, 80.0, 0.0, 60.0, 1000.0, 2.0]);
+    let p0 = DMatrix::identity(6, 6) * 25.0;
+    let mut four = ImmFilter::new(ImmConfig::cv_ca_ctrv_ct(5.0, 1.0, 2.0, 0.1), &x0, &p0);
+    let mut reentry = ca_reentry_bank(&x0, &p0);
+    // 1. Birth values from the mappings' fixed initial values.
+    for &k in &CA_ACCEL_INDICES {
+        assert_component("birth CA acceleration", &four, 1, k, 0.0, 100.0);
+        assert_component(
+            "birth CA acceleration (reentry bank)",
+            &reentry,
+            0,
+            k,
+            0.0,
+            100.0,
+        );
+    }
+    assert_component("birth CTRV ω", &four, 2, 4, 0.0, 1.0);
+    assert_component("birth CT ω", &four, 3, 4, 0.0, 1.0);
+    assert_component("birth β", &reentry, 1, 6, 1000.0, 1.0e6);
+    // 2. Overwrite every extra with non-birth values, uncorrelated, then run
+    //    a Π = I interaction and an update with no prediction: a re-creation
+    //    would reinstall the birth values.
+    four.transition_matrix = DMatrix::identity(4, 4);
+    for (&k, a) in CA_ACCEL_INDICES.iter().zip([1.5, 0.5, 0.0]) {
+        overwrite_uncorrelated(&mut four, 1, k, a, 0.3);
+        overwrite_uncorrelated(&mut reentry, 0, k, a, 0.3);
+    }
+    overwrite_uncorrelated(&mut four, 2, 4, 0.1, 0.01);
+    overwrite_uncorrelated(&mut four, 3, 4, 0.1, 0.01);
+    overwrite_uncorrelated(&mut reentry, 1, 6, 1500.0, 2500.0);
+    let m = position_measurement(&[3.0, -2.0, 1002.0]);
+    for bank in [&mut four, &mut reentry] {
+        bank.interaction_step();
+        bank.update_with_measurement(&m.z, &m.h, &m.r);
+    }
+    for (&k, a) in CA_ACCEL_INDICES.iter().zip([1.5, 0.5, 0.0]) {
+        assert_component("carried CA acceleration", &four, 1, k, a, 0.3);
+        assert_component(
+            "carried CA acceleration (reentry bank)",
+            &reentry,
+            0,
+            k,
+            a,
+            0.3,
+        );
+    }
+    assert_component("carried CTRV ω", &four, 2, 4, 0.1, 0.01);
+    assert_component("carried CT ω", &four, 3, 4, 0.1, 0.01);
+    assert_component("carried β", &reentry, 1, 6, 1500.0, 2500.0);
 }

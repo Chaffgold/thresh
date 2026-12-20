@@ -14,12 +14,16 @@
 //!
 //! The oracle has two layers:
 //!
-//! - **Specified path** — the policy-independent mathematics of the
-//!   `imm-estimation` capability, as the phase sequence
+//! - **Specified path** — the specified mathematics of the `imm-estimation`
+//!   capability, as the phase sequence
 //!   `predicted_mode_probabilities → mixing_weights → mix_common →
-//!   predict_common → joseph_update → mode_posterior → combine`, driven by
-//!   [`specified_cycle`]. A mode whose predicted probability is exactly zero
-//!   is excluded and gets posterior weight exactly zero, with no clamp.
+//!   carry_extras → predict → joseph_update → carry_extras →
+//!   mode_posterior → combine`, driven by [`specified_cycle`]. A mode whose
+//!   state is a linear selection of more than the common state (CA) carries
+//!   its other components by the conditional regression of
+//!   [`condition_on_common`] on its own prior. A mode whose predicted
+//!   probability is exactly zero is excluded and gets posterior weight
+//!   exactly zero, with no clamp.
 //! - **Current-policy layer** — [`CurrentPolicy`] and [`policy_cycle`]. Every
 //!   unspecified policy is an explicit parameter there, so a characterisation
 //!   test states which policy it emulates. The specified path never calls
@@ -286,13 +290,14 @@ pub fn mix_common(
         .collect()
 }
 
-/// Specified prediction of a mixed common estimate. Only a mode whose state
-/// is the common state can be predicted without a reconstruction policy.
+/// Prediction of a mixed common estimate for a mode whose state is the
+/// common state (a mode with other components is predicted from its carried
+/// estimate; see [`carry_extras`]).
 pub fn predict_common(mode: &LinearMode, mixed: &Gaussian) -> Gaussian {
     assert!(
         mode.is_common(),
-        "the specified path predicts only common-state modes; components outside \
-         the common state need a reconstruction policy (current-policy layer)"
+        "predict_common takes common-state modes only; carry the other components \
+         with carry_extras and predict in the mode's own state"
     );
     mode.predict(mixed)
 }
@@ -413,6 +418,94 @@ pub fn combine(estimates: &[&Gaussian], mu: &[f64]) -> Gaussian {
 }
 
 // ---------------------------------------------------------------------------
+// Specified path: carried components outside the common state
+// ---------------------------------------------------------------------------
+
+/// Conditional regression of a prior's other components on new moments of
+/// its common components (`imm-estimation`, "Conditional regression for
+/// linear-selection modes"), in any dimension.
+///
+/// `common_idx` lists the prior's components that the new moments
+/// `(c0, P0)` describe, in their order; `extra_idx` lists the others. With
+/// the prior blocks `A_cc`, `A_ec`, `A_ee`, the gain is
+/// `K = A_ec A_cc⁻¹` when `A_cc` is positive definite and zero otherwise,
+/// and the result has common moments `(c0, P0)`, other mean
+/// `e_p + K (c0 − c_p)`, cross-covariance `K P0` and other covariance
+/// `A_ee + K (P0 − A_cc) Kᵀ`, in the prior's component order.
+pub fn condition_on_common(
+    prior: &Gaussian,
+    common_idx: &[usize],
+    extra_idx: &[usize],
+    common: &Gaussian,
+) -> Gaussian {
+    let (nc, ne) = (common_idx.len(), extra_idx.len());
+    let block = |rows: &[usize], cols: &[usize]| {
+        DMatrix::from_fn(rows.len(), cols.len(), |r, c| prior.cov[(rows[r], cols[c])])
+    };
+    let a_cc = block(common_idx, common_idx);
+    let a_ec = block(extra_idx, common_idx);
+    let a_ee = block(extra_idx, extra_idx);
+    let c_p = DVector::from_fn(nc, |r, _| prior.mean[common_idx[r]]);
+    let e_p = DVector::from_fn(ne, |r, _| prior.mean[extra_idx[r]]);
+    // K = A_ec A_cc⁻¹, i.e. Kᵀ solves A_cc Kᵀ = A_ce.
+    let gain = Cholesky::new(a_cc.clone())
+        .map(|ch| ch.solve(&a_ec.transpose()).transpose())
+        .unwrap_or_else(|| DMatrix::zeros(ne, nc));
+    let extra_mean = e_p + &gain * (&common.mean - c_p);
+    let cross = &gain * &common.cov;
+    let extra_cov = a_ee + &gain * (&common.cov - &a_cc) * gain.transpose();
+
+    let n = nc + ne;
+    let mut mean = DVector::zeros(n);
+    let mut cov = DMatrix::zeros(n, n);
+    for (r, &i) in common_idx.iter().enumerate() {
+        mean[i] = common.mean[r];
+        for (c, &j) in common_idx.iter().enumerate() {
+            cov[(i, j)] = common.cov[(r, c)];
+        }
+    }
+    for (r, &i) in extra_idx.iter().enumerate() {
+        mean[i] = extra_mean[r];
+        for (c, &j) in common_idx.iter().enumerate() {
+            cov[(i, j)] = cross[(r, c)];
+            cov[(j, i)] = cross[(r, c)];
+        }
+        for (c, &j) in extra_idx.iter().enumerate() {
+            cov[(i, j)] = extra_cov[(r, c)];
+        }
+    }
+    Gaussian { mean, cov }
+}
+
+impl LinearMode {
+    /// The mode's components that form the common state, in common order,
+    /// and its other components, read from the selector.
+    pub fn component_split(&self) -> (Vec<usize>, Vec<usize>) {
+        let n = self.state_dim();
+        let common: Vec<usize> = (0..COMMON_DIM)
+            .map(|r| {
+                (0..n)
+                    .find(|&k| self.selector[(r, k)] == 1.0)
+                    .expect("linear-selection mode: every common row selects a component")
+            })
+            .collect();
+        let extra = (0..n).filter(|k| !common.contains(k)).collect();
+        (common, extra)
+    }
+}
+
+/// The mode's estimate after new common moments, carrying its other
+/// components from `prior` by [`condition_on_common`]. For a common-state
+/// mode this is the common moments themselves.
+pub fn carry_extras(mode: &LinearMode, prior: &Gaussian, common: &Gaussian) -> Gaussian {
+    if mode.is_common() {
+        return common.clone();
+    }
+    let (common_idx, extra_idx) = mode.component_split();
+    condition_on_common(prior, &common_idx, &extra_idx, common)
+}
+
+// ---------------------------------------------------------------------------
 // Specified path: one cycle
 // ---------------------------------------------------------------------------
 
@@ -426,10 +519,18 @@ pub struct SpecifiedCycle {
     pub weights: DMatrix<f64>,
     /// Mixed common moments per destination.
     pub mixed: Vec<Option<MixedEstimate>>,
-    /// Predicted estimates per mode.
+    /// Mixed estimates in each mode's own state, carrying its other
+    /// components from its pre-mixing estimate.
+    pub mixed_native: Vec<Option<Gaussian>>,
+    /// Predicted estimates in each mode's own state.
+    pub predicted_native: Vec<Option<Gaussian>>,
+    /// Predicted common-state estimates per mode.
     pub predicted: Vec<Option<Gaussian>>,
-    /// Measurement updates per mode.
+    /// Common-state measurement updates per mode.
     pub updates: Vec<Option<UpdateOutput>>,
+    /// Posterior estimates in each mode's own state, carrying its other
+    /// components from its prediction.
+    pub posterior_native: Vec<Option<Gaussian>>,
     /// Posterior mode probabilities `μ⁺`.
     pub posterior_mu: DVector<f64>,
     /// Combined posterior estimate.
@@ -442,14 +543,9 @@ impl SpecifiedCycle {
     /// # Panics
     /// Panics if a mode was excluded from this cycle.
     pub fn posterior_leaves(&self) -> Vec<Gaussian> {
-        self.updates
+        self.posterior_native
             .iter()
-            .map(|u| {
-                u.as_ref()
-                    .expect("mode excluded from cycle")
-                    .posterior
-                    .clone()
-            })
+            .map(|g| g.as_ref().expect("mode excluded from cycle").clone())
             .collect()
     }
 
@@ -459,18 +555,57 @@ impl SpecifiedCycle {
     }
 }
 
-fn predict_active(modes: &[LinearMode], mixed: &[Option<MixedEstimate>]) -> Vec<Option<Gaussian>> {
+/// Carry each active mode's other components onto its mixed common moments,
+/// with its pre-mixing estimate as the prior.
+fn carry_mixed(
+    modes: &[LinearMode],
+    leaves: &[Gaussian],
+    mixed: &[Option<MixedEstimate>],
+) -> Vec<Option<Gaussian>> {
     modes
         .iter()
-        .zip(mixed)
-        .map(|(mode, m)| m.as_ref().map(|m| predict_common(mode, &m.estimate)))
+        .zip(leaves.iter().zip(mixed))
+        .map(|(mode, (leaf, m))| m.as_ref().map(|m| carry_extras(mode, leaf, &m.estimate)))
         .collect()
 }
 
-fn update_active(predicted: &[Option<Gaussian>], m: &Measurement) -> Vec<Option<UpdateOutput>> {
-    predicted
+fn predict_active(
+    modes: &[LinearMode],
+    mixed_native: &[Option<Gaussian>],
+) -> Vec<Option<Gaussian>> {
+    modes
         .iter()
-        .map(|p| p.as_ref().map(|p| joseph_update(p, m)))
+        .zip(mixed_native)
+        .map(|(mode, g)| g.as_ref().map(|g| mode.predict(g)))
+        .collect()
+}
+
+fn update_active(
+    modes: &[LinearMode],
+    predicted_native: &[Option<Gaussian>],
+    m: &Measurement,
+) -> Vec<Option<UpdateOutput>> {
+    modes
+        .iter()
+        .zip(predicted_native)
+        .map(|(mode, p)| p.as_ref().map(|p| joseph_update(&mode.marginal(p), m)))
+        .collect()
+}
+
+/// Carry each updated mode's other components onto its common posterior,
+/// with its prediction as the prior.
+fn carry_updated(
+    modes: &[LinearMode],
+    predicted_native: &[Option<Gaussian>],
+    updates: &[Option<UpdateOutput>],
+) -> Vec<Option<Gaussian>> {
+    modes
+        .iter()
+        .zip(predicted_native.iter().zip(updates))
+        .map(|(mode, (p, u))| match (p, u) {
+            (Some(p), Some(u)) => Some(carry_extras(mode, p, &u.posterior)),
+            _ => None,
+        })
         .collect()
 }
 
@@ -491,9 +626,9 @@ fn combine_active(updates: &[Option<UpdateOutput>], mu: &DVector<f64>) -> Gaussi
 }
 
 /// One specified cycle: interaction, prediction, update, posterior and
-/// combination, with no unspecified policy. Every active destination must be
-/// a common-state mode; a non-common mode may only appear as a mixing source
-/// (through its marginal) or as an excluded destination.
+/// combination, with no unspecified policy. A mode whose state is a linear
+/// selection of more than the common state carries its other components
+/// through interaction and the update by [`carry_extras`].
 pub fn specified_cycle(
     modes: &[LinearMode],
     leaves: &[Gaussian],
@@ -505,16 +640,26 @@ pub fn specified_cycle(
     let c = predicted_mode_probabilities(pi, mu);
     let weights = mixing_weights(pi, mu, &c);
     let mixed = mix_common(&commons, &weights, &c);
-    let predicted = predict_active(modes, &mixed);
-    let updates = update_active(&predicted, m);
+    let mixed_native = carry_mixed(modes, leaves, &mixed);
+    let predicted_native = predict_active(modes, &mixed_native);
+    let predicted = modes
+        .iter()
+        .zip(&predicted_native)
+        .map(|(mode, p)| p.as_ref().map(|p| mode.marginal(p)))
+        .collect();
+    let updates = update_active(modes, &predicted_native, m);
+    let posterior_native = carry_updated(modes, &predicted_native, &updates);
     let posterior_mu = mode_posterior(&c, &active_log_likelihoods(&updates));
     let combined = combine_active(&updates, &posterior_mu);
     SpecifiedCycle {
         c,
         weights,
         mixed,
+        mixed_native,
+        predicted_native,
         predicted,
         updates,
+        posterior_native,
         posterior_mu,
         combined,
     }

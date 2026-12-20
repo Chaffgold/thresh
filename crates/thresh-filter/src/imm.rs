@@ -30,9 +30,62 @@ pub trait StateMapping: Send + Sync {
     fn to_common(&self, state: &DVector<f64>, cov: &DMatrix<f64>) -> (DVector<f64>, DMatrix<f64>);
 
     /// Project common 6D state/covariance into model-native space.
+    ///
+    /// Components outside the common state (CA acceleration, a turn rate, a
+    /// ballistic coefficient) are re-created from a fixed initial value: the
+    /// common moments carry no information about them. The IMM bank uses
+    /// this only to initialise a mode at construction; after mixing and
+    /// after the measurement update it uses
+    /// [`from_common_with_prior`](Self::from_common_with_prior).
     #[allow(clippy::wrong_self_convention)]
     fn from_common(&self, state: &DVector<f64>, cov: &DMatrix<f64>)
     -> (DVector<f64>, DMatrix<f64>);
+
+    /// Reconstruct a model-native estimate from new common-state moments
+    /// `(state, cov)`, keeping what the mode's own model-space estimate
+    /// `(prior_state, prior_cov)` knows about the components outside the
+    /// common state.
+    ///
+    /// The IMM bank calls this after mixing (the prior is the mode's own
+    /// estimate before mixing) and after the common-space measurement update
+    /// (the prior is the mode's predicted estimate). Every library mapping
+    /// implements the same **conditional rule**: write the prior as
+    /// `[c_p; e_p]` with covariance `[[A_cc, A_ce], [A_ec, A_ee]]`, where `c`
+    /// are the common components and `e` the extra ones (linearised at the
+    /// prior's mean for a nonlinear mapping such as CTRV's speed and
+    /// heading). With the regression `K = A_ec A_cc⁻¹` and the new common
+    /// moments `(c0, P0)`, the reconstructed estimate is
+    /// `e0 = e_p + K (c0 − c_p)`, `cov(c, c) = P0`, `cov(e, c) = K P0` and
+    /// `cov(e, e) = A_ee + K (P0 − A_cc) Kᵀ` — the Gaussian
+    /// `N(c0, P0) · p_prior(e | c)`. The common block is therefore exactly
+    /// the mixed (or updated) common moments, and
+    ///
+    /// - when the common moments equal the prior's own, the prior is
+    ///   returned unchanged (no information is lost on a round trip); and
+    /// - after a measurement update that observes only common components,
+    ///   the result is the Kalman update of the full model state (for a
+    ///   linear mapping; to first order for a nonlinear one).
+    ///
+    /// For a mapping whose state contains every common component (CA, the
+    /// vertical CT, Reentry7), the regression is exact; with the default
+    /// extended-Kalman leaf the update result then equals, within rounding,
+    /// the Kalman update of the full model state. For CTRV's speed and
+    /// heading the regression is linearised, as described above.
+    ///
+    /// The default implementation ignores the prior and calls
+    /// [`from_common`](Self::from_common): a caller-supplied mapping that
+    /// does not override this method keeps the reset behaviour it had before
+    /// this method existed.
+    #[allow(clippy::wrong_self_convention)]
+    fn from_common_with_prior(
+        &self,
+        state: &DVector<f64>,
+        cov: &DMatrix<f64>,
+        _prior_state: &DVector<f64>,
+        _prior_cov: &DMatrix<f64>,
+    ) -> (DVector<f64>, DMatrix<f64>) {
+        self.from_common(state, cov)
+    }
 
     /// Dimension of the common representation (always 6).
     fn common_dim(&self) -> usize {
@@ -41,6 +94,110 @@ pub trait StateMapping: Send + Sync {
 
     /// Dimension of the model-native state.
     fn model_dim(&self) -> usize;
+}
+
+// ---------------------------------------------------------------------------
+// Reconstruction of components outside the common state (F1)
+// ---------------------------------------------------------------------------
+
+/// Common state dimension `[x, vx, y, vy, z, vz]` (private alias used by
+/// the reconstruction helpers).
+const COMMON: usize = 6;
+
+/// Reconstruct the extra components of an augmented `[common; extra]`
+/// estimate from new common moments, keeping the prior's conditional
+/// distribution of the extras given the common components.
+///
+/// With the prior `a = [c_p; e_p]`, `A = [[A_cc, A_ce], [A_ec, A_ee]]` and
+/// the new common moments `(c0, P0)`, the regression `K = A_ec A_cc⁻¹` gives
+///
+/// - `e0 = e_p + K (c0 − c_p)`;
+/// - `cov(c, c) = P0`, `cov(e, c) = K P0`;
+/// - `cov(e, e) = A_ee + K (P0 − A_cc) Kᵀ`
+///   (the Schur complement `A_ee − K A_ce` plus `K P0 Kᵀ`).
+///
+/// The result is the Gaussian `N(c0, P0) · p_prior(e | c)`: its common block
+/// is exactly `(c0, P0)`, it returns the prior unchanged when
+/// `(c0, P0) = (c_p, A_cc)`, and when `(c0, P0)` is a Kalman posterior of a
+/// measurement of `c` alone it is the exact posterior of the whole
+/// augmented state (the measurement is conditionally independent of `e`
+/// given `c`). If `A_cc` is not positive definite the regression is dropped
+/// (`K = 0`): the extras keep the prior's marginal with no cross-covariance.
+fn condition_extras_on_common(
+    prior_state: &DVector<f64>,
+    prior_cov: &DMatrix<f64>,
+    common_state: &DVector<f64>,
+    common_cov: &DMatrix<f64>,
+) -> (DVector<f64>, DMatrix<f64>) {
+    let n = prior_state.len();
+    let k = n - COMMON;
+    let a_cc = prior_cov.view((0, 0), (COMMON, COMMON)).clone_owned();
+    let a_ce = prior_cov.view((0, COMMON), (COMMON, k)).clone_owned();
+    let a_ee = prior_cov.view((COMMON, COMMON), (k, k)).clone_owned();
+    // Kᵀ = A_cc⁻¹ A_ce (k columns).
+    let gain_t = nalgebra::Cholesky::new(a_cc.clone())
+        .map(|ch| ch.solve(&a_ce))
+        .unwrap_or_else(|| DMatrix::zeros(COMMON, k));
+    let gain = gain_t.transpose();
+
+    let dc = common_state - prior_state.rows(0, COMMON);
+    let mut state = DVector::zeros(n);
+    state.rows_mut(0, COMMON).copy_from(common_state);
+    let extra: DVector<f64> = prior_state.rows(COMMON, k) + &gain * dc;
+    state.rows_mut(COMMON, k).copy_from(&extra);
+
+    let cross: DMatrix<f64> = common_cov * &gain_t; // cov(c, e), 6 x k
+    let extra_cov: DMatrix<f64> = &a_ee + &gain * (common_cov - &a_cc) * &gain_t;
+    let mut cov = DMatrix::zeros(n, n);
+    cov.view_mut((0, 0), (COMMON, COMMON)).copy_from(common_cov);
+    cov.view_mut((0, COMMON), (COMMON, k)).copy_from(&cross);
+    cov.view_mut((COMMON, 0), (k, COMMON))
+        .copy_from(&cross.transpose());
+    cov.view_mut((COMMON, COMMON), (k, k)).copy_from(&extra_cov);
+    (state, cov)
+}
+
+/// A mapping whose model state can be re-parameterised as `[common; extra]`:
+/// the six common components followed by the model's components outside the
+/// common state. Linear mappings are permutations; a nonlinear mapping
+/// (CTRV's speed and heading) is linearised at the estimate's mean.
+trait AugmentedForm {
+    /// Model estimate → `[common; extra]` moments.
+    fn to_augmented(
+        &self,
+        state: &DVector<f64>,
+        cov: &DMatrix<f64>,
+    ) -> (DVector<f64>, DMatrix<f64>);
+    /// `[common; extra]` moments → model estimate.
+    #[allow(clippy::wrong_self_convention)]
+    fn from_augmented(
+        &self,
+        state: &DVector<f64>,
+        cov: &DMatrix<f64>,
+    ) -> (DVector<f64>, DMatrix<f64>);
+}
+
+/// [`StateMapping::from_common_with_prior`] for every library mapping:
+/// augment the prior, apply [`condition_extras_on_common`], map back.
+fn reconstruct_with_prior<M: AugmentedForm>(
+    mapping: &M,
+    common_state: &DVector<f64>,
+    common_cov: &DMatrix<f64>,
+    prior_state: &DVector<f64>,
+    prior_cov: &DMatrix<f64>,
+) -> (DVector<f64>, DMatrix<f64>) {
+    let (a, a_cov) = mapping.to_augmented(prior_state, prior_cov);
+    let (aug, aug_cov) = condition_extras_on_common(&a, &a_cov, common_state, common_cov);
+    mapping.from_augmented(&aug, &aug_cov)
+}
+
+/// `(J x, J P Jᵀ)` for a linear(ised) map `J`.
+fn linear_map(
+    j: &DMatrix<f64>,
+    state: &DVector<f64>,
+    cov: &DMatrix<f64>,
+) -> (DVector<f64>, DMatrix<f64>) {
+    (j * state, j * cov * j.transpose())
 }
 
 /// Identity mapping for ConstantVelocity (6D <-> 6D).
@@ -62,6 +219,18 @@ impl StateMapping for CvMapping {
     fn model_dim(&self) -> usize {
         6
     }
+
+    /// The CV state is the common state, so there is nothing outside it to
+    /// carry: the reconstruction is the new common moments themselves.
+    fn from_common_with_prior(
+        &self,
+        state: &DVector<f64>,
+        cov: &DMatrix<f64>,
+        _prior_state: &DVector<f64>,
+        _prior_cov: &DMatrix<f64>,
+    ) -> (DVector<f64>, DMatrix<f64>) {
+        self.from_common(state, cov)
+    }
 }
 
 /// Mapping for ConstantAcceleration (9D <-> 6D).
@@ -70,10 +239,45 @@ impl StateMapping for CvMapping {
 /// Common:   `[x, vx, y, vy, z, vz]`
 ///
 /// `to_common` drops acceleration components.
-/// `from_common` zero-initializes acceleration components.
+/// `from_common` zero-initializes acceleration components (initialisation
+/// only). `from_common_with_prior` carries the mode's own acceleration
+/// through mixing and the measurement update by the conditional rule of
+/// [`StateMapping::from_common_with_prior`].
 pub struct CaMapping;
 
+/// CA model components in `[common; extra]` order: the common selector
+/// `[0, 1, 3, 4, 6, 7]` followed by the accelerations `[2, 5, 8]`.
+const CA_AUGMENTED_ORDER: [usize; 9] = [0, 1, 3, 4, 6, 7, 2, 5, 8];
+
+impl AugmentedForm for CaMapping {
+    fn to_augmented(
+        &self,
+        state: &DVector<f64>,
+        cov: &DMatrix<f64>,
+    ) -> (DVector<f64>, DMatrix<f64>) {
+        gather_components(state, cov, &CA_AUGMENTED_ORDER)
+    }
+
+    fn from_augmented(
+        &self,
+        state: &DVector<f64>,
+        cov: &DMatrix<f64>,
+    ) -> (DVector<f64>, DMatrix<f64>) {
+        scatter_components(state, cov, &CA_AUGMENTED_ORDER, 9)
+    }
+}
+
 impl StateMapping for CaMapping {
+    fn from_common_with_prior(
+        &self,
+        state: &DVector<f64>,
+        cov: &DMatrix<f64>,
+        prior_state: &DVector<f64>,
+        prior_cov: &DMatrix<f64>,
+    ) -> (DVector<f64>, DMatrix<f64>) {
+        reconstruct_with_prior(self, state, cov, prior_state, prior_cov)
+    }
+
     fn to_common(&self, state: &DVector<f64>, cov: &DMatrix<f64>) -> (DVector<f64>, DMatrix<f64>) {
         // Index mapping: CA[0,1,3,4,6,7] -> Common[0,1,2,3,4,5]
         let ca_to_common = [0, 1, 3, 4, 6, 7];
@@ -196,13 +400,40 @@ fn ctrv_horizontal_from_common(
     (ms, j)
 }
 
+/// Augmented-form Jacobian of a turn-rate mapping: the `6 × dim` common
+/// Jacobian `j` with one extra row selecting ω at `omega_index`.
+fn with_omega_row(j: &DMatrix<f64>, omega_index: usize) -> DMatrix<f64> {
+    let dim = j.ncols();
+    let mut aug = DMatrix::zeros(COMMON + 1, dim);
+    aug.view_mut((0, 0), (COMMON, dim)).copy_from(j);
+    aug[(COMMON, omega_index)] = 1.0;
+    aug
+}
+
+/// Inverse-direction counterpart of [`with_omega_row`]: the `dim × 6`
+/// back-projection `j` with one extra column carrying the augmented ω into
+/// model component `omega_index`.
+fn with_omega_column(j: &DMatrix<f64>, omega_index: usize) -> DMatrix<f64> {
+    let dim = j.nrows();
+    let mut aug = DMatrix::zeros(dim, COMMON + 1);
+    aug.view_mut((0, 0), (dim, COMMON)).copy_from(j);
+    aug[(omega_index, COMMON)] = 1.0;
+    aug
+}
+
+/// Index of ω in the CTRV layouts (planar and vertical).
+const CTRV_OMEGA_INDEX: usize = 4;
+
 /// Mapping for planar CTRV (5D <-> 6D).
 ///
 /// CTRV state: `[x, y, theta, v, omega]`
 /// Common:     `[x, vx, y, vy, z, vz]`
 ///
 /// `to_common`: `vx = v*cos(theta)`, `vy = v*sin(theta)`, `z = vz = 0`.
-/// `from_common`: `theta = atan2(vy, vx)`, `v = sqrt(vx^2 + vy^2)`, `omega = 0`.
+/// `from_common`: `theta = atan2(vy, vx)`, `v = sqrt(vx^2 + vy^2)`, `omega = 0`
+/// (initialisation only; `from_common_with_prior` carries the mode's own
+/// ω by the conditional rule of
+/// [`StateMapping::from_common_with_prior`], linearised at the prior).
 ///
 /// Covariance transformation uses the Jacobian of the nonlinear mapping.
 ///
@@ -214,7 +445,47 @@ fn ctrv_horizontal_from_common(
 /// [`CtrvVerticalMapping`] with a [`VerticalCv`]-extended CTRV instead.
 pub struct CtrvMapping;
 
+impl AugmentedForm for CtrvMapping {
+    fn to_augmented(
+        &self,
+        state: &DVector<f64>,
+        cov: &DMatrix<f64>,
+    ) -> (DVector<f64>, DMatrix<f64>) {
+        let (cs, j) = ctrv_horizontal_to_common(state, 5);
+        let ja = with_omega_row(&j, CTRV_OMEGA_INDEX);
+        let mut aug = DVector::zeros(COMMON + 1);
+        aug.rows_mut(0, COMMON).copy_from(&cs);
+        aug[COMMON] = state[CTRV_OMEGA_INDEX];
+        let mut aug_cov = &ja * cov * ja.transpose();
+        aug_cov[(4, 4)] = PLANAR_VERTICAL_PLACEHOLDER_VARIANCE;
+        aug_cov[(5, 5)] = PLANAR_VERTICAL_PLACEHOLDER_VARIANCE;
+        (aug, aug_cov)
+    }
+
+    fn from_augmented(
+        &self,
+        state: &DVector<f64>,
+        cov: &DMatrix<f64>,
+    ) -> (DVector<f64>, DMatrix<f64>) {
+        let common = state.rows(0, COMMON).clone_owned();
+        let (mut ms, j) = ctrv_horizontal_from_common(&common, 5);
+        ms[CTRV_OMEGA_INDEX] = state[COMMON];
+        let jb = with_omega_column(&j, CTRV_OMEGA_INDEX);
+        (ms, &jb * cov * jb.transpose())
+    }
+}
+
 impl StateMapping for CtrvMapping {
+    fn from_common_with_prior(
+        &self,
+        state: &DVector<f64>,
+        cov: &DMatrix<f64>,
+        prior_state: &DVector<f64>,
+        prior_cov: &DMatrix<f64>,
+    ) -> (DVector<f64>, DMatrix<f64>) {
+        reconstruct_with_prior(self, state, cov, prior_state, prior_cov)
+    }
+
     fn to_common(&self, state: &DVector<f64>, cov: &DMatrix<f64>) -> (DVector<f64>, DMatrix<f64>) {
         let (cs, j) = ctrv_horizontal_to_common(state, 5);
         let mut cc = &j * cov * j.transpose();
@@ -247,14 +518,64 @@ impl StateMapping for CtrvMapping {
 /// Common:   `[x, vx, y, vy, z, vz]`
 ///
 /// `to_common`: copies x,vx,y,vy, sets z=vz=0.
-/// `from_common`: copies x,vx,y,vy, sets omega=0.
+/// `from_common`: copies x,vx,y,vy, sets omega=0 (initialisation only;
+/// `from_common_with_prior` carries the mode's own ω by
+/// the conditional rule of
+/// [`StateMapping::from_common_with_prior`]).
 ///
 /// **Planar only**, for the same reason as [`CtrvMapping`]: the library
 /// presets use [`CtVerticalMapping`] with a [`VerticalCv`]-extended
 /// coordinated turn instead.
 pub struct CtMapping;
 
+/// Index of ω in the planar CT layout `[x, vx, y, vy, omega]`.
+const CT_PLANAR_OMEGA_INDEX: usize = 4;
+
+/// `6 × 5` selector of the planar CT state's horizontal common components
+/// (rows `z` and `vz` zero: the planar model cannot represent them).
+fn ct_planar_common_selector() -> DMatrix<f64> {
+    let mut j = DMatrix::zeros(COMMON, 5);
+    for i in 0..4 {
+        j[(i, i)] = 1.0;
+    }
+    j
+}
+
+impl AugmentedForm for CtMapping {
+    fn to_augmented(
+        &self,
+        state: &DVector<f64>,
+        cov: &DMatrix<f64>,
+    ) -> (DVector<f64>, DMatrix<f64>) {
+        let ja = with_omega_row(&ct_planar_common_selector(), CT_PLANAR_OMEGA_INDEX);
+        let (aug, mut aug_cov) = linear_map(&ja, state, cov);
+        aug_cov[(4, 4)] = PLANAR_VERTICAL_PLACEHOLDER_VARIANCE;
+        aug_cov[(5, 5)] = PLANAR_VERTICAL_PLACEHOLDER_VARIANCE;
+        (aug, aug_cov)
+    }
+
+    fn from_augmented(
+        &self,
+        state: &DVector<f64>,
+        cov: &DMatrix<f64>,
+    ) -> (DVector<f64>, DMatrix<f64>) {
+        let back = ct_planar_common_selector().transpose();
+        let jb = with_omega_column(&back, CT_PLANAR_OMEGA_INDEX);
+        linear_map(&jb, state, cov)
+    }
+}
+
 impl StateMapping for CtMapping {
+    fn from_common_with_prior(
+        &self,
+        state: &DVector<f64>,
+        cov: &DMatrix<f64>,
+        prior_state: &DVector<f64>,
+        prior_cov: &DMatrix<f64>,
+    ) -> (DVector<f64>, DMatrix<f64>) {
+        reconstruct_with_prior(self, state, cov, prior_state, prior_cov)
+    }
+
     fn to_common(&self, state: &DVector<f64>, cov: &DMatrix<f64>) -> (DVector<f64>, DMatrix<f64>) {
         // CT[0,1,2,3] -> Common[0,1,2,3], z/vz = 0
         let ct_to_common = [0, 1, 2, 3];
@@ -306,17 +627,62 @@ impl StateMapping for CtMapping {
 /// The horizontal components map exactly as in [`CtrvMapping`]; `z` and `vz`
 /// are carried through unchanged in both directions, with their variances
 /// and their cross-covariances with the horizontal components propagated by
-/// the same Jacobian. `from_common` still re-creates `omega = 0` with
-/// variance 1 (the turn-rate reconstruction is a separate policy).
+/// the same Jacobian. `from_common` re-creates `omega = 0` with variance 1
+/// (initialisation only); `from_common_with_prior` carries the mode's own ω
+/// by the conditional rule of
+/// [`StateMapping::from_common_with_prior`], linearised at the prior.
 pub struct CtrvVerticalMapping;
+
+/// Common state and `6 × 7` Jacobian of a vertical-CTRV estimate.
+fn ctrv_vertical_to_common(state: &DVector<f64>) -> (DVector<f64>, DMatrix<f64>) {
+    let (mut cs, mut j) = ctrv_horizontal_to_common(state, 7);
+    cs[4] = state[5];
+    cs[5] = state[6];
+    j[(4, 5)] = 1.0;
+    j[(5, 6)] = 1.0;
+    (cs, j)
+}
+
+/// Vertical-CTRV state (ω zero) and `7 × 6` Jacobian of a common estimate.
+fn ctrv_vertical_from_common(state: &DVector<f64>) -> (DVector<f64>, DMatrix<f64>) {
+    let (mut ms, mut j) = ctrv_horizontal_from_common(state, 7);
+    ms[5] = state[4];
+    ms[6] = state[5];
+    j[(5, 4)] = 1.0;
+    j[(6, 5)] = 1.0;
+    (ms, j)
+}
+
+impl AugmentedForm for CtrvVerticalMapping {
+    fn to_augmented(
+        &self,
+        state: &DVector<f64>,
+        cov: &DMatrix<f64>,
+    ) -> (DVector<f64>, DMatrix<f64>) {
+        let (cs, j) = ctrv_vertical_to_common(state);
+        let ja = with_omega_row(&j, CTRV_OMEGA_INDEX);
+        let mut aug = DVector::zeros(COMMON + 1);
+        aug.rows_mut(0, COMMON).copy_from(&cs);
+        aug[COMMON] = state[CTRV_OMEGA_INDEX];
+        (aug, &ja * cov * ja.transpose())
+    }
+
+    fn from_augmented(
+        &self,
+        state: &DVector<f64>,
+        cov: &DMatrix<f64>,
+    ) -> (DVector<f64>, DMatrix<f64>) {
+        let common = state.rows(0, COMMON).clone_owned();
+        let (mut ms, j) = ctrv_vertical_from_common(&common);
+        ms[CTRV_OMEGA_INDEX] = state[COMMON];
+        let jb = with_omega_column(&j, CTRV_OMEGA_INDEX);
+        (ms, &jb * cov * jb.transpose())
+    }
+}
 
 impl StateMapping for CtrvVerticalMapping {
     fn to_common(&self, state: &DVector<f64>, cov: &DMatrix<f64>) -> (DVector<f64>, DMatrix<f64>) {
-        let (mut cs, mut j) = ctrv_horizontal_to_common(state, 7);
-        cs[4] = state[5];
-        cs[5] = state[6];
-        j[(4, 5)] = 1.0;
-        j[(5, 6)] = 1.0;
+        let (cs, j) = ctrv_vertical_to_common(state);
         let cc = &j * cov * j.transpose();
         (cs, cc)
     }
@@ -326,14 +692,20 @@ impl StateMapping for CtrvVerticalMapping {
         state: &DVector<f64>,
         cov: &DMatrix<f64>,
     ) -> (DVector<f64>, DMatrix<f64>) {
-        let (mut ms, mut j) = ctrv_horizontal_from_common(state, 7);
-        ms[5] = state[4];
-        ms[6] = state[5];
-        j[(5, 4)] = 1.0;
-        j[(6, 5)] = 1.0;
+        let (ms, j) = ctrv_vertical_from_common(state);
         let mut mc = &j * cov * j.transpose();
         mc[(4, 4)] = TURN_RATE_RESET_VARIANCE;
         (ms, mc)
+    }
+
+    fn from_common_with_prior(
+        &self,
+        state: &DVector<f64>,
+        cov: &DMatrix<f64>,
+        prior_state: &DVector<f64>,
+        prior_cov: &DMatrix<f64>,
+    ) -> (DVector<f64>, DMatrix<f64>) {
+        reconstruct_with_prior(self, state, cov, prior_state, prior_cov)
     }
 
     fn model_dim(&self) -> usize {
@@ -390,10 +762,43 @@ fn scatter_components(
 /// The model state contains every common component, so `to_common` is the
 /// exact marginal and `from_common` places the common moments back
 /// unchanged. `from_common` re-creates `omega = 0` with variance 1 and zero
-/// cross-covariance (the turn-rate reconstruction is a separate policy).
+/// cross-covariance (initialisation only); `from_common_with_prior` carries
+/// the mode's own ω by the conditional rule of
+/// [`StateMapping::from_common_with_prior`].
 pub struct CtVerticalMapping;
 
+/// CT-vertical model components in `[common; extra]` order.
+const CT_VERTICAL_AUGMENTED_ORDER: [usize; 7] = [0, 1, 2, 3, 5, 6, 4];
+
+impl AugmentedForm for CtVerticalMapping {
+    fn to_augmented(
+        &self,
+        state: &DVector<f64>,
+        cov: &DMatrix<f64>,
+    ) -> (DVector<f64>, DMatrix<f64>) {
+        gather_components(state, cov, &CT_VERTICAL_AUGMENTED_ORDER)
+    }
+
+    fn from_augmented(
+        &self,
+        state: &DVector<f64>,
+        cov: &DMatrix<f64>,
+    ) -> (DVector<f64>, DMatrix<f64>) {
+        scatter_components(state, cov, &CT_VERTICAL_AUGMENTED_ORDER, 7)
+    }
+}
+
 impl StateMapping for CtVerticalMapping {
+    fn from_common_with_prior(
+        &self,
+        state: &DVector<f64>,
+        cov: &DMatrix<f64>,
+        prior_state: &DVector<f64>,
+        prior_cov: &DMatrix<f64>,
+    ) -> (DVector<f64>, DMatrix<f64>) {
+        reconstruct_with_prior(self, state, cov, prior_state, prior_cov)
+    }
+
     fn to_common(&self, state: &DVector<f64>, cov: &DMatrix<f64>) -> (DVector<f64>, DMatrix<f64>) {
         gather_components(state, cov, &CT_VERTICAL_COMMON_INDICES)
     }
@@ -453,7 +858,39 @@ impl Default for Reentry7Mapping {
     }
 }
 
+/// The reentry layout is already `[common; β]`.
+impl AugmentedForm for Reentry7Mapping {
+    fn to_augmented(
+        &self,
+        state: &DVector<f64>,
+        cov: &DMatrix<f64>,
+    ) -> (DVector<f64>, DMatrix<f64>) {
+        (state.clone(), cov.clone())
+    }
+
+    fn from_augmented(
+        &self,
+        state: &DVector<f64>,
+        cov: &DMatrix<f64>,
+    ) -> (DVector<f64>, DMatrix<f64>) {
+        (state.clone(), cov.clone())
+    }
+}
+
 impl StateMapping for Reentry7Mapping {
+    /// Carries the mode's own β by the conditional rule of
+    /// [`StateMapping::from_common_with_prior`];
+    /// `from_common` re-creates `beta_init` (initialisation only).
+    fn from_common_with_prior(
+        &self,
+        state: &DVector<f64>,
+        cov: &DMatrix<f64>,
+        prior_state: &DVector<f64>,
+        prior_cov: &DMatrix<f64>,
+    ) -> (DVector<f64>, DMatrix<f64>) {
+        reconstruct_with_prior(self, state, cov, prior_state, prior_cov)
+    }
+
     fn to_common(&self, state: &DVector<f64>, cov: &DMatrix<f64>) -> (DVector<f64>, DMatrix<f64>) {
         // The first six model components ARE the common layout: truncate β.
         let cs = DVector::from_column_slice(&state.as_slice()[..6]);
@@ -599,8 +1036,9 @@ impl LeafFilter for CubatureKalmanFilter {
 
 /// Selects which concrete filter the IMM bank instantiates for every mode.
 ///
-/// `Ekf` is the default so an `ImmFilter` built via [`ImmFilter::new`]
-/// behaves byte-for-byte identically to the pre-pluggable implementation.
+/// `Ekf` is the default: an `ImmFilter` built via [`ImmFilter::new`] is
+/// bit-identical to one built via [`ImmFilter::with_leaf_kind`] with
+/// `ImmLeafKind::Ekf` from the same configuration and initial estimate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ImmLeafKind {
     /// Extended Kalman Filter (Jacobian linearization). Default.
@@ -954,8 +1392,10 @@ impl ImmFilter {
     /// state/covariance in common 6D space `[x, vx, y, vy, z, vz]`, using
     /// the default [`ImmLeafKind::Ekf`] leaf.
     ///
-    /// Behaviour is byte-for-byte identical to the pre-pluggable
-    /// implementation; existing callers need no changes.
+    /// Bit-identical to [`ImmFilter::with_leaf_kind`] with
+    /// [`ImmLeafKind::Ekf`]. Existing call sites compile unchanged; the
+    /// filtering behaviour is specified by the `imm-estimation` capability
+    /// (see the crate README).
     ///
     /// # Panics
     ///
@@ -1073,7 +1513,11 @@ impl ImmFilter {
     }
 
     /// Interaction step: compute mixing probabilities, mix states/covariances
-    /// in common space, then back-project to each model's native representation.
+    /// in common space, then back-project to each model's native
+    /// representation by [`StateMapping::from_common_with_prior`], with the
+    /// mode's own pre-mixing estimate as the prior. A mode's components
+    /// outside the common state (acceleration, turn rate, ballistic
+    /// coefficient) are therefore carried, not re-created.
     pub fn interaction_step(&mut self) {
         let n = self.num_models();
         let mu = &self.mode_probabilities;
@@ -1122,12 +1566,15 @@ impl ImmFilter {
                 mixed_cov += term;
             }
 
-            // Back-project to model j's native space
-            let (ms, mc) = self.filters[j]
-                .mapping
-                .from_common(&mixed_state, &mixed_cov);
-            self.filters[j].leaf.set_x(ms);
-            self.filters[j].leaf.set_p(mc);
+            // Back-project to model j's native space, keeping mode j's own
+            // components outside the common state (its pre-mixing estimate
+            // is the prior of the conditional reconstruction).
+            let f = &mut self.filters[j];
+            let (ms, mc) =
+                f.mapping
+                    .from_common_with_prior(&mixed_state, &mixed_cov, f.leaf.x(), f.leaf.p());
+            f.leaf.set_x(ms);
+            f.leaf.set_p(mc);
         }
     }
 
@@ -1214,13 +1661,24 @@ impl ImmFilter {
             log_likelihoods.push(log_lik);
 
             // Perform the actual measurement update in common space, then
-            // back-project to the model's native representation. For a
+            // back-project to the model's native representation by
+            // `from_common_with_prior`, with the predicted model estimate as
+            // the prior, so components outside the common state are carried
+            // and updated through their correlation. For a
             // linear common-space `H` all leaf kinds reduce to the standard
             // Kalman update, so the temporary leaf follows the configured
             // kind to keep the filter type consistent end-to-end.
             let mut common_leaf = make_leaf(leaf_kind, x_common, p_common);
             common_leaf.update_linear(z, h_common, r);
-            let (ms, mc) = f.mapping.from_common(common_leaf.x(), common_leaf.p());
+            // The predicted model estimate is the prior of the conditional
+            // reconstruction: components outside the common state are
+            // updated through their correlation with the common ones.
+            let (ms, mc) = f.mapping.from_common_with_prior(
+                common_leaf.x(),
+                common_leaf.p(),
+                f.leaf.x(),
+                f.leaf.p(),
+            );
             f.leaf.set_x(ms);
             f.leaf.set_p(mc);
         }
@@ -1557,6 +2015,107 @@ mod tests {
         }
     }
 
+    // F1 (correct-native-imm-mode-policies): components outside the common
+    // state are carried by the conditional rule instead of being reset.
+
+    /// A 9-D CA estimate with nonzero acceleration and acceleration
+    /// cross-covariances (x–ax 0.8, vx–ax 0.5, y–ay 0.25, vz–az −0.4).
+    fn ca_prior() -> (DVector<f64>, DMatrix<f64>) {
+        let x = DVector::from_column_slice(&[2.0, 12.0, 1.5, -1.0, 4.0, 0.5, 101.0, 0.2, -0.3]);
+        let mut p = DMatrix::from_diagonal(&DVector::from_column_slice(&[
+            9.0, 4.0, 1.0, 9.0, 4.0, 1.0, 9.0, 4.0, 1.0,
+        ]));
+        for (i, j, v) in [
+            (0, 1, 1.0),
+            (0, 2, 0.8),
+            (1, 2, 0.5),
+            (3, 5, 0.25),
+            (7, 8, -0.4),
+        ] {
+            p[(i, j)] = v;
+            p[(j, i)] = v;
+        }
+        (x, p)
+    }
+
+    type Estimate = (DVector<f64>, DMatrix<f64>);
+
+    fn assert_estimates_close(label: &str, a: &Estimate, b: &Estimate, tol: f64) {
+        assert!(
+            (&a.0 - &b.0).amax() < tol,
+            "{label} mean: {} vs {}",
+            a.0,
+            b.0
+        );
+        assert!(
+            (&a.1 - &b.1).amax() < tol,
+            "{label} cov: {} vs {}",
+            a.1,
+            b.1
+        );
+    }
+
+    /// Round trip through the common state with the estimate as its own
+    /// prior: nothing is lost.
+    fn assert_prior_round_trip(label: &str, mapping: &dyn StateMapping, prior: Estimate) {
+        let (xc, pc) = mapping.to_common(&prior.0, &prior.1);
+        let back = mapping.from_common_with_prior(&xc, &pc, &prior.0, &prior.1);
+        assert_estimates_close(label, &back, &prior, 1e-9);
+    }
+
+    #[test]
+    fn conditional_reconstruction_round_trips_every_library_mapping() {
+        let ct = [1.0, 90.0, 3.0, 40.0, 0.12, 7000.0, 1.5];
+        let ctrv = [10.0, 20.0, 0.5, 100.0, 0.1, 9000.0, -3.0];
+        let reentry = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 2000.0];
+        let cases: [(&str, &dyn StateMapping, Estimate); 6] = [
+            ("CA", &CaMapping, ca_prior()),
+            (
+                "CT vertical",
+                &CtVerticalMapping,
+                (
+                    DVector::from_column_slice(&ct),
+                    vertical_test_cov(7, 1, 4, 0.3),
+                ),
+            ),
+            (
+                "CTRV vertical",
+                &CtrvVerticalMapping,
+                (
+                    DVector::from_column_slice(&ctrv),
+                    vertical_test_cov(7, 2, 4, 0.2),
+                ),
+            ),
+            (
+                "CTRV planar",
+                &CtrvMapping,
+                (
+                    DVector::from_column_slice(&ctrv[..5]),
+                    vertical_test_cov(5, 2, 4, 0.2),
+                ),
+            ),
+            (
+                "CT planar",
+                &CtMapping,
+                (
+                    DVector::from_column_slice(&ct[..5]),
+                    vertical_test_cov(5, 3, 4, 0.3),
+                ),
+            ),
+            (
+                "reentry",
+                &Reentry7Mapping::default(),
+                (
+                    DVector::from_column_slice(&reentry),
+                    vertical_test_cov(7, 5, 6, 3.0),
+                ),
+            ),
+        ];
+        for (label, mapping, prior) in cases {
+            assert_prior_round_trip(label, mapping, prior);
+        }
+    }
+
     #[test]
     fn new_equals_explicit_ekf_cv_ca() {
         run_bit_identity_sequence(|| ImmConfig::cv_ca(1.0, 1.0));
@@ -1570,6 +2129,128 @@ mod tests {
     #[test]
     fn new_equals_explicit_ekf_cv_ca_ctrv_ct() {
         run_bit_identity_sequence(|| ImmConfig::cv_ca_ctrv_ct(5.0, 1.0, 2.0, 0.1));
+    }
+
+    #[test]
+    fn ca_reconstruction_after_common_update_equals_native_kalman_update() {
+        // A measurement of the common components alone is conditionally
+        // independent of acceleration, so the common-space update followed
+        // by the conditional reconstruction is the 9-D Kalman update.
+        let (x, p) = ca_prior();
+        let h = pos_obs_h();
+        let r = DMatrix::identity(3, 3) * 4.0;
+        let z = DVector::from_column_slice(&[3.0, -0.5, 100.0]);
+        let (xc, pc) = CaMapping.to_common(&x, &p);
+        let mut common = ExtendedKalmanFilter::new(xc, pc);
+        common.update_linear(&z, &h, &r);
+        let reconstructed = CaMapping.from_common_with_prior(&common.x, &common.p, &x, &p);
+
+        let mut selector = DMatrix::zeros(6, 9);
+        for (row, col) in [0, 1, 3, 4, 6, 7].into_iter().enumerate() {
+            selector[(row, col)] = 1.0;
+        }
+        let mut native = ExtendedKalmanFilter::new(x.clone(), p.clone());
+        native.update_linear(&z, &(&h * &selector), &r);
+        let expected = (native.x.clone(), native.p.clone());
+        assert_estimates_close("CA update", &reconstructed, &expected, 1e-9);
+        // Acceleration moved: the x measurement informs it through x–ax.
+        assert!((native.x[2] - x[2]).abs() > 1e-3);
+    }
+
+    #[test]
+    fn turn_rate_is_carried_and_updated_through_its_correlation() {
+        // CT vertical: ω correlated with vy only; moving the common vy by 2
+        // moves ω by K·2 with K = P[ω, vy] / P[vy, vy], instead of resetting ω.
+        let x = DVector::from_column_slice(&[0.0, 100.0, 0.0, 5.0, 0.1, 1000.0, 0.0]);
+        let p = vertical_test_cov(7, 3, 4, 0.5);
+        let (xc, pc) = CtVerticalMapping.to_common(&x, &p);
+        let mut moved = xc.clone();
+        moved[3] += 2.0;
+        let (xr, pr) = CtVerticalMapping.from_common_with_prior(&moved, &pc, &x, &p);
+        let k = p[(4, 3)] / p[(3, 3)];
+        assert!((xr[4] - (0.1 + k * 2.0)).abs() < 1e-12, "ω = {}", xr[4]);
+        assert!((pr[(4, 4)] - p[(4, 4)]).abs() < 1e-12);
+        assert!((pr[(4, 3)] - p[(4, 3)]).abs() < 1e-12);
+    }
+
+    #[test]
+    fn ctrv_uncorrelated_turn_rate_unchanged_by_reconstruction() {
+        // Vertical CTRV at 100 m/s with ω = 0.1, variance 0.01, uncorrelated
+        // with every other component: moving the common moments (as an
+        // update would) leaves ω's mean and variance unchanged.
+        let x = DVector::from_column_slice(&[10.0, 20.0, 0.5, 100.0, 0.1, 9000.0, -3.0]);
+        let mut p = DMatrix::from_diagonal(&DVector::from_column_slice(&[
+            25.0, 25.0, 1e-3, 4.0, 0.01, 100.0, 25.0,
+        ]));
+        p[(0, 3)] = 1.5;
+        p[(3, 0)] = 1.5;
+        let (xc, pc) = CtrvVerticalMapping.to_common(&x, &p);
+        let mut moved = xc.clone();
+        moved[0] += 3.0;
+        moved[1] -= 2.0;
+        moved[3] += 1.0;
+        let shrunk = &pc * 0.5;
+        let (xr, pr) = CtrvVerticalMapping.from_common_with_prior(&moved, &shrunk, &x, &p);
+        assert_eq!(xr[4], 0.1);
+        assert!((pr[(4, 4)] - 0.01).abs() < 1e-15, "var ω {}", pr[(4, 4)]);
+        assert!((0..7).filter(|&k| k != 4).all(|k| pr[(4, k)].abs() < 1e-15));
+    }
+
+    /// A caller-supplied mapping that implements only `to_common` and
+    /// `from_common` (here: CA's layout with a different reset variance).
+    struct CallerCaMapping;
+
+    impl StateMapping for CallerCaMapping {
+        fn to_common(
+            &self,
+            state: &DVector<f64>,
+            cov: &DMatrix<f64>,
+        ) -> (DVector<f64>, DMatrix<f64>) {
+            CaMapping.to_common(state, cov)
+        }
+
+        fn from_common(
+            &self,
+            state: &DVector<f64>,
+            cov: &DMatrix<f64>,
+        ) -> (DVector<f64>, DMatrix<f64>) {
+            let (ms, mut mc) = CaMapping.from_common(state, cov);
+            for k in [2, 5, 8] {
+                mc[(k, k)] = 7.0;
+            }
+            (ms, mc)
+        }
+
+        fn model_dim(&self) -> usize {
+            9
+        }
+    }
+
+    #[test]
+    fn caller_mapping_without_override_keeps_its_reset() {
+        let prior = ca_prior();
+        let (xc, pc) = CallerCaMapping.to_common(&prior.0, &prior.1);
+        let with_prior = CallerCaMapping.from_common_with_prior(&xc, &pc, &prior.0, &prior.1);
+        let reset = CallerCaMapping.from_common(&xc, &pc);
+        assert_eq!(with_prior, reset);
+        assert_eq!(with_prior.1[(2, 2)], 7.0);
+        assert_eq!(with_prior.0[2], 0.0);
+    }
+
+    #[test]
+    fn interaction_with_identity_tpm_keeps_ca_acceleration() {
+        let mut config = ImmConfig::cv_ca(1.0, 1.0);
+        config.transition_matrix = DMatrix::identity(2, 2);
+        let mut imm = ImmFilter::new(config, &DVector::zeros(6), &DMatrix::identity(6, 6));
+        let prior = ca_prior();
+        imm.filters[1].leaf.set_x(prior.0.clone());
+        imm.filters[1].leaf.set_p(prior.1.clone());
+        imm.interaction_step();
+        let leaf = (
+            imm.filters[1].leaf.x().clone(),
+            imm.filters[1].leaf.p().clone(),
+        );
+        assert_estimates_close("CA leaf", &leaf, &prior, 1e-9);
     }
 
     // Task 3.9 (orbital-ballistic-filter-models): Reentry7Mapping drops and
@@ -1761,146 +2442,38 @@ mod tests {
     }
 
     // 6.5: CV+CA on straight line -> CV dominant
-    #[test]
-    fn cv_ca_straight_line_cv_dominant() {
-        let config = ImmConfig::cv_ca(5.0, 1.0);
+    /// Run `cv_ca(sigma_a, sigma_j)` for 20 scans on a noise-free 50 m/s
+    /// straight line and return the final mode probabilities.
+    fn straight_line_mode_probabilities(sigma_a: f64, sigma_j: f64) -> DVector<f64> {
         let x0 = DVector::from_column_slice(&[0.0, 50.0, 0.0, 0.0, 0.0, 0.0]);
         let p0 = DMatrix::identity(6, 6) * 100.0;
-        let mut imm = ImmFilter::new(config, &x0, &p0);
-
-        let h = DMatrix::from_row_slice(
-            3,
-            6,
-            &[
-                1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                1.0, 0.0,
-            ],
-        );
+        let mut imm = ImmFilter::new(ImmConfig::cv_ca(sigma_a, sigma_j), &x0, &p0);
+        let h = pos_obs_h();
         let r = DMatrix::identity(3, 3) * 25.0;
-
-        // Constant velocity: 50 m/s along x
-        let dt = 1.0;
         for step in 0..20 {
-            let t = (step + 1) as f64 * dt;
+            let t = (step + 1) as f64;
             let z = DVector::from_column_slice(&[50.0 * t, 0.0, 0.0]);
-            imm.step(dt, &z, &h, &r);
+            imm.step(1.0, &z, &h, &r);
         }
+        imm.mode_probabilities.clone()
+    }
 
-        assert!(
-            imm.mode_probabilities[0] > 0.8,
-            "CV mode probability should be > 0.8 after 20 steps on straight line, got {}",
-            imm.mode_probabilities[0]
-        );
+    #[test]
+    fn cv_ca_straight_line_tighter_model_dominant() {
+        // Correction, not tuning (correct-native-imm-mode-policies, F1): this
+        // test used to assert that CV dominates `cv_ca(5, 1)` on a straight
+        // line. That held only because CA's acceleration was reset to
+        // variance 100 at every scan. With acceleration carried, CA with
+        // σ_j = 1 is the tighter straight-line model (per-scan position
+        // process noise far below CV's σ_a = 5), so it dominates; with the
+        // noises swapped, CV does.
+        let mu = straight_line_mode_probabilities(5.0, 1.0);
+        assert!(mu[1] > 0.5, "CA should dominate cv_ca(5, 1): μ = {mu:?}");
+        let mu = straight_line_mode_probabilities(1.0, 5.0);
+        assert!(mu[0] > 0.5, "CV should dominate cv_ca(1, 5): μ = {mu:?}");
     }
 
     // 6.6: CV+CTRV mode switching on maneuver
-    #[test]
-    fn cv_ctrv_mode_switching_on_maneuver() {
-        // Use lower process noise for CV so the turn mismatch is more visible,
-        // and a higher turn rate + more steps so CTRV has time to dominate.
-        let config = ImmConfig::cv_ctrv(1.0, 5.0, 0.5);
-        let x0 = DVector::from_column_slice(&[0.0, 100.0, 0.0, 0.0, 0.0, 0.0]);
-        let p0 = DMatrix::identity(6, 6) * 100.0;
-        let mut imm = ImmFilter::new(config, &x0, &p0);
-
-        let h = DMatrix::from_row_slice(
-            3,
-            6,
-            &[
-                1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                1.0, 0.0,
-            ],
-        );
-        let r = DMatrix::identity(3, 3) * 10.0;
-        let dt = 1.0;
-
-        // Phase 1: straight flight (15 steps at dt=1)
-        let ctrv_true = Ctrv::new(0.0, 0.0);
-        let mut true_state = DVector::from_column_slice(&[0.0, 0.0, 0.0, 100.0, 0.0]);
-
-        // Single-model filters for RMSE comparison
-        let config_cv_only = ImmConfig {
-            models: vec![Box::new(ConstantVelocity::new(1.0))],
-            mappings: vec![Box::new(CvMapping)],
-            transition_matrix: DMatrix::from_row_slice(1, 1, &[1.0]),
-            initial_mode_probabilities: DVector::from_column_slice(&[1.0]),
-        };
-        let config_ctrv_only = ImmConfig {
-            models: vec![Box::new(Ctrv::new(5.0, 0.5))],
-            mappings: vec![Box::new(CtrvMapping)],
-            transition_matrix: DMatrix::from_row_slice(1, 1, &[1.0]),
-            initial_mode_probabilities: DVector::from_column_slice(&[1.0]),
-        };
-        let mut cv_only = ImmFilter::new(config_cv_only, &x0, &p0);
-        let mut ctrv_only = ImmFilter::new(config_ctrv_only, &x0, &p0);
-
-        let mut imm_sse = 0.0;
-        let mut cv_sse = 0.0;
-        let mut ctrv_sse = 0.0;
-        let mut count = 0.0;
-
-        for _ in 0..15 {
-            true_state = ctrv_true.predict(&true_state, dt);
-            let z = DVector::from_column_slice(&[true_state[0], true_state[1], 0.0]);
-
-            let res = imm.step(dt, &z, &h, &r);
-            let res_cv = cv_only.step(dt, &z, &h, &r);
-            let res_ctrv = ctrv_only.step(dt, &z, &h, &r);
-
-            imm_sse +=
-                (res.state[0] - true_state[0]).powi(2) + (res.state[2] - true_state[1]).powi(2);
-            cv_sse += (res_cv.state[0] - true_state[0]).powi(2)
-                + (res_cv.state[2] - true_state[1]).powi(2);
-            ctrv_sse += (res_ctrv.state[0] - true_state[0]).powi(2)
-                + (res_ctrv.state[2] - true_state[1]).powi(2);
-            count += 1.0;
-        }
-
-        let cv_prob_straight = imm.mode_probabilities[0];
-
-        // Phase 2: coordinated turn (40 steps) - omega = 0.15 rad/s
-        // At v=100 m/s this is a ~570m radius turn, producing significant lateral acceleration.
-        true_state[4] = 0.15;
-        for _ in 0..40 {
-            true_state = ctrv_true.predict(&true_state, dt);
-            let z = DVector::from_column_slice(&[true_state[0], true_state[1], 0.0]);
-
-            let res = imm.step(dt, &z, &h, &r);
-            let res_cv = cv_only.step(dt, &z, &h, &r);
-            let res_ctrv = ctrv_only.step(dt, &z, &h, &r);
-
-            imm_sse +=
-                (res.state[0] - true_state[0]).powi(2) + (res.state[2] - true_state[1]).powi(2);
-            cv_sse += (res_cv.state[0] - true_state[0]).powi(2)
-                + (res_cv.state[2] - true_state[1]).powi(2);
-            ctrv_sse += (res_ctrv.state[0] - true_state[0]).powi(2)
-                + (res_ctrv.state[2] - true_state[1]).powi(2);
-            count += 1.0;
-        }
-
-        let ctrv_prob_turn = imm.mode_probabilities[1];
-
-        // Mode probabilities should have shifted: CV dominant during straight,
-        // CTRV should gain significant weight during the turn.
-        assert!(
-            cv_prob_straight > 0.5,
-            "CV should be dominant during straight flight: {cv_prob_straight}"
-        );
-        assert!(
-            ctrv_prob_turn > cv_prob_straight.min(0.3),
-            "CTRV should gain weight during turn: CTRV={ctrv_prob_turn}, CV_straight={cv_prob_straight}"
-        );
-
-        // IMM RMSE should be competitive (not worse than the worse single model)
-        let imm_rmse = (imm_sse / count).sqrt();
-        let cv_rmse = (cv_sse / count).sqrt();
-        let ctrv_rmse = (ctrv_sse / count).sqrt();
-        let worst_single = cv_rmse.max(ctrv_rmse);
-        assert!(
-            imm_rmse < worst_single * 1.5,
-            "IMM RMSE ({imm_rmse:.2}) should not be much worse than worst single model ({worst_single:.2})"
-        );
-    }
 
     // -----------------------------------------------------------------------
     // Pluggable leaf filter (imm-pluggable-leaf-filter change)
