@@ -17,8 +17,11 @@
 //! - **Specified path** — the specified mathematics of the `imm-estimation`
 //!   capability, as the phase sequence
 //!   `predicted_mode_probabilities → mixing_weights → mix_common →
-//!   carry_extras → predict → joseph_update → carry_extras →
-//!   mode_posterior → combine`, driven by [`specified_cycle`]. A mode whose
+//!   carry_extras → predict` ([`specified_predict`], which leaves `c` in
+//!   effect and returns the `c`-weighted predicted output) and
+//!   `joseph_update → carry_extras → mode_posterior → combine`
+//!   ([`specified_update`], which applies no transition), composed by
+//!   [`specified_cycle`]. Coasting is repeated prediction. A mode whose
 //!   state is a linear selection of more than the common state (CA) carries
 //!   its other components by the conditional regression of
 //!   [`condition_on_common`] on its own prior. A mode whose predicted
@@ -664,10 +667,116 @@ fn combine_active(updates: &[Option<UpdateOutput>], mu: &DVector<f64>) -> Gaussi
     combine(&estimates, &weights)
 }
 
-/// One specified cycle: interaction, prediction, update, posterior and
-/// combination, with no unspecified policy. A mode whose state is a linear
-/// selection of more than the common state carries its other components
-/// through interaction and the update by [`carry_extras`].
+/// The interaction and prediction phases of a specified cycle
+/// (`imm-estimation`, "Mode-probability propagation at prediction" and
+/// "Predicted combined estimate"). After it, `c` is the bank's mode
+/// probabilities in effect.
+#[derive(Clone, Debug)]
+pub struct SpecifiedPrediction {
+    /// Predicted mode probabilities `c = Πᵀμ`, left in effect.
+    pub c: DVector<f64>,
+    /// Mixing weights `μ_i|j`.
+    pub weights: DMatrix<f64>,
+    /// Mixed common moments per destination (`None` when excluded).
+    pub mixed: Vec<Option<MixedEstimate>>,
+    /// Mixed estimates in each mode's own state.
+    pub mixed_native: Vec<Option<Gaussian>>,
+    /// Predicted estimates in each mode's own state.
+    pub predicted_native: Vec<Option<Gaussian>>,
+    /// Predicted common-state estimates per mode.
+    pub predicted: Vec<Option<Gaussian>>,
+    /// The predicted combined estimate: the moment match of the predicted
+    /// common estimates under `c`, skipping zero weights.
+    pub predicted_output: Gaussian,
+}
+
+impl SpecifiedPrediction {
+    /// Every mode's predicted estimate in its own state, as leaves for the
+    /// next phase.
+    pub fn predicted_leaves(&self) -> Vec<Gaussian> {
+        self.predicted_native
+            .iter()
+            .map(|g| g.as_ref().expect("every mode is predicted").clone())
+            .collect()
+    }
+}
+
+/// Interaction and prediction over one cycle of transition matrix `pi`.
+pub fn specified_predict(
+    modes: &[LinearMode],
+    leaves: &[Gaussian],
+    mu: &DVector<f64>,
+    pi: &DMatrix<f64>,
+) -> SpecifiedPrediction {
+    let commons = common_marginals(modes, leaves);
+    let c = predicted_mode_probabilities(pi, mu);
+    let weights = mixing_weights(pi, mu, &c);
+    let mixed = mix_common(&commons, &weights, &c);
+    let mixed_native = carry_mixed(modes, leaves, &mixed);
+    let predicted_native = predict_active(modes, &mixed_native);
+    let predicted: Vec<Option<Gaussian>> = modes
+        .iter()
+        .zip(&predicted_native)
+        .map(|(mode, p)| p.as_ref().map(|p| mode.marginal(p)))
+        .collect();
+    let (estimates, weights_c): (Vec<&Gaussian>, Vec<f64>) = predicted
+        .iter()
+        .zip(c.iter())
+        .filter(|&(_, &w)| w != 0.0)
+        .map(|(p, &w)| (p.as_ref().expect("every mode is predicted"), w))
+        .unzip();
+    let predicted_output = combine(&estimates, &weights_c);
+    SpecifiedPrediction {
+        c,
+        weights,
+        mixed,
+        mixed_native,
+        predicted_native,
+        predicted,
+        predicted_output,
+    }
+}
+
+/// The measurement-update phase: every mode's estimate in its own state,
+/// the probabilities in effect `c` as the predicted probabilities, and no
+/// transition applied.
+#[derive(Clone, Debug)]
+pub struct SpecifiedUpdate {
+    /// Common-state measurement updates per mode.
+    pub updates: Vec<Option<UpdateOutput>>,
+    /// Posterior estimates in each mode's own state.
+    pub posterior_native: Vec<Option<Gaussian>>,
+    /// Posterior mode probabilities.
+    pub posterior_mu: DVector<f64>,
+    /// Combined posterior estimate.
+    pub combined: Gaussian,
+}
+
+/// Measurement update of `leaves` (each mode's estimate in its own state)
+/// with the probabilities in effect `c`.
+pub fn specified_update(
+    modes: &[LinearMode],
+    leaves: &[Gaussian],
+    c: &DVector<f64>,
+    m: &Measurement,
+) -> SpecifiedUpdate {
+    let native: Vec<Option<Gaussian>> = leaves.iter().cloned().map(Some).collect();
+    let updates = update_active(modes, &native, m);
+    let posterior_native = carry_updated(modes, &native, &updates);
+    let posterior_mu = mode_posterior(c, &active_log_likelihoods(&updates));
+    let combined = combine_active(&updates, &posterior_mu);
+    SpecifiedUpdate {
+        updates,
+        posterior_native,
+        posterior_mu,
+        combined,
+    }
+}
+
+/// One specified cycle: a prediction followed by an update, with no
+/// unspecified policy. A mode whose state is a linear selection of more than
+/// the common state carries its other components through interaction and
+/// the update by [`carry_extras`].
 pub fn specified_cycle(
     modes: &[LinearMode],
     leaves: &[Gaussian],
@@ -675,32 +784,19 @@ pub fn specified_cycle(
     pi: &DMatrix<f64>,
     m: &Measurement,
 ) -> SpecifiedCycle {
-    let commons = common_marginals(modes, leaves);
-    let c = predicted_mode_probabilities(pi, mu);
-    let weights = mixing_weights(pi, mu, &c);
-    let mixed = mix_common(&commons, &weights, &c);
-    let mixed_native = carry_mixed(modes, leaves, &mixed);
-    let predicted_native = predict_active(modes, &mixed_native);
-    let predicted = modes
-        .iter()
-        .zip(&predicted_native)
-        .map(|(mode, p)| p.as_ref().map(|p| mode.marginal(p)))
-        .collect();
-    let updates = update_active(modes, &predicted_native, m);
-    let posterior_native = carry_updated(modes, &predicted_native, &updates);
-    let posterior_mu = mode_posterior(&c, &active_log_likelihoods(&updates));
-    let combined = combine_active(&updates, &posterior_mu);
+    let p = specified_predict(modes, leaves, mu, pi);
+    let u = specified_update(modes, &p.predicted_leaves(), &p.c, m);
     SpecifiedCycle {
-        c,
-        weights,
-        mixed,
-        mixed_native,
-        predicted_native,
-        predicted,
-        updates,
-        posterior_native,
-        posterior_mu,
-        combined,
+        c: p.c,
+        weights: p.weights,
+        mixed: p.mixed,
+        mixed_native: p.mixed_native,
+        predicted_native: p.predicted_native,
+        predicted: p.predicted,
+        updates: u.updates,
+        posterior_native: u.posterior_native,
+        posterior_mu: u.posterior_mu,
+        combined: u.combined,
     }
 }
 

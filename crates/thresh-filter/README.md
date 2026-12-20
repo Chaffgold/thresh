@@ -92,6 +92,13 @@ mathematics. In the common state `[x, vx, y, vy, z, vz]` (m, m/s):
   at `ℓ ≈ −1e16`, and underflowing likelihoods give finite probabilities (for
   example `[0, 1]`), never NaN, and never a fallback to a uniform
   distribution or to `c` in place of the posterior.
+- **Prediction and coasting.** `predict` leaves the predicted probabilities
+  `c = Πᵀμ` in effect in `mode_probabilities` and returns the predicted
+  (gating) combined estimate, the moment match of the predicted common
+  estimates under `c`. `update_with_measurement` uses the probabilities in
+  effect and applies no transition, so `k` coasted scans leave `(Πᵀ)ᵏ μ` in
+  effect and an update without a prediction uses the last posterior. `step`
+  equals `predict` followed by `update_with_measurement`, bit for bit.
 - **Floor.** The default mode-probability floor is 0, so the default bank's
   mode update is the exact posterior. A configured floor `f` must satisfy
   `0 ≤ f < 1/N`; an update with any other value, or a non-finite one,
@@ -136,10 +143,6 @@ them deliberately:
 
 - the precision of mixing and of the posterior when a predicted
   probability is a subnormal float64 number;
-- the weighting of the predicted (pre-update) combined estimate used for
-  gating (currently the prior `μ`);
-- mode-probability propagation when a prediction is not followed by an
-  update (currently left unchanged);
 - whether components outside the common state that two modes share in
   meaning (two CA modes' accelerations, CTRV's and CT's turn rates) are mixed
   across modes, as a full-state IMM would; the library carries each mode's

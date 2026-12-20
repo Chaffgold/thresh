@@ -123,16 +123,16 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
 
 ## 6. F5 and F6: propagation at prediction, c-weighted predicted output
 
-- [ ] 6.1 Make `interaction_step` store c in `mode_probabilities`, and make the update use the stored probabilities with no Π. `predict` then returns the c-weighted combination. Restructure `step` as prediction followed by `update_with_measurement`. Rewrite the rustdoc of `mode_probabilities`, `predict`, `update_with_measurement` (`src/imm.rs:965-966`) and `step`.
+- [x] 6.1 Make `interaction_step` store c in `mode_probabilities`, and make the update use the stored probabilities with no Π. `predict` then returns the c-weighted combination. Restructure `step` as prediction followed by `update_with_measurement`. Rewrite the rustdoc of `mode_probabilities`, `predict`, `update_with_measurement` (`src/imm.rs:965-966`) and `step`.
   - **Verify:** unit tests show that three coasts leave (Πᵀ)³μ in effect, and that an update without a prediction applies no transition.
-- [ ] 6.2 Re-home `current_policy_f5_*` and `current_policy_f6_*` as `native_coast_propagates_mode_probabilities` and `native_predicted_output_uses_predicted_mode_probabilities`, both on CV+CV banks. Add `native_predict_then_update_equals_step` and `native_update_without_prediction_applies_no_transition`. Move coast propagation and c-weighting into the oracle's specified path. Edit the manifest.
+- [x] 6.2 Re-home `current_policy_f5_*` and `current_policy_f6_*` as `native_coast_propagates_mode_probabilities` and `native_predicted_output_uses_predicted_mode_probabilities`, both on CV+CV banks. Add `native_predict_then_update_equals_step` and `native_update_without_prediction_applies_no_transition`. Move coast propagation and c-weighting into the oracle's specified path. Edit the manifest.
   - **Verify:**
     - the predicted combined mean is [58/5, 54/5, 21/5, 23/5, 502/5, 0];
     - the second coast leaves [0.634, 0.366] in effect;
     - the spec scenarios under "Mode-probability propagation at prediction" and "Predicted combined estimate" pass;
     - `cargo test -p thresh-filter --features learned-imm` passes;
     - the checker passes.
-- [ ] 6.3 Update the README coasting and predicted-output bullets. In `src/imm_adapter.rs`, document that learned probabilities propagate at the next prediction.
+- [x] 6.3 Update the README coasting and predicted-output bullets. In `src/imm_adapter.rs`, document that learned probabilities propagate at the next prediction. _The `learned-imm` doc build also needed a pre-existing redundant intra-doc link target removed (`src/imm_adapter.rs:6`); CI's doc job builds without the feature, so it had not caught it._
   - **Verify:** checked by review, and the doc build passes with and without `learned-imm`.
 
 ## 7. F8: Cholesky likelihood and numerical failures

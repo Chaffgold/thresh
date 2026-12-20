@@ -52,7 +52,8 @@ use support::imm_oracle::{
     ca_common_selector, ca_process_noise, ca_transition, carry_extras, combine, common_marginals,
     condition_on_common, cv_process_noise, cv_transition, gaussian_log_likelihood, joseph_update,
     log_det_spd, mix_common, mix_destination, mixing_weights, mode_posterior, predict_common,
-    predicted_mode_probabilities, specified_cycle, strict_floor,
+    predicted_mode_probabilities, specified_cycle, specified_predict, specified_update,
+    strict_floor,
 };
 
 /// Worked CV log-likelihood ℓ_CV (`imm-estimation`, worked constant-velocity mode).
@@ -1933,4 +1934,164 @@ fn native_negative_floor_panics() {
 #[should_panic(expected = "mode_probability_floor")]
 fn native_nan_floor_panics() {
     update_with_floor(f64::NAN);
+}
+
+// ---------------------------------------------------------------------------
+// 10. Prediction, coasting and the predicted combined estimate (F5, F6)
+// ---------------------------------------------------------------------------
+
+/// Native leaves, μ in effect and combined estimate agree with an oracle
+/// update phase.
+fn assert_native_matches_update(
+    label: &str,
+    bank: &ImmFilter,
+    result: &ImmStepResult,
+    oracle: &support::imm_oracle::SpecifiedUpdate,
+) {
+    let kind = Residual::NativeVsOracle;
+    assert_vector_close(
+        kind,
+        &format!("{label} μ⁺"),
+        &result.mode_probabilities,
+        &oracle.posterior_mu,
+    );
+    for (j, expected) in oracle.posterior_native.iter().enumerate() {
+        let expected = expected.as_ref().expect("every mode updated");
+        let leaf = native_leaf(bank, j);
+        assert_gaussian_close(kind, &format!("{label} leaf {j}"), &leaf, expected);
+    }
+    let combined = Gaussian {
+        mean: result.state.clone(),
+        cov: result.covariance.clone(),
+    };
+    assert_gaussian_close(
+        kind,
+        &format!("{label} combined"),
+        &combined,
+        &oracle.combined,
+    );
+}
+
+#[test]
+fn native_predicted_output_uses_predicted_mode_probabilities() {
+    let (pi, modes) = (pi_asymmetric(), oracle_cv_cv_modes(1.0));
+    let mut bank = native_cv_cv_bank(&pi, &mu_worked(), 0.0);
+    let (mean, cov) = bank.predict(1.0);
+    let kind = Residual::NativeVsHand;
+    assert_slice_close(
+        kind,
+        "c in effect",
+        bank.mode_probabilities.as_slice(),
+        &[ratio(31, 50), ratio(19, 50)],
+    );
+    assert_vector_close(
+        kind,
+        "predicted mean",
+        &mean,
+        &rational_vector(&[58, 54, 21, 23, 502, 0], 5),
+    );
+    let oracle = specified_predict(&modes, &worked_cv_cv_leaves(), &mu_worked(), &pi);
+    let predicted = Gaussian { mean, cov };
+    assert_gaussian_close(
+        Residual::NativeVsOracle,
+        "predicted output",
+        &predicted,
+        &oracle.predicted_output,
+    );
+}
+
+#[test]
+fn native_coast_propagates_mode_probabilities() {
+    let (pi, modes, m) = (
+        pi_asymmetric(),
+        oracle_cv_cv_modes(1.0),
+        worked_measurement(),
+    );
+    let mut bank = native_cv_cv_bank(&pi, &mu_worked(), 0.0);
+    bank.predict(1.0);
+    bank.predict(1.0);
+    assert_slice_close(
+        Residual::NativeVsHand,
+        "(Πᵀ)² μ",
+        bank.mode_probabilities.as_slice(),
+        &[0.634, 0.366],
+    );
+    let first = specified_predict(&modes, &worked_cv_cv_leaves(), &mu_worked(), &pi);
+    let second = specified_predict(&modes, &first.predicted_leaves(), &first.c, &pi);
+    for (j, expected) in second.predicted_leaves().iter().enumerate() {
+        let leaf = native_leaf(&bank, j);
+        assert_gaussian_close(
+            Residual::NativeVsOracle,
+            &format!("coasted leaf {j}"),
+            &leaf,
+            expected,
+        );
+    }
+    let result = bank.update_with_measurement(&m.z, &m.h, &m.r);
+    let oracle = specified_update(&modes, &second.predicted_leaves(), &second.c, &m);
+    assert_native_matches_update("after coast", &bank, &result, &oracle);
+}
+
+/// Run `steps` as full cycles on one bank and as prediction + update on a
+/// second bank built the same way, asserting bit-identity after each cycle.
+fn assert_step_equals_predict_then_update(
+    label: &str,
+    make: impl Fn() -> ImmFilter,
+    steps: &[Measurement],
+) {
+    let (mut a, mut b) = (make(), make());
+    for (k, m) in steps.iter().enumerate() {
+        let ra = a.step(1.0, &m.z, &m.h, &m.r);
+        b.predict(1.0);
+        let rb = b.update_with_measurement(&m.z, &m.h, &m.r);
+        let cycle = format!("{label} cycle {k}");
+        assert_eq!(ra.mode_probabilities, rb.mode_probabilities, "{cycle}: μ");
+        assert_eq!(ra.state, rb.state, "{cycle}: combined state");
+        assert_eq!(ra.covariance, rb.covariance, "{cycle}: combined covariance");
+        for j in 0..a.num_models() {
+            let (la, lb) = (native_leaf(&a, j), native_leaf(&b, j));
+            assert_eq!((la.mean, la.cov), (lb.mean, lb.cov), "{cycle}: leaf {j}");
+        }
+    }
+}
+
+#[test]
+fn native_predict_then_update_equals_step() {
+    let steps = measurement_sequence(1.0);
+    assert_step_equals_predict_then_update(
+        "worked CV+CA",
+        || native_cv_ca_bank(&pi_asymmetric(), &mu_worked(), 0.0),
+        &steps,
+    );
+    let x0 = DVector::from_column_slice(&[0.0, 10.0, 0.0, 5.0, 100.0, 0.0]);
+    let p0 = DMatrix::identity(6, 6) * 25.0;
+    assert_step_equals_predict_then_update(
+        "four-mode preset",
+        || ImmFilter::new(ImmConfig::cv_ca_ctrv_ct(5.0, 1.0, 2.0, 0.1), &x0, &p0),
+        &steps,
+    );
+}
+
+#[test]
+fn native_update_without_prediction_applies_no_transition() {
+    let (modes, steps) = (oracle_cv_cv_modes(1.0), measurement_sequence(1.0));
+    let mut bank = native_cv_cv_bank(&pi_asymmetric(), &mu_worked(), 0.0);
+    bank.update_with_measurement(&steps[0].z, &steps[0].h, &steps[0].r);
+    let result = bank.update_with_measurement(&steps[1].z, &steps[1].h, &steps[1].r);
+    let first = specified_update(&modes, &worked_cv_cv_leaves(), &mu_worked(), &steps[0]);
+    let leaves: Vec<Gaussian> = first
+        .posterior_native
+        .iter()
+        .map(|g| g.clone().expect("every mode updated"))
+        .collect();
+    let second = specified_update(&modes, &leaves, &first.posterior_mu, &steps[1]);
+    assert_native_matches_update("second update", &bank, &result, &second);
+    // Applying the transition again would have given a different posterior.
+    let shifted = predicted_mode_probabilities(&pi_asymmetric(), &first.posterior_mu);
+    let with_transition = specified_update(&modes, &leaves, &shifted, &steps[1]);
+    let gap = (&with_transition.posterior_mu - &second.posterior_mu).amax();
+    assert!(
+        gap > 1e-6,
+        "transition would change the posterior by {gap:e}"
+    );
 }

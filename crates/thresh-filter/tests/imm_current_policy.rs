@@ -9,10 +9,6 @@
 //!
 //! Every test name starts with `current_policy_`:
 //!
-//! - **F5** — mode probabilities left stale when a prediction is not
-//!   followed by an update;
-//! - **F6** — the predicted (pre-update) combined estimate weighted by the
-//!   prior mode probabilities;
 //! - **F7** — the transition matrix held at its configured value whatever
 //!   the elapsed time;
 //! - **shared components** — components outside the common state that two
@@ -34,7 +30,7 @@ mod support;
 
 use nalgebra::{DMatrix, DVector};
 use thresh_filter::imm::{
-    CaMapping, CtrvVerticalMapping, CvMapping, ImmConfig, ImmFilter, ImmStepResult, StateMapping,
+    CaMapping, CtrvVerticalMapping, CvMapping, ImmConfig, ImmFilter, StateMapping,
 };
 use thresh_filter::models::ca::ConstantAcceleration;
 use thresh_filter::models::ctrv::Ctrv;
@@ -45,27 +41,17 @@ use thresh_filter::traits::MotionModel;
 use support::imm_fixtures::{
     ELAPSED_TIMES, END_TO_END_CYCLES, Residual, assert_close, assert_gaussian_close,
     assert_slice_close, assert_vector_close, measurement_sequence, mu_worked, native_cv_bank,
-    native_cv_cv_bank, native_leaf, native_step, oracle_cv_cv_modes, pi_asymmetric, pi_symmetric,
-    position_observation, rational_vector, run_cv_cv_end_to_end, set_native_leaves, worked_ca_leaf,
-    worked_cv_cv_leaves, worked_cv_leaf, worked_measurement,
+    native_leaf, native_step, pi_asymmetric, pi_symmetric, position_observation,
+    run_cv_cv_end_to_end, set_native_leaves, worked_ca_leaf, worked_cv_leaf,
 };
 use support::imm_oracle::{
-    CA_ACCEL_INDICES, CoastPolicy, CurrentPolicy, Gaussian, LinearMode, PolicyCycle,
-    PredictedOutputWeighting, carry_extras, mix_destination, mixing_weights, policy_cycle,
+    CA_ACCEL_INDICES, Gaussian, LinearMode, carry_extras, mix_destination, mixing_weights,
     predicted_mode_probabilities,
 };
 
 // ---------------------------------------------------------------------------
 // Pinned values and their exact or textbook counterparts
 // ---------------------------------------------------------------------------
-
-/// F5: posterior after one coasted prediction, then an update.
-const MU_COAST_PINNED: [f64; 2] = [0.7126558786, 0.2873441214];
-/// F5 textbook: propagating `μ ← Πᵀμ` on the coast.
-const MU_COAST_PROPAGATED: [f64; 2] = [0.7219396908, 0.2780603092];
-
-/// F6: μ-weighted predicted x.
-const PREDICTED_X_PINNED: f64 = 11.65704584040747;
 
 /// Shared components: mode 1's carried acceleration and var(ax) after the
 /// asymmetric interaction of the CA(1) + CA(3) bank.
@@ -83,45 +69,6 @@ const C_ASYMMETRIC_HELD: [f64; 2] = [0.62, 0.38];
 // Shared helpers
 // ---------------------------------------------------------------------------
 
-fn combined_of(result: &ImmStepResult) -> Gaussian {
-    Gaussian {
-        mean: result.state.clone(),
-        cov: result.covariance.clone(),
-    }
-}
-
-/// Native posterior, every leaf (model space) and the combined moments equal
-/// the oracle under the declared current policy.
-fn assert_native_matches_policy(
-    label: &str,
-    bank: &ImmFilter,
-    result: &ImmStepResult,
-    oracle: &PolicyCycle,
-) {
-    let kind = Residual::NativeVsOracle;
-    assert_vector_close(
-        kind,
-        &format!("{label} μ⁺"),
-        &result.mode_probabilities,
-        &oracle.mode_probabilities,
-    );
-    for (j, expected) in oracle.leaves.iter().enumerate() {
-        assert_gaussian_close(
-            kind,
-            &format!("{label} leaf {j}"),
-            &native_leaf(bank, j),
-            expected,
-        );
-    }
-    let expected = oracle.combined.as_ref().expect("cycle updated");
-    assert_gaussian_close(
-        kind,
-        &format!("{label} combined"),
-        &combined_of(result),
-        expected,
-    );
-}
-
 /// Both native and the oracle under the declared policy reproduce a pinned
 /// value.
 fn assert_pinned(label: &str, native: &[f64], oracle: &[f64], pinned: &[f64]) {
@@ -136,122 +83,6 @@ fn rate_consistent_c1(pi: &DMatrix<f64>, mu: &DVector<f64>, dt: f64) -> f64 {
     let (a, b) = (pi[(0, 1)], pi[(1, 0)]);
     let s1 = b / (a + b);
     s1 + (1.0 - a - b).powf(dt) * (mu[0] - s1)
-}
-
-// ---------------------------------------------------------------------------
-// F5: coasting
-// ---------------------------------------------------------------------------
-
-/// Oracle: one coasted cycle, then an updated cycle, under `policy`.
-fn coast_then_update(policy: &CurrentPolicy) -> PolicyCycle {
-    let modes = oracle_cv_cv_modes(1.0);
-    let pi = pi_asymmetric();
-    let first = policy_cycle(
-        &modes,
-        &worked_cv_cv_leaves(),
-        &mu_worked(),
-        &pi,
-        None,
-        policy,
-    );
-    let m = worked_measurement();
-    policy_cycle(
-        &modes,
-        &first.leaves,
-        &first.mode_probabilities,
-        &pi,
-        Some(&m),
-        policy,
-    )
-}
-
-#[test]
-fn current_policy_f5_coast_keeps_stale_mode_probabilities() {
-    // Policy: a prediction without an update leaves μ unchanged; floor 0.
-    let mut bank = native_cv_cv_bank(&pi_asymmetric(), &mu_worked(), 0.0);
-    bank.predict(1.0);
-    let stale = bank.mode_probabilities.clone();
-    assert_vector_close(
-        Residual::NativeVsPinned,
-        "μ after coast",
-        &stale,
-        &mu_worked(),
-    );
-    bank.predict(1.0);
-    let m = worked_measurement();
-    let result = bank.update_with_measurement(&m.z, &m.h, &m.r);
-    let oracle = coast_then_update(&CurrentPolicy::current(0.0));
-    assert_native_matches_policy("coast", &bank, &result, &oracle);
-    let mu = result.mode_probabilities.as_slice();
-    let mu_oracle = oracle.mode_probabilities.as_slice();
-    assert_pinned("coast μ⁺", mu, mu_oracle, &MU_COAST_PINNED);
-    // Textbook: propagate μ ← Πᵀμ on the coast.
-    let propagate = CurrentPolicy {
-        coast: CoastPolicy::PropagateModeProbabilities,
-        ..CurrentPolicy::current(0.0)
-    };
-    let textbook = coast_then_update(&propagate).mode_probabilities;
-    assert_slice_close(
-        Residual::OracleVsHand,
-        "propagated μ⁺",
-        textbook.as_slice(),
-        &MU_COAST_PROPAGATED,
-    );
-}
-
-// ---------------------------------------------------------------------------
-// F6: predicted output
-// ---------------------------------------------------------------------------
-
-#[test]
-fn current_policy_f6_predicted_output_uses_prior_mode_probabilities() {
-    // Policy: `predict()` returns the μ-weighted predicted combination.
-    let mut bank = native_cv_cv_bank(&pi_asymmetric(), &mu_worked(), 0.0);
-    let (mean, cov) = bank.predict(1.0);
-    let modes = oracle_cv_cv_modes(1.0);
-    let policy = CurrentPolicy::current(0.0);
-    let prior = policy_cycle(
-        &modes,
-        &worked_cv_cv_leaves(),
-        &mu_worked(),
-        &pi_asymmetric(),
-        None,
-        &policy,
-    );
-    let x = [PREDICTED_X_PINNED];
-    assert_pinned(
-        "predicted x",
-        &[mean[0]],
-        &[prior.predicted_output.mean[0]],
-        &x,
-    );
-    let predicted = Gaussian { mean, cov };
-    assert_gaussian_close(
-        Residual::NativeVsOracle,
-        "predicted output",
-        &predicted,
-        &prior.predicted_output,
-    );
-    // Textbook: c-weighted output, exactly [58/5, 54/5, 21/5, 23/5, 502/5, 0].
-    let c_weighted = CurrentPolicy {
-        predicted_output: PredictedOutputWeighting::PredictedModeProbabilities,
-        ..policy
-    };
-    let textbook = policy_cycle(
-        &modes,
-        &worked_cv_cv_leaves(),
-        &mu_worked(),
-        &pi_asymmetric(),
-        None,
-        &c_weighted,
-    );
-    let exact = rational_vector(&[58, 54, 21, 23, 502, 0], 5);
-    assert_vector_close(
-        Residual::OracleVsHand,
-        "c-weighted predicted mean",
-        &textbook.predicted_output.mean,
-        &exact,
-    );
 }
 
 // ---------------------------------------------------------------------------

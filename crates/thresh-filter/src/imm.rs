@@ -1468,7 +1468,12 @@ pub struct ModelConditionedFilter {
 pub struct ImmFilter {
     /// Bank of model-conditioned filters.
     pub filters: Vec<ModelConditionedFilter>,
-    /// Current mode probabilities.
+    /// Mode probabilities in effect: the posterior after an update, or the
+    /// predicted probabilities `c = Πᵀμ` after a prediction
+    /// (`imm-estimation`, "Mode-probability propagation at prediction"). A
+    /// measurement update uses them as its predicted probabilities and
+    /// applies no transition, so `k` predictions without an update leave
+    /// `(Πᵀ)ᵏ μ` in effect.
     pub mode_probabilities: DVector<f64>,
     /// Markov transition probability matrix.
     pub transition_matrix: DMatrix<f64>,
@@ -1628,7 +1633,10 @@ impl ImmFilter {
         self.filters.len()
     }
 
-    /// Run the full IMM cycle: interaction -> predict -> update -> mode update -> combine.
+    /// Run the full IMM cycle: a prediction ([`predict`](Self::predict)
+    /// without its combination) followed by
+    /// [`update_with_measurement`](Self::update_with_measurement), with
+    /// identical results.
     ///
     /// # Arguments
     /// * `dt` - Time step in seconds.
@@ -1651,35 +1659,9 @@ impl ImmFilter {
         r: &DMatrix<f64>,
     ) -> ImmStepResult {
         validate_floor(self.mode_probability_floor, self.num_models());
-        // 1. Interaction
         self.interaction_step();
-
-        // 2. Model-conditioned prediction
         self.predict_step(dt);
-
-        // 3. Model-conditioned update + innovation likelihoods
-        let log_likelihoods = self.update_step(z, h, r);
-
-        // 4. Mode probability update
-        self.update_mode_probabilities(&log_likelihoods);
-
-        // 5. Combine
-        let (state, covariance) = self.combine();
-
-        let dominant_mode = self
-            .mode_probabilities
-            .iter()
-            .enumerate()
-            .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap())
-            .map(|(i, _)| i)
-            .unwrap_or(0);
-
-        ImmStepResult {
-            state,
-            covariance,
-            mode_probabilities: self.mode_probabilities.clone(),
-            dominant_mode,
-        }
+        self.update_with_measurement(z, h, r)
     }
 
     /// Interaction step: compute mixing probabilities, mix states/covariances
@@ -1702,6 +1684,8 @@ impl ImmFilter {
                 self.back_project_mixed(j, &mixed_state, &mixed_cov);
             }
         }
+        // The predicted probabilities stay in effect until an update.
+        self.mode_probabilities = c;
     }
 
     /// Every mode's estimate in the common state.
@@ -1729,12 +1713,18 @@ impl ImmFilter {
         f.leaf.set_p(mc);
     }
 
-    /// Run the interaction and prediction steps, then return the combined
-    /// state and covariance. Call this before association so the tracker has
-    /// the predicted combined estimate for gating.
+    /// Run the interaction and prediction steps, leave the predicted mode
+    /// probabilities `c = Πᵀμ` in effect, and return the predicted combined
+    /// estimate: the moment match of the modes' predicted common-state
+    /// estimates under `c` (`imm-estimation`, "Predicted combined
+    /// estimate"). Call this before association so the tracker has the
+    /// predicted combined estimate for gating.
     ///
     /// After calling this, the internal model-conditioned filters are in
-    /// predicted (prior) state, ready for `update_with_measurement`.
+    /// predicted (prior) state, ready for `update_with_measurement`. If no
+    /// update follows (a coasted scan), the next prediction propagates the
+    /// probabilities again. The transition matrix is applied once per
+    /// prediction, whatever `dt`.
     pub fn predict(&mut self, dt: f64) -> (DVector<f64>, DMatrix<f64>) {
         self.interaction_step();
         self.predict_step(dt);
@@ -1742,7 +1732,10 @@ impl ImmFilter {
     }
 
     /// Run the measurement update, mode probability update, and combination
-    /// steps. Must be called after `predict`.
+    /// steps. The mode probabilities in effect are the update's predicted
+    /// probabilities: after [`predict`](Self::predict) they are `c = Πᵀμ`;
+    /// with no preceding prediction they are the last posterior. No
+    /// transition is applied here.
     ///
     /// Returns the combined state, covariance, mode probabilities, and
     /// dominant mode index.
@@ -1848,7 +1841,10 @@ impl ImmFilter {
     /// posterior over the active modes ([`analytic_mode_posterior`]), then
     /// the configured floor.
     fn update_mode_probabilities(&mut self, log_likelihoods: &[f64]) {
-        let c = predicted_probabilities(&self.transition_matrix, &self.mode_probabilities);
+        // The probabilities in effect are the predicted ones (after a
+        // prediction) or the last posterior (with no prediction): no
+        // transition is applied here.
+        let c = self.mode_probabilities.clone();
         let posterior = analytic_mode_posterior(&c, log_likelihoods)
             .expect("at least one mode with a positive predicted probability");
         let active: Vec<bool> = (0..c.len())
@@ -2434,6 +2430,48 @@ mod tests {
             let imm = ImmFilter::new(config, &DVector::zeros(6), &DMatrix::identity(6, 6));
             assert_eq!(imm.mode_probability_floor, 0.0);
         }
+    }
+
+    // F5 and F6 (correct-native-imm-mode-policies): probabilities propagate
+    // at prediction; an update applies no transition.
+    #[test]
+    fn coasts_propagate_mode_probabilities() {
+        let mut config = ImmConfig::cv_ca(1.0, 1.0);
+        config.transition_matrix = DMatrix::from_row_slice(2, 2, &[0.9, 0.1, 0.2, 0.8]);
+        config.initial_mode_probabilities = DVector::from_column_slice(&[0.6, 0.4]);
+        let pi = config.transition_matrix.clone();
+        let mut imm = ImmFilter::new(config, &DVector::zeros(6), &DMatrix::identity(6, 6));
+        let mut expected = DVector::from_column_slice(&[0.6, 0.4]);
+        for _ in 0..3 {
+            imm.predict(1.0);
+            expected = pi.transpose() * expected;
+        }
+        assert!((&imm.mode_probabilities - &expected).amax() < 1e-15);
+        // (Πᵀ)³ μ = [0.6438, 0.3562].
+        assert!((imm.mode_probabilities[0] - 0.6438).abs() < 1e-12);
+    }
+
+    #[test]
+    fn update_without_prediction_applies_no_transition() {
+        // Identical modes have equal likelihoods, so the posterior equals the
+        // predicted probabilities used: the update's c is μ itself.
+        let config = ImmConfig {
+            models: vec![
+                Box::new(ConstantVelocity::new(1.0)),
+                Box::new(ConstantVelocity::new(1.0)),
+            ],
+            mappings: vec![Box::new(CvMapping), Box::new(CvMapping)],
+            transition_matrix: DMatrix::from_row_slice(2, 2, &[0.9, 0.1, 0.2, 0.8]),
+            initial_mode_probabilities: DVector::from_column_slice(&[0.6, 0.4]),
+        };
+        let mut imm = ImmFilter::new(config, &DVector::zeros(6), &DMatrix::identity(6, 6));
+        let z = DVector::from_column_slice(&[0.5, -0.5, 0.2]);
+        let res = imm.update_with_measurement(&z, &pos_obs_h(), &(DMatrix::identity(3, 3) * 4.0));
+        assert!(
+            (res.mode_probabilities[0] - 0.6).abs() < 1e-15,
+            "{:?}",
+            res.mode_probabilities
+        );
     }
 
     // Task 3.9 (orbital-ballistic-filter-models): Reentry7Mapping drops and
