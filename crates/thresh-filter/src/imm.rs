@@ -1073,7 +1073,12 @@ pub struct ImmConfig {
     pub models: Vec<Box<dyn MotionModel>>,
     /// State mappings (one per mode, model <-> common space).
     pub mappings: Vec<Box<dyn StateMapping>>,
-    /// Markov transition probability matrix (N x N, rows sum to 1).
+    /// Markov transition probability matrix (N x N, rows sum to 1): entry
+    /// `π_ij` is the probability of switching from mode `i` to mode `j`
+    /// during one prediction. It is applied once per prediction, whatever
+    /// the elapsed time `dt`, and a measurement update applies none. How the
+    /// matrix should depend on `dt` is left unspecified by `imm-estimation`
+    /// (to be decided with the preset and process-noise study).
     pub transition_matrix: DMatrix<f64>,
     /// Initial mode probabilities (N-vector, sums to 1).
     pub initial_mode_probabilities: DVector<f64>,
@@ -1531,7 +1536,9 @@ pub struct ImmFilter {
     /// applies no transition, so `k` predictions without an update leave
     /// `(Πᵀ)ᵏ μ` in effect.
     pub mode_probabilities: DVector<f64>,
-    /// Markov transition probability matrix.
+    /// Markov transition probability matrix, applied once per prediction
+    /// whatever `dt` (see [`ImmConfig::transition_matrix`]); a measurement
+    /// update applies none.
     pub transition_matrix: DMatrix<f64>,
     /// Strict minimum probability of every active mode after an update
     /// (`imm-estimation`, "Mode-probability floor"). Default 0, so the mode
@@ -1692,7 +1699,8 @@ impl ImmFilter {
     /// Run the full IMM cycle: a prediction ([`predict`](Self::predict)
     /// without its combination) followed by
     /// [`update_with_measurement`](Self::update_with_measurement), with
-    /// identical results.
+    /// identical results. The transition matrix is applied once, in the
+    /// prediction, whatever `dt`.
     ///
     /// # Arguments
     /// * `dt` - Time step in seconds.

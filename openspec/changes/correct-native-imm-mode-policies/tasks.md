@@ -169,7 +169,7 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
 
 ## 8. F7: transition matrix applied per prediction (docs only)
 
-- [ ] 8.1 Document on `ImmConfig.transition_matrix`, `ImmFilter.transition_matrix`, `predict` and `step` that Π is applied once per prediction, whatever dt, and that an update applies none. Rate semantics stay unspecified (P2-B).
+- [x] 8.1 Document on `ImmConfig.transition_matrix`, `ImmFilter.transition_matrix`, `predict` and `step` that Π is applied once per prediction, whatever dt, and that an update applies none. Rate semantics stay unspecified (P2-B).
   - **Verify:**
     - the doc build passes;
     - the three `current_policy_f7_*` tests pass unedited, and they keep their names in the manifest.
