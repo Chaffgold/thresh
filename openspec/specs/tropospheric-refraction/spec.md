@@ -31,7 +31,14 @@ Refraction functions SHALL declare a minimum-elevation validity floor (default 1
 - **THEN** the result SHALL equal the floor evaluation (clamped) and the API documentation SHALL state this behavior
 
 ### Requirement: Refraction correction with bounded residual
-The system SHALL provide an inverse-model correction mapping an apparent (measured) elevation and range to refraction-corrected values, suitable for application before RAE→Cartesian conversion. A bias-then-correct round trip with true parameters SHALL recover the unbiased geometry within quadrature tolerance, and correcting with deliberately mismatched profile parameters SHALL leave a residual approximately equal to the mis-set fraction of the uncorrected bias — the bias is near-linear in surface refractivity, so a parameter mis-set by a given fraction leaves that fraction of the bias uncorrected — measured, documented, and recorded at the test.
+The system SHALL provide an inverse-model correction mapping an apparent (measured) elevation and range to refraction-corrected values, suitable for application before RAE→Cartesian conversion.
+
+#### Scenario: Correction maps apparent to corrected geometry
+- **WHEN** an apparent elevation and range are supplied to the correction
+- **THEN** it SHALL return refraction-corrected elevation and range suitable as input to RAE→Cartesian conversion
+
+### Requirement: Refraction round trip and mismatch residual
+A bias-then-correct round trip with true parameters SHALL recover the unbiased geometry within quadrature tolerance, and correcting with deliberately mismatched profile parameters SHALL leave a residual approximately equal to the mis-set fraction of the uncorrected bias — the bias is near-linear in surface refractivity, so a parameter mis-set by a given fraction leaves that fraction of the bias uncorrected — measured, documented, and recorded at the test.
 
 #### Scenario: Round trip with true parameters
 - **WHEN** a geometric measurement is biased by the model and then corrected using the same parameters

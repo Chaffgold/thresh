@@ -5,11 +5,14 @@ Synthetic ground truth and sensor data for tracker evaluation. Covers target tra
 
 ## Requirements
 ### Requirement: Configurable target trajectory generation
-The system SHALL generate synthetic target trajectories with configurable dynamics: constant velocity, constant acceleration, CTRV maneuvers, phased ballistic trajectories, and orbital mechanics. Trajectories SHALL be parameterized by initial state, duration, time step, and maneuver profiles. Ballistic trajectories SHALL be generated in three phases over a round rotating Earth: boost (constant thrust with a gravity turn), midcourse (exoatmospheric propagation using the same two-body + J2 propagator as orbital truth generation), and reentry (atmospheric drag parameterized by ballistic coefficient beta with altitude-dependent exponential density). The flat-Earth ballistic segment parameterized by a bare drag coefficient is replaced by this phased model.
+The system SHALL generate synthetic target trajectories with configurable dynamics: constant velocity, constant acceleration, CTRV maneuvers, phased ballistic trajectories, and orbital mechanics. Trajectories SHALL be parameterized by initial state, duration, time step, and maneuver profiles.
 
 #### Scenario: Multi-segment trajectory with maneuvers
 - **WHEN** the user specifies a trajectory with 30s constant velocity, 10s coordinated turn at 3 deg/s, then 20s constant velocity
 - **THEN** the system SHALL generate a smooth state history with correct kinematics at each segment and transitions between segments
+
+### Requirement: Phased ballistic trajectories over a round rotating Earth
+Ballistic trajectories SHALL be generated in three phases over a round rotating Earth: boost (constant thrust with a gravity turn), midcourse (exoatmospheric propagation using the same two-body + J2 propagator as orbital truth generation), and reentry (atmospheric drag parameterized by ballistic coefficient beta with altitude-dependent exponential density). The flat-Earth ballistic segment parameterized by a bare drag coefficient is replaced by this phased model.
 
 #### Scenario: Phased ballistic trajectory generation
 - **WHEN** the user specifies a ballistic target with boost parameters (thrust profile, burn time, gravity-turn pitch-over), a midcourse span, and a reentry ballistic coefficient

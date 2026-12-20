@@ -15,7 +15,7 @@ cargo test -p thresh-filter      # Test a single crate
 cargo clippy --workspace --all-targets -- -D warnings  # Lint (CI-strict: warnings are errors)
 cargo fmt --all                  # Format
 cargo doc --workspace --no-deps  # Build docs (CI uses RUSTDOCFLAGS=-Dwarnings)
-node scripts/check-openspec-strict.mjs # Validate OpenSpec artifacts (strict; see CONTRIBUTING.md)
+openspec validate --all --strict # Validate OpenSpec artifacts
 ```
 
 CI enforces: `RUSTFLAGS=-Dwarnings` globally — all warnings are compile errors.

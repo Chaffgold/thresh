@@ -28,7 +28,7 @@ The orbital state type SHALL carry its gravitational parameter as data supplied 
 - **THEN** their derived Keplerian elements (e.g., semi-major axis via the vis-viva relation) SHALL differ according to the supplied mu
 
 ### Requirement: Frame-disciplined orbital state
-Every orbital state SHALL carry an explicit reference-frame tag drawn from the shared frame vocabulary (at minimum TEME, GCRF, and ITRF alongside the existing tags), and the API SHALL prevent silent mixing of frames: combining or comparing states with different frame tags SHALL fail with the frame-mismatch error — enforced in release builds, not only debug-asserted — never coerced implicitly. Explicit conversions between tagged frames SHALL exist via the reference-frame transform chain, producing a state whose tag reflects the target frame.
+Every orbital state SHALL carry an explicit reference-frame tag drawn from the shared frame vocabulary (at minimum TEME, GCRF, and ITRF alongside the existing tags), and the API SHALL prevent silent mixing of frames: combining or comparing states with different frame tags SHALL fail with the frame-mismatch error — enforced in release builds, not only debug-asserted — never coerced implicitly.
 
 #### Scenario: Mixed-frame operation rejected
 - **WHEN** an operation combines a GCRF-tagged state with a TEME-tagged state without an explicit frame conversion
@@ -37,6 +37,9 @@ Every orbital state SHALL carry an explicit reference-frame tag drawn from the s
 #### Scenario: Frame tag survives representation conversion
 - **WHEN** a frame-tagged orbital state is converted between element representations
 - **THEN** the resulting state SHALL carry the same frame tag as the original
+
+### Requirement: Explicit frame conversion
+Explicit conversions between tagged frames SHALL exist via the reference-frame transform chain, producing a state whose tag reflects the target frame.
 
 #### Scenario: Explicit conversion changes tag and elements together
 - **WHEN** a TEME-tagged orbital state is explicitly converted to GCRF

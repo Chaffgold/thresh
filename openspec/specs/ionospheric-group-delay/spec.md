@@ -6,7 +6,7 @@ Frequency-dependent ionospheric group delay for microwave radar ranging — the 
 ## Requirements
 
 ### Requirement: Frequency-dependent group delay from configured TEC
-The system SHALL compute the ionospheric range delay for microwave radar as `Δr = K·STEC/f²`, with the constant `K`'s exact value and units taken from a fetched published derivation (cited at the constant), slant TEC obtained from a configured vertical TEC through the standard thin-shell obliquity mapping (configurable shell height, published default cited), and the delay lengthening the measured range. Ionospheric elevation bending at microwave frequencies SHALL be documented as negligible and not modeled.
+The system SHALL compute the ionospheric range delay for microwave radar as `Δr = K·STEC/f²`, with the constant `K`'s exact value and units taken from a fetched published derivation (cited at the constant), slant TEC obtained from a configured vertical TEC through the standard thin-shell obliquity mapping (configurable shell height, published default cited), and the delay lengthening the measured range.
 
 #### Scenario: Inverse-square frequency scaling
 - **WHEN** the delay is evaluated at the same geometry and TEC for two frequencies an octave apart
@@ -19,6 +19,13 @@ The system SHALL compute the ionospheric range delay for microwave radar as `Δr
 #### Scenario: Obliquity grows toward the horizon
 - **WHEN** the slant delay is evaluated from zenith down to low elevation at fixed vertical TEC
 - **THEN** the delay SHALL increase monotonically with the thin-shell mapping factor
+
+### Requirement: Microwave ionospheric bending is not modeled
+Ionospheric elevation bending at microwave frequencies SHALL be documented as negligible and not modeled.
+
+#### Scenario: Elevation is left unchanged
+- **WHEN** the group-delay model is applied to a microwave radar measurement
+- **THEN** only the range SHALL change, and the documentation SHALL state that microwave ionospheric elevation bending is negligible and not modeled
 
 ### Requirement: Chapman-profile TEC bridge
 The system SHALL provide a bridge integrating the existing OTHR Chapman electron-density profile to a vertical TEC (with explicit electrons/m² → TECU unit handling), so scenarios using both regimes can be made mutually consistent. The bridge SHALL be a convenience constructor for the configured-TEC path, not a coupling of the two capabilities.

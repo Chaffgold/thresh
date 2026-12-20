@@ -27,15 +27,11 @@ A PyTorch-trained DETR-family detector that consumes 3D point clouds and emits o
 **SHALL** order the real entries first in the tensor and zero the padded entries.
 
 ### Requirement: ONNX detector input/output contract
-
 The exported ONNX detector MUST conform to the following input/output contract:
 
 | Tensor | Shape | dtype | Semantics |
 |---|---|---|---|
 | `point_cloud` (input) | `(1, 1000, 4)` | float32 | `[x, y, z, intensity]` per point in sensor-ENU frame |
-| `boxes` (output) | `(1, 100, 7)` | float32 | `[x, y, z, L, W, H, yaw]` per detection in sensor-ENU frame |
-| `scores` (output) | `(1, 100, 1)` | float32 | Confidence in `[0, 1]` |
-| `classes` (output) | `(1, 100, 1)` | int64 | Class index in `[0, 5)` per the thresh class enum |
 
 #### Scenario: Contract verification in CI
 
@@ -44,6 +40,15 @@ The exported ONNX detector MUST conform to the following input/output contract:
 **THEN** the workflow asserts the model's named inputs and outputs match the table above
 
 **SHALL** fail the build on any shape, dtype, or name mismatch.
+
+### Requirement: ONNX detector output tensors
+The exported ONNX detector's output tensors MUST conform to the following contract:
+
+| Tensor | Shape | dtype | Semantics |
+|---|---|---|---|
+| `boxes` (output) | `(1, 100, 7)` | float32 | `[x, y, z, L, W, H, yaw]` per detection in sensor-ENU frame |
+| `scores` (output) | `(1, 100, 1)` | float32 | Confidence in `[0, 1]` |
+| `classes` (output) | `(1, 100, 1)` | int64 | Class index in `[0, 5)` per the thresh class enum |
 
 #### Scenario: Backward compatibility with a missing classes tensor
 
@@ -90,16 +95,11 @@ The detector's class index output MUST map to the canonical five-bucket class en
 **SHALL** never emit a class index outside `[0, 5)`.
 
 ### Requirement: Exit criteria for replacing the random stub
-
 The trained detector ONNX checkpoint MUST replace `test-data/models/test_detector.onnx` only when the held-out evaluation meets all of the following:
 
-- Micro-averaged centre-distance AP, pooling all classes and averaging over gates `{0.5σ, 1σ, 2σ}` where `σ = return_position_noise_m` (`{2.5, 5, 10}` m at `σ = 5` m), strictly greater than the classical DBSCAN-centroid baseline evaluated on the same point clouds in a geographic-holdout region.
+- Micro-averaged centre-distance AP strictly greater than the classical DBSCAN-centroid baseline evaluated on the same point clouds in a geographic-holdout region.
 - Per-detection class accuracy ≥ 0.50 on matched boxes.
 - Downstream tracker MOTA strictly better than the current random-stub baseline on `thresh-eval`'s ADS-B scenario.
-
-The distance-AP comparison MUST use deployment-postprocessed outputs (confidence ≥ 0.5 and class-agnostic NMS at IoU 0.4). IoU-based mAP, per-class AP, and the oracle ceiling from GT-segmented return centroids SHALL be reported as diagnostics, not substituted for the micro distance-AP gate, as defined in design.md Decision 26.
-
-Distribution MUST also satisfy the documented rights requirement in `LICENSING.md`.
 
 #### Scenario: Decision to replace the stub
 
@@ -110,12 +110,6 @@ Distribution MUST also satisfy the documented rights requirement in `LICENSING.m
 **SHALL** include the OpenSky attribution string in the model card.
 **SHALL** record in the model card the checkpoint's data lineage, release terms, and the basis for its intended training and distribution rights as defined under "Trained models" in `LICENSING.md`.
 
-#### Scenario: Distribution rights remain unverified
-
-**WHEN** the metric thresholds are met but the intended training or checkpoint distribution rights remain unverified
-
-**THEN** the random stub remains in place and the trained checkpoint is not committed or published until the applicable rights are documented
-
 #### Scenario: Failure to meet exit criteria
 
 **WHEN** a developer runs the evaluation harness and any exit criterion is not met
@@ -123,6 +117,26 @@ Distribution MUST also satisfy the documented rights requirement in `LICENSING.m
 **THEN** the random-stub model remains in place, the failed metrics are documented in `design.md`, and either (a) the developer iterates on training configuration and re-runs, or (b) Track A is documented as abandoned in `design.md`'s Open Questions section without blocking Track B
 
 **SHALL** not silently land a failing checkpoint.
+
+### Requirement: Distance-AP gate definition and diagnostics
+The micro-averaged centre-distance AP MUST pool all classes and average over gates `{0.5σ, 1σ, 2σ}` where `σ = return_position_noise_m` (`{2.5, 5, 10}` m at `σ = 5` m).
+
+The distance-AP comparison MUST use deployment-postprocessed outputs (confidence ≥ 0.5 and class-agnostic NMS at IoU 0.4). IoU-based mAP, per-class AP, and the oracle ceiling from GT-segmented return centroids SHALL be reported as diagnostics, not substituted for the micro distance-AP gate, as defined in design.md Decision 26.
+
+#### Scenario: Gate uses deployment-postprocessed outputs
+
+**WHEN** the distance-AP gate is evaluated
+
+**THEN** it uses outputs filtered at confidence ≥ 0.5 with class-agnostic NMS at IoU 0.4, and IoU-based mAP, per-class AP, and the oracle ceiling are reported only as diagnostics
+
+### Requirement: Detector checkpoint distribution rights
+Distribution of the trained detector checkpoint MUST satisfy the documented rights requirement in `LICENSING.md`.
+
+#### Scenario: Distribution rights remain unverified
+
+**WHEN** the metric thresholds are met but the intended training or checkpoint distribution rights remain unverified
+
+**THEN** the random stub remains in place and the trained checkpoint is not committed or published until the applicable rights are documented
 
 ### Requirement: Sensor frame convention
 

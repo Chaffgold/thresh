@@ -117,12 +117,7 @@ The acquisition layer MUST provide a Python utility that maps ADS-B emitter cate
 **SHALL** return `other` for any unrecognised or null category code without raising.
 
 ### Requirement: License posture documentation
-
 The acquisition layer MUST document the redistribution posture of each source in a top-level `LICENSING.md` file. OpenSky API terms MUST be distinguished from dataset-specific licenses or written authorization; public distribution of OpenSky-derived data requires a documented applicable grant, and attribution alone is insufficient. ADSBx-derived data is documented as not redistributable, with the acquisition script shipped and an API-key bootstrap procedure provided.
-
-External captures MUST be excluded from git and release artifacts. CI fixtures
-MUST be wholly synthetic; real-data acquisition and validation require
-confirmation of the applicable access/use rights.
 
 #### Scenario: Reviewing licensing posture
 
@@ -131,6 +126,17 @@ confirmation of the applicable access/use rights.
 **THEN** they find a section per source listing: applicable terms, attribution requirement, verified redistribution rights or unresolved authorization, and the exact attribution string to include in authorized derived artefacts
 
 **SHALL** include the OpenSky attribution string verbatim in any redistributed dataset metadata file.
+
+### Requirement: External captures and CI fixtures
+External captures MUST be excluded from git and release artifacts. CI fixtures
+MUST be wholly synthetic; real-data acquisition and validation require
+confirmation of the applicable access/use rights.
+
+#### Scenario: Captures stay out of the repository
+
+**WHEN** the repository and its release artifacts are inspected
+
+**THEN** they contain no external captures, and every CI fixture is wholly synthetic
 
 ### Requirement: CI dry-run for acquisition layer
 

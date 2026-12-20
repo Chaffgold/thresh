@@ -81,9 +81,7 @@ jobs:
           installed_version="$(openspec --version)"
           echo "OpenSpec ${installed_version} (expected ${OPENSPEC_VERSION})"
           test "$installed_version" = "$OPENSPEC_VERSION"
-      # Strict validation, tolerating only the over-length warning for the
-      # requirements grandfathered in scripts/openspec-length-baseline.txt.
-      - run: node scripts/check-openspec-strict.mjs
+      - run: openspec validate --all --strict --no-interactive
         env:
           OPENSPEC_TELEMETRY: '0'
       # --all does not include archived-task validation; keep this separate.

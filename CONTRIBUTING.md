@@ -58,7 +58,7 @@ not validate archived tasks, and document validation alone does not check active
 change metadata:
 
 ```sh
-node scripts/check-openspec-strict.mjs
+openspec validate --all --strict --no-interactive
 openspec validate --archived --strict --no-interactive
 for change in openspec/changes/*; do
   if [ -d "$change" ] && [ "${change##*/}" != archive ]; then
@@ -71,14 +71,10 @@ Upgrade the CI version pin and these instructions together in a reviewed PR,
 exercising all three checks. Keep strict validation enabled; do not weaken specs
 or remove archive/metadata checks to work around a validator mismatch.
 
-`scripts/check-openspec-strict.mjs` runs `openspec validate --all --strict` and
-fails on every finding except one: OpenSpec's 500-character requirement-length
-warning, and only for the requirements listed in
-`scripts/openspec-length-baseline.txt`. Those predate the rule becoming a
-warning (OpenSpec 1.15.0). The list only shrinks: write new requirements within
-the limit, and remove a line when a change shortens, splits, or retires its
-requirement. The script fails on a listed requirement that is no longer over
-the limit.
+Strict mode rejects a requirement whose text before its first scenario exceeds
+500 characters (a warning since OpenSpec 1.15.0). State one behavior per
+requirement and put examples and edge cases in scenarios; split a requirement
+that outgrows the limit rather than waiving the check.
 
 OpenSpec 2.x generates agent skills only (`openspec update`): the shared copies
 live in `.agents/skills/openspec*`, and `.claude/skills/openspec*` are symlinks

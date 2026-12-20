@@ -17,11 +17,14 @@ Benchmark scenario TOMLs in `thresh-data` SHALL accept optional consistency-boun
 - **THEN** the manifest SHALL deserialize with those bounds populated and available to the regression check
 
 ### Requirement: Benchmark results carry consistency statistics
-The benchmark result produced by the shared runner path SHALL optionally carry the consistency statistics needed to enforce the bounds — at minimum the scenario-level ANEES (computed against the scenario's synthetic ground truth) and the average NIS, each with its sample count (from which, together with the per-sample dimension, the chi-squared degrees of freedom follow). Runners that do not (yet) collect filter diagnostics SHALL leave the statistics absent rather than reporting fabricated values, and an absent statistic SHALL be distinguishable from a computed one.
+The benchmark result produced by the shared runner path SHALL optionally carry the consistency statistics needed to enforce the bounds — at minimum the scenario-level ANEES (computed against the scenario's synthetic ground truth) and the average NIS, each with its sample count (from which, together with the per-sample dimension, the chi-squared degrees of freedom follow).
 
 #### Scenario: Runner populates consistency statistics
 - **WHEN** a benchmark runner that collects per-update filter diagnostics and ground truth completes a scenario
 - **THEN** the benchmark result SHALL contain the scenario-level ANEES and average NIS computed by the `filter-consistency-metrics` machinery
+
+### Requirement: Absent consistency statistics are explicit
+Runners that do not (yet) collect filter diagnostics SHALL leave the statistics absent rather than reporting fabricated values, and an absent statistic SHALL be distinguishable from a computed one.
 
 #### Scenario: Absent statistics are explicit
 - **WHEN** a runner completes without collecting the diagnostics needed for a statistic

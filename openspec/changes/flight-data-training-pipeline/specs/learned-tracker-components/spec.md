@@ -9,12 +9,11 @@ A family of small ONNX models that augment the existing classical Bayesian track
 ## ADDED Requirements
 
 ### Requirement: IMM mode classifier — model contract
-
-The IMM mode classifier ONNX model MUST conform to the following contract. The input is a **filter-state history**, not a raw trajectory; it carries both the state vector and a projection of the covariance produced by the classical Kalman/IMM filter.
+The IMM mode classifier ONNX model MUST conform to the following contract.
 
 | Tensor | Shape | dtype | Semantics |
 |---|---|---|---|
-| `features` (input) | `(batch, 10, 13)` | float32 | 10 measurement-updated filter-state snapshots: common-space state `[x, vx, y, vy, z, vz]`, 6 covariance-diagonal variances, then elapsed seconds since the preceding recorded update. State is sensor-ENU in SI units; the first post-birth update has elapsed time zero (Decision 30). Produced by `thresh_filter::imm::project_filter_state` (`CLASSIFIER_FEATURE_DIM = 13`). |
+| `features` (input) | `(batch, 10, 13)` | float32 | 10 measurement-updated filter-state snapshots: common-space state `[x, vx, y, vy, z, vz]`, 6 covariance-diagonal variances, then elapsed seconds since the preceding recorded update.  |
 | `mode_probs` (output) | `(batch, 4)` | float32 | Softmaxed probabilities over `[CV, CA, CTRV, coord_turn]` |
 
 #### Scenario: Contract verification
@@ -25,17 +24,21 @@ The IMM mode classifier ONNX model MUST conform to the following contract. The i
 
 **SHALL** fail the build on any shape, name, or normalisation violation.
 
-### Requirement: Shared elapsed-time and observation-history contract
+### Requirement: IMM classifier feature semantics
+The input is a **filter-state history**, not a raw trajectory; it carries both the state vector and a projection of the covariance produced by the classical Kalman/IMM filter. Feature state MUST be sensor-ENU in SI units; the first post-birth update has elapsed time zero (Decision 30). Features MUST be produced by `thresh_filter::imm::project_filter_state` (`CLASSIFIER_FEATURE_DIM = 13`).
 
+#### Scenario: Features come from the filter-state projection
+
+**WHEN** a feature row is built for the classifier
+
+**THEN** it is produced by `thresh_filter::imm::project_filter_state` from sensor-ENU SI filter state, with elapsed time zero for the first post-birth update
+
+### Requirement: Shared elapsed-time and observation-history contract
 Training and deployment MUST record post-birth measurement updates, including
 tentative tracks, and MUST NOT append birth initialization or prediction-only
 states. The first recorded row MUST have elapsed time zero. Each later row
 MUST contain all elapsed seconds since the preceding recorded update; sliding
 windows MUST preserve that value rather than resetting their first row.
-Runtime prediction intervals MUST be finite and nonnegative, and invalid or
-overflowing intervals MUST be rejected before mutating the filter. Legacy
-12-wide datasets and models MUST fail explicitly with a regeneration or
-re-export instruction rather than assuming a sample rate.
 
 #### Scenario: Different sample rates remain distinguishable
 
@@ -51,19 +54,25 @@ and 0.1 seconds respectively in both training and runtime windows.
 **THEN** only the two updated states enter history, and the second carries
 0.3 seconds regardless of the missing intermediate measurements.
 
-#### Scenario: Training timestamps contradict stored intervals
-
-**WHEN** a dataset contains nonfinite timestamps, or elapsed
-features that disagree with consecutive timestamps for its track
-
-**THEN** Python rejects the dataset rather than producing training windows.
-
 #### Scenario: Multiple updates at the same timestamp
 
 **WHEN** consecutive updates share a finite timestamp
 
 **THEN** both training and deployment retain their update order and record
 zero elapsed seconds for each update after the first at that timestamp.
+
+### Requirement: Interval validation and legacy-width rejection
+Runtime prediction intervals MUST be finite and nonnegative, and invalid or
+overflowing intervals MUST be rejected before mutating the filter. Legacy
+12-wide datasets and models MUST fail explicitly with a regeneration or
+re-export instruction rather than assuming a sample rate.
+
+#### Scenario: Training timestamps contradict stored intervals
+
+**WHEN** a dataset contains nonfinite timestamps, or elapsed
+features that disagree with consecutive timestamps for its track
+
+**THEN** Python rejects the dataset rather than producing training windows.
 
 ### Requirement: Training data must come from filter outputs, not raw ADS-B
 
@@ -126,14 +135,11 @@ The training pipeline MUST derive analytic mode labels for each trajectory state
 **SHALL** retain the analytic update during the warm-up window and fall back to the analytic update with a warning if ONNX inference fails at runtime.
 
 ### Requirement: Exit criteria for IMM classifier
-
 The IMM mode classifier ONNX checkpoint MUST be checked into `test-data/models/imm_mode_classifier.onnx` only when all of the following hold:
 
 - Classifier accuracy ≥ 0.70 against analytic labels on a held-out trajectory split.
 - With `learned-imm` enabled, the existing `thresh-filter` IMM test suite still passes.
 - With `learned-imm` enabled, the downstream tracker MOTA on `thresh-eval`'s ADS-B scenario is no worse than with analytic mode probabilities.
-
-Distribution MUST also satisfy the documented rights requirement in `LICENSING.md`.
 
 #### Scenario: Shipping with no MOTA regression
 
@@ -144,12 +150,6 @@ Distribution MUST also satisfy the documented rights requirement in `LICENSING.m
 **SHALL** include benchmark numbers and the training-data provenance in the model card.
 **SHALL** record in the model card the checkpoint's data lineage, release terms, and the basis for its intended training and distribution rights as defined under "Trained models" in `LICENSING.md`.
 
-#### Scenario: Distribution rights remain unverified
-
-**WHEN** the metric thresholds are met but the intended training or checkpoint distribution rights remain unverified
-
-**THEN** the random stub remains in place and the trained checkpoint is not committed or published until the applicable rights are documented
-
 #### Scenario: MOTA regression blocks checkpoint release
 
 **WHEN** the first two exit criteria are met but downstream MOTA regresses, even if the intended training and checkpoint distribution rights are documented
@@ -158,12 +158,28 @@ Distribution MUST also satisfy the documented rights requirement in `LICENSING.m
 
 **SHALL NOT** waive the no-regression gate by labeling the trained model experimental or leaving `learned-imm` disabled by default.
 
-### Requirement: Future learned components — designed but deferred
+### Requirement: IMM classifier checkpoint distribution rights
+Distribution of the IMM mode classifier checkpoint MUST satisfy the documented rights requirement in `LICENSING.md`.
 
-The acquisition and toolchain infrastructure built in this change MUST be reusable for two additional learned-tracker components, scoped but not implemented here. The capability spec documents the integration shape for each:
+#### Scenario: Distribution rights remain unverified
+
+**WHEN** the metric thresholds are met but the intended training or checkpoint distribution rights remain unverified
+
+**THEN** the random stub remains in place and the trained checkpoint is not committed or published until the applicable rights are documented
+
+### Requirement: Future learned components — designed but deferred
+The acquisition and toolchain infrastructure built in this change MUST be reusable for two additional learned-tracker components, scoped but not implemented here. The capability spec documents the integration shape for each in the two requirements that follow.
+
+#### Scenario: Deferred components reuse the infrastructure
+
+**WHEN** a deferred learned-tracker component is implemented later
+
+**THEN** it reuses this change's acquisition and toolchain infrastructure rather than rebuilding it
+
+### Requirement: Deferred learned association cost network
+The capability spec MUST document this integration shape:
 
 - **Learned association cost network.** Inputs: a track's predicted state covariance and a detection's box + class + score. Output: a scalar cost in `[0, 1]` that augments or replaces Mahalanobis distance in `thresh-association`. Feature gate: `learned-association` in `thresh-association`.
-- **Short-horizon trajectory predictor.** Inputs: a track's 10-step state history. Output: predicted state at `t + 2s`. Feature gate: `learned-predictor` in `thresh-tracker`. Use case: improved gating before measurement-to-track association under occlusion.
 
 #### Scenario: Future contributor implementing learned-association
 
@@ -172,6 +188,16 @@ The acquisition and toolchain infrastructure built in this change MUST be reusab
 **THEN** it reuses the trajectory schema, the Python training toolchain, and the ONNX export utilities defined by this change
 
 **SHALL** add its own capability spec but not need to revise the flight-data-acquisition spec.
+
+### Requirement: Deferred short-horizon trajectory predictor
+The capability spec MUST document this integration shape:
+- **Short-horizon trajectory predictor.** Inputs: a track's 10-step state history. Output: predicted state at `t + 2s`. Feature gate: `learned-predictor` in `thresh-tracker`. Use case: improved gating before measurement-to-track association under occlusion.
+
+#### Scenario: Future contributor implementing the trajectory predictor
+
+**WHEN** a contributor starts the short-horizon trajectory predictor
+
+**THEN** the capability spec gives its inputs, output, feature gate, and use case
 
 ### Requirement: Determinism
 

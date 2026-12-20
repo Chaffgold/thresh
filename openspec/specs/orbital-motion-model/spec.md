@@ -6,19 +6,22 @@ Kepler+J2 orbital motion model in `thresh-filter` on a 6D ECI Cartesian state, w
 ## Requirements
 
 ### Requirement: Kepler+J2 orbital motion model
-`thresh-filter` SHALL provide an orbital motion model whose state is 6D ECI Cartesian position and velocity and whose dynamics are two-body gravity plus the J2 zonal-harmonic perturbation. The model SHALL implement the existing `MotionModel` trait so that EKF, UKF, and CKF filters accept it without any filter-code changes, and it SHALL provide the state-transition Jacobian required for EKF linearization. The gravitational parameter SHALL be a constructor parameter, not a hardcoded Earth constant.
+`thresh-filter` SHALL provide an orbital motion model whose state is 6D ECI Cartesian position and velocity and whose dynamics are two-body gravity plus the J2 zonal-harmonic perturbation. The model SHALL implement the existing `MotionModel` trait so that EKF, UKF, and CKF filters accept it without any filter-code changes, and it SHALL provide the state-transition Jacobian required for EKF linearization.
 
 #### Scenario: Prediction through all three nonlinear filters
 - **WHEN** an EKF, a UKF, and a CKF are each constructed with the orbital motion model and predicted forward one time step from the same LEO initial state and covariance
 - **THEN** each filter SHALL produce a predicted mean consistent with Kepler+J2 propagation of the initial state, and each predicted covariance SHALL remain symmetric positive definite
 
-#### Scenario: Non-Earth gravitational parameter
-- **WHEN** the model is constructed with a gravitational parameter other than Earth's (e.g., the lunar mu)
-- **THEN** predictions SHALL use the supplied mu throughout, with no Earth-specific constant leaking into the two-body term
-
 #### Scenario: Jacobian consistency
 - **WHEN** the state-transition Jacobian reported by the model is compared against an independently derived linearization of the same dynamics (e.g., the analytic two-body+J2 partials) at a representative LEO state
 - **THEN** the two SHALL agree element-wise within a tight numerical tolerance
+
+### Requirement: Configurable gravitational parameter
+The gravitational parameter SHALL be a constructor parameter, not a hardcoded Earth constant.
+
+#### Scenario: Non-Earth gravitational parameter
+- **WHEN** the model is constructed with a gravitational parameter other than Earth's (e.g., the lunar mu)
+- **THEN** predictions SHALL use the supplied mu throughout, with no Earth-specific constant leaking into the two-body term
 
 ### Requirement: Shared force math between filters and truth generation
 The two-body, J2, and atmospheric-drag acceleration functions SHALL live in a single shared module consumed by both the filter motion models and the `thresh-synth` truth generator, so that prediction and truth use identical physics. Existing `thresh-synth` behavior SHALL be preserved (re-export shims are acceptable), and no new external dependency SHALL be introduced for this math.
