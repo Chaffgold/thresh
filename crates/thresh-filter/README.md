@@ -16,8 +16,24 @@ All filters share the same surface: `new(x, p)` (UKF also takes `UkfParams`),
 `predict(&dyn MotionModel, dt)`, `update_linear(z, h, r)` / closure `update`,
 and public `x` / `p`.
 
-Motion models (`models/`): CV, CA, CTRV, CT. The IMM filter (`imm`) blends a
-bank of model-conditioned filters by Bayesian mode probability.
+Motion models (`models/`): CV, CA, CTRV, CT, and `VerticalCv`, which adds a
+CV vertical channel `[z, vz]` to a planar model. The IMM filter (`imm`) blends
+a bank of model-conditioned filters by Bayesian mode probability.
+
+Model notes:
+
+- **Process noise.** Every model's default process noise is symmetric and
+  positive semidefinite for every `dt > 0`. CTRV's heading/turn-rate block is
+  the discrete white-noise form the CV model uses per axis,
+  `σ_ω² [[dt⁴/4, dt³/2], [dt³/2, dt²]]`. The earlier block
+  `σ_ω² [[dt², dt], [dt, dt²]]` was indefinite for `dt < 1` s.
+- **Turn-model Jacobians.** CTRV and CT evaluate their transition and
+  Jacobian through `sin a / a` and `(1 − cos a)/a` with `a = ω·dt`, using a
+  Taylor series near zero. Straight-line motion is the `ω = 0` case, and the
+  turn-rate Jacobian column is kept at zero turn rate, so an EKF started at
+  `ω = 0` can still learn a turn. The `omega_epsilon` fields no longer select
+  a branch. CT's turning `dx/dω` had a sign error on its `vy` terms, now
+  corrected.
 
 ## CKF vs UKF — when to choose which
 

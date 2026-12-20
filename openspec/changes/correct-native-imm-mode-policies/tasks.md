@@ -34,22 +34,22 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
 
 ## 2. Turn-model corrections (D-B): F1-Q, G1 and G2, one commit each
 
-- [ ] 2.1 F1-Q: replace CTRV's `[θ, ω]` process-noise block (`src/models/ctrv.rs:115`, `:119-121`) with σ_ω²[[dt⁴/4, dt³/2], [dt³/2, dt²]]. Leave CT's process noise unchanged, and record in its rustdoc that it is positive semidefinite. Commit separately.
+- [x] 2.1 F1-Q: replace CTRV's `[θ, ω]` process-noise block (`src/models/ctrv.rs:115`, `:119-121`) with σ_ω²[[dt⁴/4, dt³/2], [dt³/2, dt²]]. Leave CT's process noise unchanged, and record in its rustdoc that it is positive semidefinite. Commit separately.
   - **Verify:**
     - a test covers CV, CA, CTRV and CT at dt 0.01, 0.1, 1 and 2.3 s: each process noise is symmetric with smallest eigenvalue ≥ −1e-12 × largest;
     - a test asserts the CTRV block exactly, with zero coupling to x, y and v;
     - `ekf_tracks_turning_target` (`src/ekf.rs:103-131`) and `ukf_tracks_turning_target` (`src/ukf.rs:396-426`) pass unedited.
-- [ ] 2.2 G1: evaluate the CTRV and CT transition and Jacobian through sin a / a and (1 − cos a)/a with a = ω·dt, using a Taylor series for |a| < 1e-2 and the closed form above (design Decision 3). Document `omega_epsilon` as retained for source compatibility; it no longer selects a branch. Commit separately.
+- [x] 2.2 G1: evaluate the CTRV and CT transition and Jacobian through sin a / a and (1 − cos a)/a with a = ω·dt, using a Taylor series for |a| < 1e-2 and the closed form above (design Decision 3). Document `omega_epsilon` as retained for source compatibility; it no longer selects a branch. Commit separately.
   - **Verify:**
     - tests assert the zero-turn-rate ω columns of the spec scenario "Turn-rate column at zero turn rate";
     - every Jacobian column agrees with a central-difference derivative of the transition within 1e-6 × the column's largest entry, at ω = 0, ±1e-7, 2e-6, 1e-4, 1e-2 and 0.15 rad/s;
     - the existing `ctrv_*` and `ct_*` model tests pass unedited.
-- [ ] 2.3 G2: correct the `vy` term of CT's turning-branch dx/dω (`src/models/coordinated_turn.rs:86-87`). Commit separately.
+- [x] 2.3 G2: correct the `vy` term of CT's turning-branch dx/dω (`src/models/coordinated_turn.rs:86-87`). Commit separately. _Landed before 2.2, so the sign fix is visible in isolation: G1 re-expresses the turning Jacobian and would otherwise absorb it._
   - **Verify:**
     - all five columns of both the CT and CTRV Jacobians match central differences at ω = 0.15 rad/s;
     - restoring the old sign makes the CT test fail; revert that edit;
     - the full `cargo test -p thresh-filter` run passes.
-- [ ] 2.4 Update the model rustdoc and the README model notes for 2.1–2.3.
+- [x] 2.4 Update the model rustdoc and the README model notes for 2.1–2.3.
   - **Verify:** `RUSTDOCFLAGS=-Dwarnings cargo doc -p thresh-filter --no-deps` passes. Every pre-existing KF, EKF, UKF, CKF and motion-model test (`src/{kf,ekf,ukf,ckf}.rs`, `src/models/`) passes with unchanged expected values, including `ekf_tracks_turning_target` and `ukf_tracks_turning_target`. That is the scope of the `state-estimation` scenario "Existing callers are unaffected" in design Decision 14; the `imm::tests` corrections of 3.6 and 10.1 are outside it.
 
 ## 3. F1: carry mode-specific components
