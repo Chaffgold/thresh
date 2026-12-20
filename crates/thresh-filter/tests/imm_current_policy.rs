@@ -9,8 +9,6 @@
 //!
 //! Every test name starts with `current_policy_`:
 //!
-//! - **F3** — the default mode-probability floor 0.01 and its
-//!   renormalisation, applied to the exact posterior;
 //! - **F5** — mode probabilities left stale when a prediction is not
 //!   followed by an update;
 //! - **F6** — the predicted (pre-update) combined estimate weighted by the
@@ -22,7 +20,7 @@
 //! - **preset maneuvering response** — the `cv_ctrv` preset's turn response,
 //!   whose maneuvering-detection performance is unspecified.
 //!
-//! The F3, F5 and F6 tests run on CV+CV banks, so that they do not depend on the
+//! The F5 and F6 tests run on CV+CV banks, so that they do not depend on the
 //! carrying of components outside the common state, and emulate the declared
 //! current policy through the oracle's current-policy layer
 //! (`CurrentPolicy::current`), recording the exact or textbook value beside
@@ -48,27 +46,18 @@ use support::imm_fixtures::{
     ELAPSED_TIMES, END_TO_END_CYCLES, Residual, assert_close, assert_gaussian_close,
     assert_slice_close, assert_vector_close, measurement_sequence, mu_worked, native_cv_bank,
     native_cv_cv_bank, native_leaf, native_step, oracle_cv_cv_modes, pi_asymmetric, pi_symmetric,
-    pi_zero_destination, position_observation, rational_vector, run_cv_cv_end_to_end,
-    set_native_leaves, worked_ca_leaf, worked_cv_cv_leaves, worked_cv_leaf, worked_measurement,
-    zero_destination_exact_mean,
+    position_observation, rational_vector, run_cv_cv_end_to_end, set_native_leaves, worked_ca_leaf,
+    worked_cv_cv_leaves, worked_cv_leaf, worked_measurement,
 };
 use support::imm_oracle::{
     CA_ACCEL_INDICES, CoastPolicy, CurrentPolicy, Gaussian, LinearMode, PolicyCycle,
-    PredictedOutputWeighting, carry_extras, combine, mix_destination, mixing_weights, policy_cycle,
-    predicted_mode_probabilities, specified_cycle,
+    PredictedOutputWeighting, carry_extras, mix_destination, mixing_weights, policy_cycle,
+    predicted_mode_probabilities,
 };
 
 // ---------------------------------------------------------------------------
 // Pinned values and their exact or textbook counterparts
 // ---------------------------------------------------------------------------
-
-/// F3: posterior, vz and var(vz) at the zero-probability destination with
-/// the default floor, applied to the exact posterior under exclusion.
-const MU_DEFAULT_FLOOR_PINNED: [f64; 2] = [0.9900990099, 0.0099009901];
-const VZ_DEFAULT_FLOOR_PINNED: f64 = 0.0364708140;
-const VAR_VZ_DEFAULT_FLOOR_PINNED: f64 = 2.6888481023;
-/// F3 exact (floor 0, zero-probability mode excluded): var(vz).
-const VAR_VZ_EXACT: f64 = 2.6226006573;
 
 /// F5: posterior after one coasted prediction, then an update.
 const MU_COAST_PINNED: [f64; 2] = [0.7126558786, 0.2873441214];
@@ -93,13 +82,6 @@ const C_ASYMMETRIC_HELD: [f64; 2] = [0.62, 0.38];
 // ---------------------------------------------------------------------------
 // Shared helpers
 // ---------------------------------------------------------------------------
-
-/// One worked native CV+CV step.
-fn native_worked_step(pi: &DMatrix<f64>, floor: f64) -> (ImmFilter, ImmStepResult) {
-    let mut bank = native_cv_cv_bank(pi, &mu_worked(), floor);
-    let result = native_step(&mut bank, 1.0, &worked_measurement());
-    (bank, result)
-}
 
 fn combined_of(result: &ImmStepResult) -> Gaussian {
     Gaussian {
@@ -154,74 +136,6 @@ fn rate_consistent_c1(pi: &DMatrix<f64>, mu: &DVector<f64>, dt: f64) -> f64 {
     let (a, b) = (pi[(0, 1)], pi[(1, 0)]);
     let s1 = b / (a + b);
     s1 + (1.0 - a - b).powf(dt) * (mu[0] - s1)
-}
-
-// ---------------------------------------------------------------------------
-// F3: floor
-// ---------------------------------------------------------------------------
-
-#[test]
-fn current_policy_f3_default_floor_at_zero_probability_destination() {
-    // Policy: the default floor 0.01, applied to the exact posterior under
-    // zero-probability exclusion by raising and renormalising;
-    // Π = [[1, 0], [1, 0]]. The excluded mode keeps its own estimate, is
-    // predicted and updated, and the floor gives it weight 0.0099.
-    let default_bank = ImmFilter::new(
-        ImmConfig::cv_ca(1.0, 1.0),
-        &DVector::zeros(6),
-        &DMatrix::identity(6, 6),
-    );
-    assert_eq!(
-        default_bank.mode_probability_floor,
-        CurrentPolicy::DEFAULT_FLOOR
-    );
-    let pi = pi_zero_destination();
-    let floor = CurrentPolicy::DEFAULT_FLOOR;
-    let exact = specified_cycle(
-        &oracle_cv_cv_modes(1.0),
-        &worked_cv_cv_leaves(),
-        &mu_worked(),
-        &pi,
-        &worked_measurement(),
-    );
-    // Emulated policy: floor and renormalise the exact posterior, then
-    // combine the updated modes under the floored probabilities.
-    let raised = exact.posterior_mu.map(|p| p.max(floor));
-    let floored = &raised / raised.sum();
-    let posteriors: Vec<&Gaussian> = exact
-        .updates
-        .iter()
-        .map(|u| &u.as_ref().expect("every mode updated").posterior)
-        .collect();
-    let emulated = combine(&posteriors, floored.as_slice());
-    let (bank, result) = native_worked_step(&pi, floor);
-    let kind = Residual::NativeVsOracle;
-    assert_vector_close(kind, "floored μ⁺", &result.mode_probabilities, &floored);
-    for (j, expected) in exact.posterior_leaves().iter().enumerate() {
-        assert_gaussian_close(kind, &format!("leaf {j}"), &native_leaf(&bank, j), expected);
-    }
-    assert_gaussian_close(kind, "combined", &combined_of(&result), &emulated);
-    let mu = result.mode_probabilities.as_slice();
-    assert_pinned("μ⁺", mu, floored.as_slice(), &MU_DEFAULT_FLOOR_PINNED);
-    let vz = [VZ_DEFAULT_FLOOR_PINNED];
-    assert_pinned("vz", &[result.state[5]], &[emulated.mean[5]], &vz);
-    let var_vz = [VAR_VZ_DEFAULT_FLOOR_PINNED];
-    let (p, p_emulated) = (&result.covariance, &emulated.cov);
-    assert_pinned("var vz", &[p[(5, 5)]], &[p_emulated[(5, 5)]], &var_vz);
-    // Exact: floor 0 gives the zero-probability mode no weight.
-    let kind = Residual::OracleVsHand;
-    assert_close(
-        kind,
-        "exact vz",
-        exact.combined.mean[5],
-        zero_destination_exact_mean()[5],
-    );
-    assert_close(
-        kind,
-        "exact var vz",
-        exact.combined.cov[(5, 5)],
-        VAR_VZ_EXACT,
-    );
 }
 
 // ---------------------------------------------------------------------------

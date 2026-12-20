@@ -1331,12 +1331,59 @@ fn moment_match(
     (mean, cov)
 }
 
-/// Apply the mode-probability floor: raise every probability to at least
-/// `floor`, then renormalise.
-fn apply_floor(posterior: DVector<f64>, floor: f64) -> DVector<f64> {
-    let floored = posterior.map(|p| p.max(floor));
-    let sum = floored.sum();
-    floored / sum
+/// Panic unless `floor` is finite and `0 ≤ floor < 1/n` (`imm-estimation`,
+/// "Mode-probability floor"). Called before an update modifies the bank.
+fn validate_floor(floor: f64, n: usize) {
+    let bound = 1.0 / n as f64;
+    assert!(
+        floor.is_finite() && floor >= 0.0 && floor < bound,
+        "mode_probability_floor {floor} must be finite and satisfy 0 ≤ floor < 1/N = {bound} \
+         for a bank of N = {n} modes"
+    );
+}
+
+/// Strict mode-probability floor by water-filling (`imm-estimation`,
+/// "Strict mode-probability floor").
+///
+/// Every active mode ends with probability at least `floor`. The smallest
+/// set of lowest active modes is pinned at exactly `floor`, raising the
+/// lowest first; the other active modes keep the ratios of their exact
+/// posteriors and are scaled to sum to one with the pinned ones. Inactive
+/// modes stay at zero, and an active mode whose exact posterior underflowed
+/// to zero is pinned. A zero floor returns the exact posterior unchanged.
+///
+/// Precondition: `0 ≤ floor < 1/N` ([`validate_floor`]) and at least one
+/// active mode with positive posterior, as [`analytic_mode_posterior`]
+/// guarantees, so the pinned set never exhausts the active modes.
+fn apply_strict_floor(posterior: DVector<f64>, active: &[bool], floor: f64) -> DVector<f64> {
+    if floor == 0.0 {
+        return posterior;
+    }
+    let mut order: Vec<usize> = (0..posterior.len()).filter(|&j| active[j]).collect();
+    order.sort_by(|&a, &b| posterior[a].total_cmp(&posterior[b]));
+    let pinned = pinned_count(&posterior, &order, floor);
+    let free_mass: f64 = order[pinned..].iter().map(|&j| posterior[j]).sum();
+    let scale = (1.0 - floor * pinned as f64) / free_mass;
+    let mut floored = DVector::zeros(posterior.len());
+    for &j in &order[..pinned] {
+        floored[j] = floor;
+    }
+    for &j in &order[pinned..] {
+        floored[j] = posterior[j] * scale;
+    }
+    floored
+}
+
+/// Smallest number `k` of lowest active modes (in ascending `order`) to pin
+/// at `floor` so that every remaining active mode, rescaled to the remaining
+/// mass `1 − k·floor`, is at least `floor`.
+fn pinned_count(posterior: &DVector<f64>, order: &[usize], floor: f64) -> usize {
+    (0..order.len())
+        .find(|&k| {
+            let free: f64 = order[k..].iter().map(|&j| posterior[j]).sum();
+            free > 0.0 && posterior[order[k]] * (1.0 - floor * k as f64) / free >= floor
+        })
+        .unwrap_or(order.len())
 }
 
 /// Exact Bayes mode-probability posterior over the active modes,
@@ -1425,7 +1472,14 @@ pub struct ImmFilter {
     pub mode_probabilities: DVector<f64>,
     /// Markov transition probability matrix.
     pub transition_matrix: DMatrix<f64>,
-    /// Minimum mode probability to prevent mode starvation.
+    /// Strict minimum probability of every active mode after an update
+    /// (`imm-estimation`, "Mode-probability floor"). Default 0, so the mode
+    /// update is the exact Bayes posterior; the transition matrix's
+    /// off-diagonal entries already prevent mode starvation. A positive
+    /// floor `f` must satisfy `0 ≤ f < 1/N` for a bank of `N` modes, and is
+    /// applied by water-filling: the lowest active modes are pinned at `f`
+    /// and the others keep the ratios of their exact posteriors. An update
+    /// with an out-of-range or non-finite floor panics.
     pub mode_probability_floor: f64,
     /// Leaf kind used for every mode, including the common-space update
     /// leaf. Owned by the filter instance, fixed at construction.
@@ -1564,7 +1618,7 @@ impl ImmFilter {
             filters,
             mode_probabilities,
             transition_matrix,
-            mode_probability_floor: 0.01,
+            mode_probability_floor: 0.0,
             leaf_kind,
         }
     }
@@ -1583,6 +1637,12 @@ impl ImmFilter {
     /// * `r` - Measurement noise covariance.
     ///
     /// Returns the combined state, covariance, mode probabilities, and dominant mode index.
+    ///
+    /// # Panics
+    ///
+    /// Panics, before modifying the bank, if
+    /// [`mode_probability_floor`](Self::mode_probability_floor) is not finite
+    /// or lies outside `0 ≤ f < 1/N`.
     pub fn step(
         &mut self,
         dt: f64,
@@ -1590,6 +1650,7 @@ impl ImmFilter {
         h: &DMatrix<f64>,
         r: &DMatrix<f64>,
     ) -> ImmStepResult {
+        validate_floor(self.mode_probability_floor, self.num_models());
         // 1. Interaction
         self.interaction_step();
 
@@ -1685,12 +1746,19 @@ impl ImmFilter {
     ///
     /// Returns the combined state, covariance, mode probabilities, and
     /// dominant mode index.
+    ///
+    /// # Panics
+    ///
+    /// Panics, before modifying the bank, if
+    /// [`mode_probability_floor`](Self::mode_probability_floor) is not finite
+    /// or lies outside `0 ≤ f < 1/N`.
     pub fn update_with_measurement(
         &mut self,
         z: &DVector<f64>,
         h: &DMatrix<f64>,
         r: &DMatrix<f64>,
     ) -> ImmStepResult {
+        validate_floor(self.mode_probability_floor, self.num_models());
         let log_likelihoods = self.update_step(z, h, r);
         self.update_mode_probabilities(&log_likelihoods);
         let (state, covariance) = self.combine();
@@ -1783,7 +1851,11 @@ impl ImmFilter {
         let c = predicted_probabilities(&self.transition_matrix, &self.mode_probabilities);
         let posterior = analytic_mode_posterior(&c, log_likelihoods)
             .expect("at least one mode with a positive predicted probability");
-        self.mode_probabilities = apply_floor(posterior, self.mode_probability_floor);
+        let active: Vec<bool> = (0..c.len())
+            .map(|j| c[j] > 0.0 && log_likelihoods[j].is_finite())
+            .collect();
+        self.mode_probabilities =
+            apply_strict_floor(posterior, &active, self.mode_probability_floor);
     }
 
     /// Combine model-conditioned estimates into a single output in common 6D space.
@@ -2317,6 +2389,51 @@ mod tests {
         let none = DVector::from_column_slice(&[0.0, 0.0]);
         assert!(analytic_mode_posterior(&none, &[-1.0, -2.0]).is_none());
         assert!(analytic_mode_posterior(&c, &[f64::NAN, f64::NEG_INFINITY]).is_none());
+    }
+
+    // F3 (correct-native-imm-mode-policies): default floor 0, strict floor.
+    #[test]
+    fn strict_floor_raises_the_lowest_modes() {
+        let mu = DVector::from_column_slice(&[0.7, 0.21, 0.05, 0.04]);
+        let floored = apply_strict_floor(mu, &[true; 4], 0.2);
+        for (got, want) in floored.iter().zip([0.4, 0.2, 0.2, 0.2]) {
+            assert!((got - want).abs() < 1e-15, "{floored:?}");
+        }
+    }
+
+    #[test]
+    fn strict_floor_raises_an_underflowed_active_mode() {
+        // c = [0.5, 0.5] with log-likelihoods 1000+ nats apart.
+        let c = DVector::from_column_slice(&[0.5, 0.5]);
+        let lls = [-10.0, -1200.0];
+        let posterior = analytic_mode_posterior(&c, &lls).unwrap();
+        assert_eq!(posterior[1], 0.0);
+        let floored = apply_strict_floor(posterior, &[true, true], 0.01);
+        assert!(
+            (floored[0] - 0.99).abs() < 1e-15 && floored[1] == 0.01,
+            "{floored:?}"
+        );
+    }
+
+    #[test]
+    fn strict_floor_keeps_inactive_modes_at_zero() {
+        let mu = DVector::from_column_slice(&[0.995, 0.005, 0.0]);
+        let floored = apply_strict_floor(mu, &[true, true, false], 0.01);
+        assert_eq!(floored[2], 0.0);
+        assert_eq!(floored[1], 0.01);
+        assert!((floored[0] - 0.99).abs() < 1e-15);
+    }
+
+    #[test]
+    fn library_presets_default_to_floor_zero() {
+        for config in [
+            ImmConfig::cv_ca(1.0, 1.0),
+            ImmConfig::cv_ctrv(1.0, 5.0, 0.5),
+            ImmConfig::cv_ca_ctrv_ct(5.0, 1.0, 2.0, 0.1),
+        ] {
+            let imm = ImmFilter::new(config, &DVector::zeros(6), &DMatrix::identity(6, 6));
+            assert_eq!(imm.mode_probability_floor, 0.0);
+        }
     }
 
     // Task 3.9 (orbital-ballistic-filter-models): Reentry7Mapping drops and

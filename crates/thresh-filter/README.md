@@ -92,6 +92,13 @@ mathematics. In the common state `[x, vx, y, vy, z, vz]` (m, m/s):
   at `ℓ ≈ −1e16`, and underflowing likelihoods give finite probabilities (for
   example `[0, 1]`), never NaN, and never a fallback to a uniform
   distribution or to `c` in place of the posterior.
+- **Floor.** The default mode-probability floor is 0, so the default bank's
+  mode update is the exact posterior. A configured floor `f` must satisfy
+  `0 ≤ f < 1/N`; an update with any other value, or a non-finite one,
+  panics before it modifies the bank. A positive floor is strict: the lowest
+  active modes are pinned at exactly `f` (an underflowed active mode
+  included), the others keep the ratios of their exact posteriors, and
+  inactive modes stay at 0.
 - **Zero-probability exclusion.** The only activity test is `c_j > 0`; there
   is no other threshold. A mode with `c_j = 0` is not mixed and keeps its own
   estimate, is still predicted (so it re-enters time-aligned) and updated,
@@ -127,8 +134,6 @@ mathematics. In the common state `[x, vx, y, vy, z, vz]` (m, m/s):
 The follow-up OpenSpec change `correct-native-imm-mode-policies` changes
 them deliberately:
 
-- the default mode-probability floor (0.01) and the renormalisation after
-  flooring;
 - the precision of mixing and of the posterior when a predicted
   probability is a subnormal float64 number;
 - the weighting of the predicted (pre-update) combined estimate used for

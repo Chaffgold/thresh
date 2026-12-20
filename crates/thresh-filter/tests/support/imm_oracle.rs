@@ -407,6 +407,31 @@ pub fn mode_posterior(c: &DVector<f64>, log_likelihoods: &[f64]) -> DVector<f64>
     normalise_log_weights(&log_weights)
 }
 
+/// Strict mode-probability floor (`imm-estimation`, "Strict
+/// mode-probability floor") applied to the exact posterior `mu` over the
+/// `active` modes: the smallest `k` for which pinning the `k` lowest active
+/// modes at `floor` and rescaling the rest to `1 − k·floor` leaves every
+/// rescaled mode at least `floor`. Inactive modes stay at zero.
+pub fn strict_floor(mu: &DVector<f64>, active: &[bool], floor: f64) -> DVector<f64> {
+    let mut idx: Vec<usize> = (0..mu.len()).filter(|&j| active[j]).collect();
+    idx.sort_by(|a, b| mu[*a].partial_cmp(&mu[*b]).expect("finite posterior"));
+    for k in 0..idx.len() {
+        let rest: f64 = idx[k..].iter().map(|&j| mu[j]).sum();
+        let scale = (1.0 - floor * k as f64) / rest;
+        if rest > 0.0 && mu[idx[k]] * scale >= floor {
+            let mut out = DVector::zeros(mu.len());
+            for &j in &idx[..k] {
+                out[j] = floor;
+            }
+            for &j in &idx[k..] {
+                out[j] = mu[j] * scale;
+            }
+            return out;
+        }
+    }
+    panic!("floor {floor} cannot be met by {} active modes", idx.len());
+}
+
 /// Moment match `x = Σ μ_j x_j`, `P = Σ μ_j [P_j + (x_j − x)(x_j − x)ᵀ]`.
 pub fn combine(estimates: &[&Gaussian], mu: &[f64]) -> Gaussian {
     let dim = estimates[0].mean.len();

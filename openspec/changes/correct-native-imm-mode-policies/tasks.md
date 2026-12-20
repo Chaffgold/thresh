@@ -111,14 +111,14 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
 
 ## 5. F3: default floor zero, strict positive floor
 
-- [ ] 5.1 Set the default floor to 0 in `with_leaf_kind` (`src/imm.rs:837`). Implement the strict water-filling floor over active modes, including an underflowed active mode. Refuse a floor outside 0 ≤ f < 1/N, or a non-finite floor, with a panic before any mutation. Add `# Panics` rustdoc to `step` and `update_with_measurement`.
+- [x] 5.1 Set the default floor to 0 in `with_leaf_kind` (`src/imm.rs:837`). Implement the strict water-filling floor over active modes, including an underflowed active mode. Refuse a floor outside 0 ≤ f < 1/N, or a non-finite floor, with a panic before any mutation. Add `# Panics` rustdoc to `step` and `update_with_measurement`.
   - **Verify:** unit tests show:
     - [0.7, 0.21, 0.05, 0.04] with f = 0.2 gives [0.4, 0.2, 0.2, 0.2];
     - c = [0.5, 0.5] with a log-likelihood gap above 1000 nats and f = 0.01 gives [0.99, 0.01];
     - an excluded mode stays at 0.
-- [ ] 5.2 Re-home `current_policy_f3_*` as `native_default_floor_zero_destination_gives_exact_posterior` (var vz ≈ 2.6226006573). Add `native_default_bank_floor_is_zero` and `native_strict_floor_matches_oracle`, plus `#[should_panic]` tests for a floor of 0.5, −0.1 and NaN on a two-mode bank. Add the strict floor to the oracle. Edit the manifest.
+- [x] 5.2 Re-home `current_policy_f3_*` as `native_default_floor_zero_destination_gives_exact_posterior` (var vz ≈ 2.6226006573). Add `native_default_bank_floor_is_zero` and `native_strict_floor_matches_oracle`, plus `#[should_panic]` tests for a floor of 0.5, −0.1 and NaN on a two-mode bank. _Named `native_floor_at_one_over_n_panics`, `native_negative_floor_panics` and `native_nan_floor_panics`; each expects a panic message naming `mode_probability_floor`._ Add the strict floor to the oracle. Edit the manifest.
   - **Verify:** the spec scenarios under "Mode-probability floor" and "Strict mode-probability floor" pass, and the checker passes.
-- [ ] 5.3 Update the README floor bullet and the rustdoc of the `mode_probability_floor` field (`src/imm.rs:700-701`).
+- [x] 5.3 Update the README floor bullet and the rustdoc of the `mode_probability_floor` field (`src/imm.rs:700-701`).
   - **Verify:** checked by review, and the doc build passes.
 
 ## 6. F5 and F6: propagation at prediction, c-weighted predicted output

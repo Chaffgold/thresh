@@ -52,7 +52,7 @@ use support::imm_oracle::{
     ca_common_selector, ca_process_noise, ca_transition, carry_extras, combine, common_marginals,
     condition_on_common, cv_process_noise, cv_transition, gaussian_log_likelihood, joseph_update,
     log_det_spd, mix_common, mix_destination, mixing_weights, mode_posterior, predict_common,
-    predicted_mode_probabilities, specified_cycle,
+    predicted_mode_probabilities, specified_cycle, strict_floor,
 };
 
 /// Worked CV log-likelihood ℓ_CV (`imm-estimation`, worked constant-velocity mode).
@@ -1785,4 +1785,152 @@ fn native_excluded_mode_re_enters_from_time_aligned_estimate() {
         cov: result.covariance,
     };
     assert_gaussian_close(kind, "cycle 2 combined", &combined, &second.combined);
+}
+
+// ---------------------------------------------------------------------------
+// 9. Mode-probability floor (F3)
+// ---------------------------------------------------------------------------
+
+/// var(vz) of mode 1's posterior in the worked zero-destination case.
+const VAR_VZ_ZERO_DESTINATION: f64 = 2.6226006573;
+
+#[test]
+fn oracle_phase_strict_floor_matches_hand_cases() {
+    let kind = Residual::OracleVsHand;
+    let mu = DVector::from_column_slice(&[0.7, 0.21, 0.05, 0.04]);
+    let floored = strict_floor(&mu, &[true; 4], 0.2);
+    assert_slice_close(
+        kind,
+        "lowest raised",
+        floored.as_slice(),
+        &[0.4, 0.2, 0.2, 0.2],
+    );
+    let mu = DVector::from_column_slice(&[0.0, 1.0]);
+    let floored = strict_floor(&mu, &[true, true], 0.01);
+    assert_slice_close(
+        kind,
+        "underflowed raised",
+        floored.as_slice(),
+        &[0.01, 0.99],
+    );
+    let mu = DVector::from_column_slice(&[1.0, 0.0]);
+    let floored = strict_floor(&mu, &[true, false], 0.01);
+    assert_slice_close(kind, "inactive stays zero", floored.as_slice(), &[1.0, 0.0]);
+}
+
+#[test]
+fn native_default_bank_floor_is_zero() {
+    for config in [
+        ImmConfig::cv_ca(1.0, 1.0),
+        ImmConfig::cv_ctrv(1.0, 5.0, 0.5),
+        ImmConfig::cv_ca_ctrv_ct(5.0, 1.0, 2.0, 0.1),
+    ] {
+        let bank = ImmFilter::new(config, &DVector::zeros(6), &DMatrix::identity(6, 6));
+        assert_eq!(bank.mode_probability_floor, 0.0);
+    }
+}
+
+#[test]
+fn native_default_floor_zero_destination_gives_exact_posterior() {
+    // "Zero-probability destination" with the library default floor.
+    let mut config = ImmConfig::cv_ca(SIGMA_A_MODE_1, SIGMA_J);
+    config.transition_matrix = pi_zero_destination();
+    config.initial_mode_probabilities = mu_worked();
+    let mut bank = ImmFilter::new(config, &DVector::zeros(6), &DMatrix::identity(6, 6));
+    set_native_leaves(&mut bank, &worked_cv_ca_leaves());
+    let result = native_step(&mut bank, 1.0, &worked_measurement());
+    assert_eq!(result.mode_probabilities.as_slice(), &[1.0, 0.0]);
+    let kind = Residual::NativeVsHand;
+    assert_vector_close(
+        kind,
+        "combined mean",
+        &result.state,
+        &zero_destination_exact_mean(),
+    );
+    assert_close(
+        kind,
+        "combined var vz",
+        result.covariance[(5, 5)],
+        VAR_VZ_ZERO_DESTINATION,
+    );
+}
+
+/// Four CV modes (σ_a 0.5, 1, 2 and 4) holding the worked CV estimate
+/// shifted by 2 m per mode in x, under a 0.85-diagonal Π.
+fn four_mode_floor_case() -> (Vec<LinearMode>, Vec<Gaussian>, DMatrix<f64>) {
+    let sigmas = [0.5, 1.0, 2.0, 4.0];
+    let modes = sigmas.iter().map(|&s| LinearMode::cv(1.0, s)).collect();
+    let leaves = (0..4)
+        .map(|k| {
+            let mut g = worked_cv_leaf();
+            g.mean[0] += 2.0 * k as f64;
+            g
+        })
+        .collect();
+    let pi = DMatrix::from_fn(4, 4, |i, j| if i == j { 0.85 } else { 0.05 });
+    (modes, leaves, pi)
+}
+
+#[test]
+fn native_strict_floor_matches_oracle() {
+    // Four active modes with floor 0.2: the floor binds.
+    let (modes, leaves, pi) = four_mode_floor_case();
+    let mu = DVector::from_element(4, 0.25);
+    let m = worked_measurement();
+    let exact = specified_cycle(&modes, &leaves, &mu, &pi, &m);
+    assert!(
+        exact.posterior_mu.min() < 0.2,
+        "floor should bind: {:?}",
+        exact.posterior_mu
+    );
+    let floored = strict_floor(&exact.posterior_mu, &[true; 4], 0.2);
+    let mut bank = native_cv_bank(&[0.5, 1.0, 2.0, 4.0], &pi, &mu, &leaves, 0.2);
+    let result = native_step(&mut bank, 1.0, &m);
+    let kind = Residual::NativeVsOracle;
+    assert_vector_close(kind, "floored μ⁺", &result.mode_probabilities, &floored);
+    assert_probabilities_sum_to_one("floored μ⁺", &result.mode_probabilities);
+    let posteriors: Vec<&Gaussian> = exact
+        .updates
+        .iter()
+        .map(|u| &u.as_ref().expect("active").posterior)
+        .collect();
+    let combined = combine(&posteriors, floored.as_slice());
+    let actual = Gaussian {
+        mean: result.state,
+        cov: result.covariance,
+    };
+    assert_gaussian_close(kind, "floored combined", &actual, &combined);
+    // An active mode whose exact posterior underflows is raised to the floor.
+    let mut bank = native_cv_cv_bank(&pi_asymmetric(), &mu_worked(), 0.01);
+    let result = native_step(&mut bank, 1.0, &underflow_sequence()[0]);
+    assert_slice_close(
+        Residual::NativeVsHand,
+        "underflowed floored μ⁺",
+        result.mode_probabilities.as_slice(),
+        &[0.01, 0.99],
+    );
+}
+
+/// A worked CV+CV bank with `floor`, updated once.
+fn update_with_floor(floor: f64) {
+    let mut bank = native_cv_cv_bank(&pi_asymmetric(), &mu_worked(), floor);
+    native_step(&mut bank, 1.0, &worked_measurement());
+}
+
+#[test]
+#[should_panic(expected = "mode_probability_floor")]
+fn native_floor_at_one_over_n_panics() {
+    update_with_floor(0.5);
+}
+
+#[test]
+#[should_panic(expected = "mode_probability_floor")]
+fn native_negative_floor_panics() {
+    update_with_floor(-0.1);
+}
+
+#[test]
+#[should_panic(expected = "mode_probability_floor")]
+fn native_nan_floor_panics() {
+    update_with_floor(f64::NAN);
 }
