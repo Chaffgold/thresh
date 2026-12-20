@@ -362,6 +362,53 @@ pub fn joseph_update(prior: &Gaussian, m: &Measurement) -> UpdateOutput {
     }
 }
 
+/// Cholesky factor whose diagonal is finite and positive, or `None`.
+fn try_cholesky(m: &DMatrix<f64>) -> Option<Cholesky<f64, Dyn>> {
+    let factor = Cholesky::new(m.clone())?;
+    let l = factor.l();
+    (0..l.nrows())
+        .all(|i| l[(i, i)].is_finite() && l[(i, i)] > 0.0)
+        .then_some(factor)
+}
+
+/// Whether a measurement is usable (`imm-estimation`, "Mode usability"):
+/// finite `z` and `R`, and `R` positive definite to working precision.
+pub fn measurement_usable(m: &Measurement) -> bool {
+    m.z.iter().all(|v| v.is_finite())
+        && m.r.iter().all(|v| v.is_finite())
+        && try_cholesky(&m.r).is_some()
+}
+
+/// Fallible [`joseph_update`]: `None` when `S` has no Cholesky factor with a
+/// positive diagonal or the log-likelihood is not finite (the mode is then
+/// not usable).
+pub fn try_joseph_update(prior: &Gaussian, m: &Measurement) -> Option<UpdateOutput> {
+    let y = &m.z - &m.h * &prior.mean;
+    let s = &m.h * &prior.cov * m.h.transpose() + &m.r;
+    let factor = try_cholesky(&s)?;
+    let l = factor.l();
+    let log_det = 2.0 * (0..l.nrows()).map(|i| l[(i, i)].ln()).sum::<f64>();
+    let dim = y.len() as f64;
+    let log_likelihood =
+        -0.5 * (dim * (2.0 * std::f64::consts::PI).ln() + log_det + y.dot(&factor.solve(&y)));
+    if !log_likelihood.is_finite() {
+        return None;
+    }
+    let k = factor.solve(&(&m.h * &prior.cov)).transpose();
+    let n = prior.mean.len();
+    let i_kh = DMatrix::identity(n, n) - &k * &m.h;
+    let cov = &i_kh * &prior.cov * i_kh.transpose() + &k * &m.r * k.transpose();
+    Some(UpdateOutput {
+        posterior: Gaussian {
+            mean: &prior.mean + &k * &y,
+            cov,
+        },
+        log_likelihood,
+        innovation: y,
+        innovation_cov: s,
+    })
+}
+
 /// Normalise log weights in shifted coordinates:
 /// `w_j = exp(lw_j − max) / Σ_k exp(lw_k − max)`. Normalising after the
 /// shift, rather than adding the log normaliser back to `max`, keeps the
@@ -620,51 +667,11 @@ fn predict_active(
         .collect()
 }
 
-fn update_active(
-    modes: &[LinearMode],
-    predicted_native: &[Option<Gaussian>],
-    m: &Measurement,
-) -> Vec<Option<UpdateOutput>> {
-    modes
-        .iter()
-        .zip(predicted_native)
-        .map(|(mode, p)| p.as_ref().map(|p| joseph_update(&mode.marginal(p), m)))
-        .collect()
-}
-
-/// Carry each updated mode's other components onto its common posterior,
-/// with its prediction as the prior.
-fn carry_updated(
-    modes: &[LinearMode],
-    predicted_native: &[Option<Gaussian>],
-    updates: &[Option<UpdateOutput>],
-) -> Vec<Option<Gaussian>> {
-    modes
-        .iter()
-        .zip(predicted_native.iter().zip(updates))
-        .map(|(mode, (p, u))| match (p, u) {
-            (Some(p), Some(u)) => Some(carry_extras(mode, p, &u.posterior)),
-            _ => None,
-        })
-        .collect()
-}
-
 fn active_log_likelihoods(updates: &[Option<UpdateOutput>]) -> Vec<f64> {
     updates
         .iter()
         .map(|u| u.as_ref().map_or(f64::NEG_INFINITY, |u| u.log_likelihood))
         .collect()
-}
-
-/// Combine the updated modes under `mu`, skipping exactly-zero weights.
-fn combine_active(updates: &[Option<UpdateOutput>], mu: &DVector<f64>) -> Gaussian {
-    let (estimates, weights): (Vec<&Gaussian>, Vec<f64>) = updates
-        .iter()
-        .zip(mu.iter())
-        .filter(|&(_, &w)| w != 0.0)
-        .filter_map(|(u, &w)| u.as_ref().map(|u| (&u.posterior, w)))
-        .unzip();
-    combine(&estimates, &weights)
 }
 
 /// The interaction and prediction phases of a specified cycle
@@ -752,24 +759,67 @@ pub struct SpecifiedUpdate {
     pub combined: Gaussian,
 }
 
+/// Moment match of the modes' common estimates under `weights`, skipping
+/// exactly-zero weights.
+fn combine_nonzero(modes: &[LinearMode], leaves: &[Gaussian], weights: &DVector<f64>) -> Gaussian {
+    let marginals = common_marginals(modes, leaves);
+    let (estimates, w): (Vec<&Gaussian>, Vec<f64>) = marginals
+        .iter()
+        .zip(weights.iter())
+        .filter(|&(_, &wj)| wj != 0.0)
+        .map(|(g, &wj)| (g, wj))
+        .unzip();
+    combine(&estimates, &w)
+}
+
 /// Measurement update of `leaves` (each mode's estimate in its own state)
-/// with the probabilities in effect `c`.
+/// with the probabilities in effect `c` (`imm-estimation`, "Mode usability"
+/// and "Updates with unusable modes"). A mode is updated only when the
+/// measurement and the mode are usable; an unusable mode keeps its estimate
+/// and gets posterior zero. When no mode with `c_j > 0` is usable, every
+/// mode keeps its estimate, `c` stays in effect, and the combined estimate
+/// is taken under `c`.
 pub fn specified_update(
     modes: &[LinearMode],
     leaves: &[Gaussian],
     c: &DVector<f64>,
     m: &Measurement,
 ) -> SpecifiedUpdate {
-    let native: Vec<Option<Gaussian>> = leaves.iter().cloned().map(Some).collect();
-    let updates = update_active(modes, &native, m);
-    let posterior_native = carry_updated(modes, &native, &updates);
+    let usable = measurement_usable(m);
+    let updates: Vec<Option<UpdateOutput>> = modes
+        .iter()
+        .zip(leaves)
+        .map(|(mode, leaf)| {
+            if usable {
+                try_joseph_update(&mode.marginal(leaf), m)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let any_active = (0..c.len()).any(|j| c[j] > 0.0 && updates[j].is_some());
+    if !any_active {
+        return SpecifiedUpdate {
+            posterior_native: leaves.iter().cloned().map(Some).collect(),
+            posterior_mu: c.clone(),
+            combined: combine_nonzero(modes, leaves, c),
+            updates,
+        };
+    }
+    let posterior: Vec<Gaussian> = modes
+        .iter()
+        .zip(leaves.iter().zip(&updates))
+        .map(|(mode, (leaf, u))| match u {
+            Some(u) => carry_extras(mode, leaf, &u.posterior),
+            None => leaf.clone(),
+        })
+        .collect();
     let posterior_mu = mode_posterior(c, &active_log_likelihoods(&updates));
-    let combined = combine_active(&updates, &posterior_mu);
     SpecifiedUpdate {
-        updates,
-        posterior_native,
+        combined: combine_nonzero(modes, &posterior, &posterior_mu),
+        posterior_native: posterior.into_iter().map(Some).collect(),
         posterior_mu,
-        combined,
+        updates,
     }
 }
 

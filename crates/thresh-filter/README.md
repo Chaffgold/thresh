@@ -83,8 +83,20 @@ mathematics. In the common state `[x, vx, y, vy, z, vz]` (m, m/s):
   between-mode spread. A mode whose state contains the common components
   (such as CA) contributes their marginal. For a 1 s cycle, `Π` is the
   configured transition matrix.
-- **Log-likelihood.** `ℓ = −½ (m ln 2π + ln det S + yᵀ S⁻¹ y)` with
-  `y = z − H x̂` and `S = H P Hᵀ + R`, evaluated in log space.
+- **Log-likelihood.** `ℓ = −½ (m ln 2π + 2 Σ ln L_ii + yᵀ S⁻¹ y)` with
+  `y = z − H x̂`, `S = H P Hᵀ + R = L Lᵀ`, evaluated in log space from the
+  Cholesky factor (`imm::innovation_log_likelihood`), so a positive-definite
+  `S` with a determinant below the float64 range still has a finite `ℓ`.
+  With the default EKF leaf, the update's gain uses the same `S`.
+- **Numerical failures.** A measurement is usable only when `z` and `R` are
+  finite and `R` is positive definite; a mode is usable only when, in
+  addition, its `S` has a Cholesky factor and its `ℓ` is finite. Unusable
+  modes are not updated, keep their prediction and get posterior 0. If no
+  mode with `c_j > 0` is usable (always, for an unusable measurement), the
+  update changes nothing: every mode stays at its prediction, `c` stays in
+  effect and the result is the predicted combined estimate. Nothing in the
+  update path panics on a measurement. Mode probabilities containing a
+  non-finite value make `combine` non-finite rather than silently finite.
 - **Posterior.** With floor 0, the mode update is the exact Bayes posterior
   over the active modes, `μ⁺_j ∝ c_j exp(ℓ_j)`, at every finite
   log-likelihood (`imm::analytic_mode_posterior`). Each active `ℓ_j` is
@@ -137,9 +149,7 @@ mathematics. In the common state `[x, vx, y, vy, z, vz]` (m, m/s):
   lists, transition matrices, initial probabilities and the CV, CA, CTRV, CT
   mode order. Verified by vertical-translation invariance tests.
 
-**Not specified.** These are current implementation choices, not contract.
-The follow-up OpenSpec change `correct-native-imm-mode-policies` changes
-them deliberately:
+**Not specified.** These are current implementation choices, not contract:
 
 - the precision of mixing and of the posterior when a predicted
   probability is a subnormal float64 number;
@@ -155,9 +165,8 @@ them deliberately:
   `CtMapping`, which still write `z = vz = 0` with variance 100 and are valid
   only when altitude is unobserved;
 - how the transition matrix depends on the elapsed time, other than for a
-  1 s cycle (currently applied as configured for every `dt`);
-- behaviour when an innovation covariance is not positive definite or is
-  numerically singular.
+  1 s cycle (currently applied once per prediction, as configured, for every
+  `dt`).
 
 **Verification.** `tests/imm_reference.rs` checks the specified mathematics
 against hand-derived exact rationals and an independent reference

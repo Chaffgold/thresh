@@ -137,7 +137,7 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
 
 ## 7. F8: Cholesky likelihood and numerical failures
 
-- [ ] 7.1 Check the measurement first: it is usable when z and R are finite and R has a Cholesky factor with a positive diagonal; otherwise no mode is usable (design Decision 8). Compute ℓ from the Cholesky factor of S, with no `abs`, clamp or regularisation, and update a mode only when it is usable.
+- [x] 7.1 Check the measurement first: it is usable when z and R are finite and R has a Cholesky factor with a positive diagonal; otherwise no mode is usable (design Decision 8). Compute ℓ from the Cholesky factor of S, with no `abs`, clamp or regularisation, and update a mode only when it is usable.
   - Unusable modes keep their prediction and get posterior 0 when some active mode is usable.
   - With no usable active mode, the update returns without panicking, leaves every mode at its prediction (excluded modes included, even when usable) with μ = c, and returns the c-weighted combination.
   - A non-finite weight makes the combination non-finite.
@@ -149,8 +149,8 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
     - c = [1, 0] with an indefinite S for the active mode and a usable excluded mode;
     - NaN supplied probabilities.
 
-    No `expect`, `unwrap` or `assert!` that a measurement can reach remains in the update path (`grep` of the update helpers). `grep -nE "1e-300|determinant\(\)|identity\(m, m\) \* 1e-6" src/imm.rs` finds nothing.
-- [ ] 7.2 Add the oracle's specified usability path to `tests/support/imm_oracle.rs` (design Decision 12): the measurement check, a fallible Cholesky of S with a finite ℓ, unusable modes skipped, and predicted estimates with μ = c when no active mode is usable. The existing `cholesky` (`:313-315`) and `normalise_log_weights` (`:362-365`) panic or assert on these inputs, so the path uses fallible variants. Then add `imm_reference` tests, with manifest edits:
+    No `expect`, `unwrap` or `assert!` that a measurement can reach remains in the update path (`grep` of the update helpers). `grep -nE "1e-300|determinant\(\)|identity\(m, m\) \* 1e-6" src/imm.rs` finds nothing. _Checked: the update path and its helpers have none. The EKF leaf's `expect` on a singular S (`src/ekf.rs:62`) is unreachable, because a mode is updated only after its S passed the Cholesky check. The log-likelihood kernel is exposed as the public pure function `imm::innovation_log_likelihood`, so the below-float64-determinant scenario is checked on a given S._
+- [x] 7.2 Add the oracle's specified usability path to `tests/support/imm_oracle.rs` (design Decision 12): the measurement check, a fallible Cholesky of S with a finite ℓ, unusable modes skipped, and predicted estimates with μ = c when no active mode is usable. The existing `cholesky` (`:313-315`) and `normalise_log_weights` (`:362-365`) panic or assert on these inputs, so the path uses fallible variants. Then add `imm_reference` tests, with manifest edits:
   - `native_indefinite_innovation_covariance_excludes_mode`;
   - `native_non_finite_measurement_leaves_bank_at_prediction`;
   - `native_non_positive_definite_r_leaves_bank_at_prediction`, with R = −I and predicted position variances above 1;
@@ -164,7 +164,7 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
     - the spec scenarios under "Mode usability", "Updates with unusable modes" and "Non-finite mode probabilities in combination" pass, including "No usable active mode with a usable excluded mode", and so does "Determinant below the float64 range";
     - `cargo test -p thresh-tracker` passes unedited;
     - the checker passes.
-- [ ] 7.3 Update the README bullet on non-positive-definite S and the rustdoc on the update path.
+- [x] 7.3 Update the README bullet on non-positive-definite S and the rustdoc on the update path.
   - **Verify:** checked by review, and the doc build passes.
 
 ## 8. F7: transition matrix applied per prediction (docs only)

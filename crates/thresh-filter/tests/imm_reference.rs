@@ -30,7 +30,7 @@ use nalgebra::{DMatrix, DVector, SymmetricEigen};
 use thresh_core::orbital::GravityModel;
 use thresh_filter::imm::{
     CaMapping, ImmConfig, ImmFilter, ImmLeafKind, ImmStepResult, Reentry7Mapping, StateMapping,
-    analytic_mode_posterior,
+    analytic_mode_posterior, innovation_log_likelihood,
 };
 use thresh_filter::models::ballistic_reentry::BallisticReentry;
 use thresh_filter::models::ca::ConstantAcceleration;
@@ -49,11 +49,11 @@ use support::imm_fixtures::{
 };
 use support::imm_oracle::{
     CA_ACCEL_INDICES, Gaussian, LinearMode, Measurement, MixedEstimate, SpecifiedCycle,
-    ca_common_selector, ca_process_noise, ca_transition, carry_extras, combine, common_marginals,
-    condition_on_common, cv_process_noise, cv_transition, gaussian_log_likelihood, joseph_update,
-    log_det_spd, mix_common, mix_destination, mixing_weights, mode_posterior, predict_common,
-    predicted_mode_probabilities, specified_cycle, specified_predict, specified_update,
-    strict_floor,
+    SpecifiedUpdate, ca_common_selector, ca_process_noise, ca_transition, carry_extras, combine,
+    common_marginals, condition_on_common, cv_process_noise, cv_transition,
+    gaussian_log_likelihood, joseph_update, log_det_spd, measurement_usable, mix_common,
+    mix_destination, mixing_weights, mode_posterior, predict_common, predicted_mode_probabilities,
+    specified_cycle, specified_predict, specified_update, strict_floor, try_joseph_update,
 };
 
 /// Worked CV log-likelihood ℓ_CV (`imm-estimation`, worked constant-velocity mode).
@@ -1946,7 +1946,7 @@ fn assert_native_matches_update(
     label: &str,
     bank: &ImmFilter,
     result: &ImmStepResult,
-    oracle: &support::imm_oracle::SpecifiedUpdate,
+    oracle: &SpecifiedUpdate,
 ) {
     let kind = Residual::NativeVsOracle;
     assert_vector_close(
@@ -2094,4 +2094,189 @@ fn native_update_without_prediction_applies_no_transition() {
         gap > 1e-6,
         "transition would change the posterior by {gap:e}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// 11. Innovation-covariance and numerical failures (F8)
+// ---------------------------------------------------------------------------
+
+/// The worked CV+CV leaves with mode `j`'s x variance replaced by `var`, so
+/// that a negative value makes its innovation covariance indefinite.
+fn leaves_with_x_variance(j: usize, var: f64) -> Vec<Gaussian> {
+    let mut leaves = worked_cv_cv_leaves();
+    leaves[j].cov[(0, 0)] = var;
+    leaves
+}
+
+#[test]
+fn oracle_phase_fallible_update_rejects_indefinite_innovation_covariance() {
+    let leaves = leaves_with_x_variance(1, -100.0);
+    let m = worked_measurement();
+    assert!(try_joseph_update(&leaves[1], &m).is_none());
+    let usable = try_joseph_update(&leaves[0], &m).expect("positive definite S");
+    let reference = joseph_update(&leaves[0], &m);
+    assert_eq!(usable.log_likelihood, reference.log_likelihood);
+    assert_eq!(usable.posterior.mean, reference.posterior.mean);
+}
+
+#[test]
+fn oracle_phase_measurement_usability() {
+    let mut m = worked_measurement();
+    assert!(measurement_usable(&m));
+    m.z[1] = f64::NAN;
+    assert!(!measurement_usable(&m));
+    let mut m = worked_measurement();
+    m.r = -DMatrix::identity(3, 3);
+    assert!(!measurement_usable(&m));
+    let mut m = worked_measurement();
+    m.r[(2, 2)] = f64::INFINITY;
+    assert!(!measurement_usable(&m));
+}
+
+/// Native leaves, μ in effect and the returned combined estimate agree with
+/// the oracle's specified update of `leaves` under `c`.
+fn check_native_update_against_oracle(
+    label: &str,
+    bank: &mut ImmFilter,
+    leaves: &[Gaussian],
+    c: &DVector<f64>,
+    m: &Measurement,
+) -> ImmStepResult {
+    let result = bank.update_with_measurement(&m.z, &m.h, &m.r);
+    let oracle = specified_update(&oracle_cv_cv_modes(1.0), leaves, c, m);
+    assert_native_matches_update(label, bank, &result, &oracle);
+    result
+}
+
+#[test]
+fn native_indefinite_innovation_covariance_excludes_mode() {
+    let leaves = leaves_with_x_variance(1, -100.0);
+    let mut bank = native_cv_cv_bank(&pi_asymmetric(), &mu_worked(), 0.0);
+    set_native_leaves(&mut bank, &leaves);
+    let m = worked_measurement();
+    let result =
+        check_native_update_against_oracle("indefinite S", &mut bank, &leaves, &mu_worked(), &m);
+    assert_eq!(result.mode_probabilities.as_slice(), &[1.0, 0.0]);
+    let kept = native_leaf(&bank, 1);
+    assert_eq!((&kept.mean, &kept.cov), (&leaves[1].mean, &leaves[1].cov));
+}
+
+/// Predict the worked CV+CV bank once, then apply `m`: the bank must stay
+/// at its prediction with c in effect and return the predicted estimate.
+fn check_unusable_measurement_leaves_prediction(label: &str, m: &Measurement) {
+    let (pi, modes) = (pi_asymmetric(), oracle_cv_cv_modes(1.0));
+    let mut bank = native_cv_cv_bank(&pi, &mu_worked(), 0.0);
+    let (predicted_mean, predicted_cov) = bank.predict(1.0);
+    let before: Vec<Gaussian> = (0..2).map(|j| native_leaf(&bank, j)).collect();
+    let c = bank.mode_probabilities.clone();
+    let result = bank.update_with_measurement(&m.z, &m.h, &m.r);
+    for (j, leaf) in before.iter().enumerate() {
+        let after = native_leaf(&bank, j);
+        assert_eq!(
+            (&after.mean, &after.cov),
+            (&leaf.mean, &leaf.cov),
+            "{label}: leaf {j}"
+        );
+    }
+    assert_eq!(result.mode_probabilities, c, "{label}: c stays in effect");
+    assert_eq!(result.state, predicted_mean, "{label}: predicted mean");
+    assert_eq!(
+        result.covariance, predicted_cov,
+        "{label}: predicted covariance"
+    );
+    let prediction = specified_predict(&modes, &worked_cv_cv_leaves(), &mu_worked(), &pi);
+    let oracle = specified_update(&modes, &prediction.predicted_leaves(), &prediction.c, m);
+    assert_native_matches_update(label, &bank, &result, &oracle);
+}
+
+#[test]
+fn native_non_finite_measurement_leaves_bank_at_prediction() {
+    let mut m = worked_measurement();
+    m.z[1] = f64::NAN;
+    check_unusable_measurement_leaves_prediction("NaN measurement", &m);
+}
+
+#[test]
+fn native_non_positive_definite_r_leaves_bank_at_prediction() {
+    // R = −I: with predicted position variances above 1, H P Hᵀ + R would
+    // still be positive definite, so only the measurement check rejects it.
+    let mut m = worked_measurement();
+    m.r = -DMatrix::identity(3, 3);
+    let mut bank = native_cv_cv_bank(&pi_asymmetric(), &mu_worked(), 0.0);
+    bank.predict(1.0);
+    for j in 0..2 {
+        let p = native_leaf(&bank, j).cov;
+        assert!(
+            [0, 2, 4].iter().all(|&k| p[(k, k)] > 1.0),
+            "mode {j} position variances"
+        );
+    }
+    check_unusable_measurement_leaves_prediction("R = −I", &m);
+}
+
+#[test]
+fn native_no_usable_active_mode_leaves_excluded_mode_at_prediction() {
+    // c = [1, 0]: the active mode's S is indefinite, the excluded mode would
+    // be usable; the update changes nothing.
+    let leaves = leaves_with_x_variance(0, -100.0);
+    let c = DVector::from_column_slice(&[1.0, 0.0]);
+    let mut bank = native_cv_cv_bank(&pi_asymmetric(), &c, 0.0);
+    set_native_leaves(&mut bank, &leaves);
+    let m = worked_measurement();
+    assert!(
+        try_joseph_update(&leaves[1], &m).is_some(),
+        "excluded mode is usable"
+    );
+    let result = check_native_update_against_oracle("no usable active", &mut bank, &leaves, &c, &m);
+    for (j, leaf) in leaves.iter().enumerate() {
+        let after = native_leaf(&bank, j);
+        assert_eq!(
+            (&after.mean, &after.cov),
+            (&leaf.mean, &leaf.cov),
+            "leaf {j}"
+        );
+    }
+    assert_eq!(result.mode_probabilities, c);
+    assert_eq!(result.state, leaves[0].mean);
+    assert_eq!(result.covariance, leaves[0].cov);
+}
+
+#[test]
+fn native_non_finite_mode_probabilities_propagate_through_combine() {
+    let mut bank = native_cv_cv_bank(&pi_asymmetric(), &mu_worked(), 0.0);
+    for supplied in [[f64::NAN, 1.0], [f64::NAN, f64::NAN], [0.5, f64::INFINITY]] {
+        bank.mode_probabilities = DVector::from_column_slice(&supplied);
+        let (x, p) = bank.combine();
+        assert!(
+            x.iter().any(|v| !v.is_finite()) && p.iter().any(|v| !v.is_finite()),
+            "{supplied:?}: combine returned a finite estimate"
+        );
+    }
+}
+
+#[test]
+fn native_log_likelihood_below_float_determinant_range() {
+    let s = DMatrix::identity(3, 3) * 1e-110;
+    let y = DVector::zeros(3);
+    let expected = -0.5 * (3.0 * (2.0 * std::f64::consts::PI).ln() - 330.0 * 10f64.ln());
+    let ll = innovation_log_likelihood(&y, &s).expect("positive definite S");
+    assert_close(
+        Residual::NativeVsHand,
+        "ℓ for S = 1e-110 I",
+        ll,
+        377.16972474440354,
+    );
+    assert_close(
+        Residual::OracleVsHand,
+        "closed form",
+        expected,
+        377.16972474440354,
+    );
+    assert_close(
+        Residual::NativeVsOracle,
+        "ℓ vs oracle",
+        ll,
+        gaussian_log_likelihood(&y, &s),
+    );
+    assert!(innovation_log_likelihood(&y, &(-DMatrix::identity(3, 3))).is_none());
 }

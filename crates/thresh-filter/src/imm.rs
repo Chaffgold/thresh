@@ -6,7 +6,7 @@
 //! default. Handles heterogeneous state dimensions via explicit state
 //! mapping to a common 6D representation `[x, vx, y, vy, z, vz]`.
 
-use nalgebra::{DMatrix, DVector};
+use nalgebra::{Cholesky, DMatrix, DVector, Dyn};
 
 use crate::UpdateOutcome;
 use crate::ckf::CubatureKalmanFilter;
@@ -1331,6 +1331,54 @@ fn moment_match(
     (mean, cov)
 }
 
+/// Cholesky factor `M = L Lᵀ` whose diagonal is finite and strictly
+/// positive: `M` is positive definite to float64 working precision.
+fn positive_definite_factor(m: &DMatrix<f64>) -> Option<Cholesky<f64, Dyn>> {
+    let factor = Cholesky::new(m.clone())?;
+    let l = factor.l_dirty();
+    (0..m.nrows())
+        .all(|i| l[(i, i)].is_finite() && l[(i, i)] > 0.0)
+        .then_some(factor)
+}
+
+/// Whether a measurement is usable (`imm-estimation`, "Mode usability"): its
+/// components and its covariance `R` are finite and `R` has a Cholesky
+/// factor with a positive diagonal.
+fn measurement_is_usable(z: &DVector<f64>, r: &DMatrix<f64>) -> bool {
+    z.iter().all(|v| v.is_finite())
+        && r.iter().all(|v| v.is_finite())
+        && positive_definite_factor(r).is_some()
+}
+
+/// Gaussian log-likelihood of an innovation `y` with innovation covariance
+/// `S` (`imm-estimation`, "Model-conditioned log-likelihood"):
+/// `ℓ = −½ (m ln 2π + 2 Σ ln L_ii + yᵀ S⁻¹ y)` with `S = L Lᵀ`.
+///
+/// It is evaluated in log space from the Cholesky factor, without forming
+/// the linear likelihood or the determinant, so a positive-definite `S`
+/// whose determinant is below the float64 range still has a finite
+/// log-likelihood. Returns `None` when `S` has no Cholesky factor with a
+/// positive diagonal, or when `ℓ` is not finite: the mode is then not
+/// usable for the update.
+///
+/// ```
+/// use nalgebra::{DMatrix, DVector};
+/// use thresh_filter::imm::innovation_log_likelihood;
+///
+/// let ll = innovation_log_likelihood(&DVector::zeros(3), &(DMatrix::identity(3, 3) * 1e-110));
+/// assert!((ll.unwrap() - 377.16972474440354).abs() < 1e-9);
+/// assert!(innovation_log_likelihood(&DVector::zeros(1), &DMatrix::from_element(1, 1, -1.0)).is_none());
+/// ```
+pub fn innovation_log_likelihood(y: &DVector<f64>, s: &DMatrix<f64>) -> Option<f64> {
+    let factor = positive_definite_factor(s)?;
+    let l = factor.l_dirty();
+    let log_det = 2.0 * (0..s.nrows()).map(|i| l[(i, i)].ln()).sum::<f64>();
+    let maha = y.dot(&factor.solve(y));
+    let m = y.len() as f64;
+    let ll = -0.5 * (m * (2.0 * std::f64::consts::PI).ln() + log_det + maha);
+    ll.is_finite().then_some(ll)
+}
+
 /// Panic unless `floor` is finite and `0 ≤ floor < 1/n` (`imm-estimation`,
 /// "Mode-probability floor"). Called before an update modifies the bank.
 fn validate_floor(floor: f64, n: usize) {
@@ -1453,6 +1501,14 @@ pub struct ModelConditionedFilter {
     pub model: Box<dyn MotionModel>,
     /// State mapping between model-native and common space.
     pub mapping: Box<dyn StateMapping>,
+}
+
+/// A usable mode's predicted common-state estimate and log-likelihood for
+/// one measurement update.
+struct ModeLikelihood {
+    x_common: DVector<f64>,
+    p_common: DMatrix<f64>,
+    log_likelihood: f64,
 }
 
 // ---------------------------------------------------------------------------
@@ -1580,7 +1636,7 @@ impl ImmFilter {
 
     /// Create a new IMM filter with an explicit leaf kind (EKF / UKF / CKF)
     /// for every mode. The kind is owned by the returned `ImmFilter` and
-    /// also drives the common-space update leaf in `update_step`.
+    /// also drives the common-space update leaf of every measurement update.
     ///
     /// # Panics
     ///
@@ -1752,24 +1808,25 @@ impl ImmFilter {
         r: &DMatrix<f64>,
     ) -> ImmStepResult {
         validate_floor(self.mode_probability_floor, self.num_models());
-        let log_likelihoods = self.update_step(z, h, r);
-        self.update_mode_probabilities(&log_likelihoods);
-        let (state, covariance) = self.combine();
-
-        let dominant_mode = self
-            .mode_probabilities
+        let likelihoods = if measurement_is_usable(z, r) {
+            self.mode_likelihoods(z, h, r)
+        } else {
+            (0..self.num_models()).map(|_| None).collect()
+        };
+        let log_likelihoods: Vec<f64> = likelihoods
             .iter()
-            .enumerate()
-            .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap())
-            .map(|(i, _)| i)
-            .unwrap_or(0);
-
-        ImmStepResult {
-            state,
-            covariance,
-            mode_probabilities: self.mode_probabilities.clone(),
-            dominant_mode,
+            .map(|l| l.as_ref().map_or(f64::NEG_INFINITY, |l| l.log_likelihood))
+            .collect();
+        // With no usable mode of positive predicted probability, the update
+        // changes nothing: every mode stays at its prediction (excluded ones
+        // included) and c stays in effect (`imm-estimation`, "Updates with
+        // unusable modes").
+        if let Some(posterior) = analytic_mode_posterior(&self.mode_probabilities, &log_likelihoods)
+        {
+            self.update_usable_modes(&likelihoods, z, h, r);
+            self.apply_posterior(posterior, &log_likelihoods);
         }
+        self.step_result()
     }
 
     /// Model-conditioned prediction step.
@@ -1779,51 +1836,58 @@ impl ImmFilter {
         }
     }
 
-    /// Model-conditioned update step. Returns log-likelihoods for each model.
-    fn update_step(
-        &mut self,
+    /// Each mode's predicted common-state estimate and log-likelihood for
+    /// a usable measurement, or `None` when the mode is not usable (its
+    /// innovation covariance is not positive definite, or its
+    /// log-likelihood is not finite).
+    fn mode_likelihoods(
+        &self,
         z: &DVector<f64>,
-        h_common: &DMatrix<f64>,
+        h: &DMatrix<f64>,
         r: &DMatrix<f64>,
-    ) -> Vec<f64> {
-        let n = self.num_models();
-        let mut log_likelihoods = Vec::with_capacity(n);
-        let m = z.len();
+    ) -> Vec<Option<ModeLikelihood>> {
+        self.filters
+            .iter()
+            .map(|f| {
+                let (x_common, p_common) = f.mapping.to_common(f.leaf.x(), f.leaf.p());
+                let y = z - h * &x_common;
+                let s = h * &p_common * h.transpose() + r;
+                innovation_log_likelihood(&y, &s).map(|log_likelihood| ModeLikelihood {
+                    x_common,
+                    p_common,
+                    log_likelihood,
+                })
+            })
+            .collect()
+    }
+
+    /// Measurement-update every usable mode in common space, then
+    /// back-project by `from_common_with_prior` with the predicted model
+    /// estimate as the prior, so components outside the common state are
+    /// carried and updated through their correlation. An unusable mode keeps
+    /// its prediction. For a linear common-space `H` all leaf kinds reduce to
+    /// the standard Kalman update; the temporary leaf follows the configured
+    /// kind, and with the default EKF leaf its gain uses the same `S` as the
+    /// log-likelihood. A usable mode's `S` is positive definite, so the leaf
+    /// update cannot fail on it.
+    fn update_usable_modes(
+        &mut self,
+        likelihoods: &[Option<ModeLikelihood>],
+        z: &DVector<f64>,
+        h: &DMatrix<f64>,
+        r: &DMatrix<f64>,
+    ) {
         let leaf_kind = self.leaf_kind;
-
-        for f in &mut self.filters {
-            // Map predicted state to common space for observation
-            let (x_common, p_common) = f.mapping.to_common(f.leaf.x(), f.leaf.p());
-
-            // Innovation in common space
-            let y = z - h_common * &x_common;
-            let s = h_common * &p_common * h_common.transpose() + r;
-
-            // Log-likelihood: -0.5 * (m*ln(2*pi) + ln(|S|) + y'*S^{-1}*y)
-            let s_inv = s.clone().try_inverse().unwrap_or_else(|| {
-                // Fallback: add regularization
-                let reg = &s + DMatrix::identity(m, m) * 1e-6;
-                reg.try_inverse()
-                    .expect("Innovation covariance S is singular even with regularization")
-            });
-            let log_det = s.determinant().abs().max(1e-300).ln();
-            let maha = (y.transpose() * &s_inv * &y)[(0, 0)];
-            let log_lik = -0.5 * (m as f64 * (2.0 * std::f64::consts::PI).ln() + log_det + maha);
-            log_likelihoods.push(log_lik);
-
-            // Perform the actual measurement update in common space, then
-            // back-project to the model's native representation by
-            // `from_common_with_prior`, with the predicted model estimate as
-            // the prior, so components outside the common state are carried
-            // and updated through their correlation. For a
-            // linear common-space `H` all leaf kinds reduce to the standard
-            // Kalman update, so the temporary leaf follows the configured
-            // kind to keep the filter type consistent end-to-end.
-            let mut common_leaf = make_leaf(leaf_kind, x_common, p_common);
-            common_leaf.update_linear(z, h_common, r);
-            // The predicted model estimate is the prior of the conditional
-            // reconstruction: components outside the common state are
-            // updated through their correlation with the common ones.
+        for (f, likelihood) in self.filters.iter_mut().zip(likelihoods) {
+            let Some(likelihood) = likelihood else {
+                continue;
+            };
+            let mut common_leaf = make_leaf(
+                leaf_kind,
+                likelihood.x_common.clone(),
+                likelihood.p_common.clone(),
+            );
+            common_leaf.update_linear(z, h, r);
             let (ms, mc) = f.mapping.from_common_with_prior(
                 common_leaf.x(),
                 common_leaf.p(),
@@ -1833,25 +1897,38 @@ impl ImmFilter {
             f.leaf.set_x(ms);
             f.leaf.set_p(mc);
         }
-
-        log_likelihoods
     }
 
-    /// Update mode probabilities using innovation likelihoods: the exact
-    /// posterior over the active modes ([`analytic_mode_posterior`]), then
-    /// the configured floor.
-    fn update_mode_probabilities(&mut self, log_likelihoods: &[f64]) {
-        // The probabilities in effect are the predicted ones (after a
-        // prediction) or the last posterior (with no prediction): no
-        // transition is applied here.
-        let c = self.mode_probabilities.clone();
-        let posterior = analytic_mode_posterior(&c, log_likelihoods)
-            .expect("at least one mode with a positive predicted probability");
+    /// Install the exact posterior over the active modes, after the
+    /// configured strict floor. Active means a positive predicted
+    /// probability (the probabilities in effect) and a finite
+    /// log-likelihood.
+    fn apply_posterior(&mut self, posterior: DVector<f64>, log_likelihoods: &[f64]) {
+        let c = &self.mode_probabilities;
         let active: Vec<bool> = (0..c.len())
             .map(|j| c[j] > 0.0 && log_likelihoods[j].is_finite())
             .collect();
         self.mode_probabilities =
             apply_strict_floor(posterior, &active, self.mode_probability_floor);
+    }
+
+    /// The combined estimate under the probabilities in effect, with the
+    /// dominant mode chosen by a total order, so a non-finite probability
+    /// cannot make the selection panic.
+    fn step_result(&self) -> ImmStepResult {
+        let (state, covariance) = self.combine();
+        let dominant_mode = self
+            .mode_probabilities
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map_or(0, |(i, _)| i);
+        ImmStepResult {
+            state,
+            covariance,
+            mode_probabilities: self.mode_probabilities.clone(),
+            dominant_mode,
+        }
     }
 
     /// Combine model-conditioned estimates into a single output in common 6D space.
@@ -2472,6 +2549,80 @@ mod tests {
             "{:?}",
             res.mode_probabilities
         );
+    }
+
+    // F8 (correct-native-imm-mode-policies): Cholesky likelihood, unusable
+    // modes and measurements, no panic from the update path.
+    fn cv_cv_bank(mu: [f64; 2]) -> ImmFilter {
+        let config = ImmConfig {
+            models: vec![
+                Box::new(ConstantVelocity::new(1.0)),
+                Box::new(ConstantVelocity::new(3.0)),
+            ],
+            mappings: vec![Box::new(CvMapping), Box::new(CvMapping)],
+            transition_matrix: DMatrix::from_row_slice(2, 2, &[0.9, 0.1, 0.2, 0.8]),
+            initial_mode_probabilities: DVector::from_column_slice(&mu),
+        };
+        let x0 = DVector::from_column_slice(&[0.0, 10.0, 0.0, 5.0, 100.0, 0.0]);
+        ImmFilter::new(config, &x0, &(DMatrix::identity(6, 6) * 4.0))
+    }
+
+    fn make_indefinite(imm: &mut ImmFilter, j: usize) {
+        let mut p = imm.filters[j].leaf.p().clone();
+        p[(0, 0)] = -100.0;
+        imm.filters[j].leaf.set_p(p);
+    }
+
+    fn worked_z() -> DVector<f64> {
+        DVector::from_column_slice(&[1.0, 0.5, 100.5])
+    }
+
+    #[test]
+    fn indefinite_mode_is_skipped_next_to_a_usable_one() {
+        let mut imm = cv_cv_bank([0.6, 0.4]);
+        make_indefinite(&mut imm, 1);
+        let kept = imm.filters[1].leaf.x().clone();
+        let r = DMatrix::identity(3, 3) * 4.0;
+        let res = imm.update_with_measurement(&worked_z(), &pos_obs_h(), &r);
+        assert_eq!(res.mode_probabilities.as_slice(), &[1.0, 0.0]);
+        assert_eq!(imm.filters[1].leaf.x(), &kept);
+    }
+
+    #[test]
+    fn unusable_measurements_leave_the_bank_at_its_prediction() {
+        let r_good = DMatrix::identity(3, 3) * 4.0;
+        let mut nan_z = worked_z();
+        nan_z[0] = f64::NAN;
+        for (z, r) in [(nan_z, r_good), (worked_z(), -DMatrix::identity(3, 3))] {
+            let mut imm = cv_cv_bank([0.6, 0.4]);
+            let predicted = imm.predict(1.0);
+            let c = imm.mode_probabilities.clone();
+            let res = imm.update_with_measurement(&z, &pos_obs_h(), &r);
+            assert_eq!(res.mode_probabilities, c);
+            assert_eq!((res.state, res.covariance), predicted);
+        }
+    }
+
+    #[test]
+    fn no_usable_active_mode_leaves_the_excluded_mode_unchanged() {
+        let mut imm = cv_cv_bank([1.0, 0.0]);
+        make_indefinite(&mut imm, 0);
+        let before = imm.filters[1].leaf.x().clone();
+        let r = DMatrix::identity(3, 3) * 4.0;
+        let res = imm.update_with_measurement(&worked_z(), &pos_obs_h(), &r);
+        assert_eq!(res.mode_probabilities.as_slice(), &[1.0, 0.0]);
+        assert_eq!(imm.filters[1].leaf.x(), &before);
+    }
+
+    #[test]
+    fn non_finite_probabilities_make_the_combination_non_finite() {
+        let mut imm = cv_cv_bank([0.6, 0.4]);
+        imm.mode_probabilities = DVector::from_column_slice(&[f64::NAN, f64::NAN]);
+        let (x, p) = imm.combine();
+        assert!(x.iter().all(|v| v.is_nan()) && p.iter().any(|v| v.is_nan()));
+        // The dominant-mode selection does not panic on NaN probabilities.
+        let res = imm.step_result();
+        assert!(res.dominant_mode < 2);
     }
 
     // Task 3.9 (orbital-ballistic-filter-models): Reentry7Mapping drops and
