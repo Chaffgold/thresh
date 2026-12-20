@@ -25,7 +25,7 @@ The IMM mode classifier ONNX model MUST conform to the following contract.
 **SHALL** fail the build on any shape, name, or normalisation violation.
 
 ### Requirement: IMM classifier feature semantics
-The input is a **filter-state history**, not a raw trajectory; it carries both the state vector and a projection of the covariance produced by the classical Kalman/IMM filter. Feature state MUST be sensor-ENU in SI units; the first post-birth update has elapsed time zero (Decision 30). Features MUST be produced by `thresh_filter::imm::project_filter_state` (`CLASSIFIER_FEATURE_DIM = 13`).
+The IMM mode classifier's input is a **filter-state history**, not a raw trajectory; it carries both the state vector and a projection of the covariance produced by the classical Kalman/IMM filter. Feature state MUST be sensor-ENU in SI units; the first post-birth update has elapsed time zero (Decision 30). Features MUST be produced by `thresh_filter::imm::project_filter_state` (`CLASSIFIER_FEATURE_DIM = 13`).
 
 #### Scenario: Features come from the filter-state projection
 

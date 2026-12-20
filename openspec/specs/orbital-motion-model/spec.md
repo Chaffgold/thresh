@@ -17,7 +17,7 @@ Kepler+J2 orbital motion model in `thresh-filter` on a 6D ECI Cartesian state, w
 - **THEN** the two SHALL agree element-wise within a tight numerical tolerance
 
 ### Requirement: Configurable gravitational parameter
-The gravitational parameter SHALL be a constructor parameter, not a hardcoded Earth constant.
+The orbital motion model's gravitational parameter SHALL be a constructor parameter, not a hardcoded Earth constant.
 
 #### Scenario: Non-Earth gravitational parameter
 - **WHEN** the model is constructed with a gravitational parameter other than Earth's (e.g., the lunar mu)

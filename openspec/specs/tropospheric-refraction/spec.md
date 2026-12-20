@@ -38,7 +38,7 @@ The system SHALL provide an inverse-model correction mapping an apparent (measur
 - **THEN** it SHALL return refraction-corrected elevation and range suitable as input to RAE→Cartesian conversion
 
 ### Requirement: Refraction round trip and mismatch residual
-A bias-then-correct round trip with true parameters SHALL recover the unbiased geometry within quadrature tolerance, and correcting with deliberately mismatched profile parameters SHALL leave a residual approximately equal to the mis-set fraction of the uncorrected bias — the bias is near-linear in surface refractivity, so a parameter mis-set by a given fraction leaves that fraction of the bias uncorrected — measured, documented, and recorded at the test.
+A bias-then-correct round trip through the refraction correction with true parameters SHALL recover the unbiased geometry within quadrature tolerance, and correcting with deliberately mismatched profile parameters SHALL leave a residual approximately equal to the mis-set fraction of the uncorrected bias — the bias is near-linear in surface refractivity, so a parameter mis-set by a given fraction leaves that fraction of the bias uncorrected — measured, documented, and recorded at the test.
 
 #### Scenario: Round trip with true parameters
 - **WHEN** a geometric measurement is biased by the model and then corrected using the same parameters

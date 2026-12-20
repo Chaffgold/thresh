@@ -13,7 +13,7 @@ GOSPA (alpha=2) set-to-set metric in `thresh-eval` with exact localization/misse
 - **THEN** the optimal assignment SHALL pair `(0,0)` with `(1,0)` at localization cost `1^2 = 1`, leave `(10,0)` missed at cost `10^2 / 2 = 50`, and the total SHALL equal `(1 + 50)^{1/2} = sqrt(51)` within floating-point tolerance
 
 ### Requirement: GOSPA costs, assignment, and cardinality penalty
-Base distances SHALL be Euclidean, per-pair costs SHALL be `min(d, c)^p`, and the assignment between the two sets SHALL be optimal (minimum total cost), reusing the existing Hungarian solver in `thresh-association` rather than introducing a new assignment implementation or external dependency. Unassigned elements in either set SHALL incur the `c^p / 2` penalty of the alpha=2 convention.
+GOSPA base distances SHALL be Euclidean, per-pair costs SHALL be `min(d, c)^p`, and the assignment between the two sets SHALL be optimal (minimum total cost), reusing the existing Hungarian solver in `thresh-association` rather than introducing a new assignment implementation or external dependency. Unassigned elements in either set SHALL incur the `c^p / 2` penalty of the alpha=2 convention.
 
 #### Scenario: Empty-set edge cases
 - **WHEN** GOSPA is computed with one or both input sets empty

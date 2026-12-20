@@ -75,7 +75,7 @@ For the sigma-point UKF, the exposed `S` SHALL be the sigma-point-derived innova
 - **THEN** they SHALL be identical (same computation, not an approximation), and on a linear measurement model the exposed `S` SHALL agree with the linear KF's `H P H^T + R` within sigma-point numerical tolerance
 
 ### Requirement: Diagnostics exposure is non-breaking
-The exposure SHALL be non-breaking: every existing `predict` / `update` call site SHALL compile and behave unchanged, with no change to the existing method signatures' accepted arguments.
+The diagnostics exposure SHALL be non-breaking: every existing `predict` / `update` call site SHALL compile and behave unchanged, with no change to the existing method signatures' accepted arguments.
 
 #### Scenario: Existing callers are unaffected
 - **WHEN** the workspace is built and tested after the diagnostics are added

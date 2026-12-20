@@ -13,7 +13,7 @@ The system SHALL provide a force-model configuration that composes selectable pe
 - **THEN** it SHALL yield a single time-aware acceleration closure usable through the shared integrator seam
 
 ### Requirement: Force terms are individually toggleable
-Each force SHALL be individually toggleable, and disabling every optional force SHALL reproduce the existing two-body/J2 behavior.
+Each force in the force-model configuration SHALL be individually toggleable, and disabling every optional force SHALL reproduce the existing two-body/J2 behavior.
 
 #### Scenario: Forces are individually toggleable
 - **WHEN** two configurations differ only in one enabled force (e.g. SRP on vs off)
@@ -31,7 +31,7 @@ The system SHALL evaluate Earth gravity from embedded normalized EGM96 coefficie
 - **THEN** each component SHALL agree within the fixture's documented tolerance
 
 ### Requirement: Harmonic gravity is consistent with the closed-form zonals
-Consistency with the closed-form zonals SHALL be tested: a harmonics evaluation restricted to C̄₂₀ SHALL reproduce the analytic J2 acceleration, and zonal-only harmonics SHALL reproduce the closed-form J3/J4 terms, within tight relative tolerance.
+Consistency of the spherical-harmonic gravity with the closed-form zonals SHALL be tested: a harmonics evaluation restricted to C̄₂₀ SHALL reproduce the analytic J2 acceleration, and zonal-only harmonics SHALL reproduce the closed-form J3/J4 terms, within tight relative tolerance.
 
 #### Scenario: C20-only harmonics reproduce analytic J2
 - **WHEN** the harmonic evaluation is restricted to the C̄₂₀ coefficient at a LEO-magnitude position

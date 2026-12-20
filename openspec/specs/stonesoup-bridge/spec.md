@@ -207,7 +207,7 @@ The JPDA reference SHALL return marginal association probabilities over mutually
 - **THEN** the result is respectively empty or assigns probability one to missed detection for each track
 
 ### Requirement: JPDA preserves observation time and identity
-Association SHALL preserve supplied observation timestamps and object identity without substituting arrival time or retiming observations.
+JPDA association SHALL preserve supplied observation timestamps and object identity without substituting arrival time or retiming observations.
 
 #### Scenario: Explicit observation times
 - **WHEN** supported detections carry observation times distinct from the association time
@@ -225,21 +225,21 @@ The GM-PHD reference SHALL accept caller-supplied compatible predictor and updat
 - **THEN** the scan still uses its explicit prediction time, detections alone do not create intensity, and an empty result reports an empty mixture whose component-derived timestamp is absent
 
 ### Requirement: GM-PHD scan time and input validation
-All required times SHALL be timezone-aware UTC values. Prior components SHALL share a timestamp no later than the scan, and births and detections SHALL carry the scan timestamp. Invalid input contracts SHALL fail explicitly before hypothesis generation. Caller-owned input containers and component contents SHALL remain unchanged.
+All times required by a GM-PHD scan SHALL be timezone-aware UTC values. Prior components SHALL share a timestamp no later than the scan, and births and detections SHALL carry the scan timestamp. Invalid input contracts SHALL fail explicitly before hypothesis generation. Caller-owned input containers and component contents SHALL remain unchanged.
 
 #### Scenario: Missing or inconsistent scan context
 - **WHEN** an input lacks the required component type, tag, or timestamp, a prior is later than the scan, or a birth/detection time differs from the scan time
 - **THEN** the reference returns an algorithm-validation error without silently retiming, inserting births, or modifying caller inputs
 
 ### Requirement: Reusable GM-PHD input collections
-Prior, birth, and detection inputs SHALL be reusable collections, such as lists, tuples, sets, or Gaussian mixtures. One-shot iterators and generators SHALL be rejected before any input collection is consumed.
+GM-PHD prior, birth, and detection inputs SHALL be reusable collections, such as lists, tuples, sets, or Gaussian mixtures. One-shot iterators and generators SHALL be rejected before any input collection is consumed.
 
 #### Scenario: One-shot input cannot be preserved
 - **WHEN** any prior, birth, or detection input is a generator or another one-shot iterator
 - **THEN** the call returns an algorithm-validation error without consuming that iterator or any other input collection
 
 ### Requirement: Distinct GM-PHD component identities
-Every component entry across the combined prior and birth collections SHALL refer to a distinct Python component object. Repeated component identities SHALL be rejected with an algorithm-validation error before component copying or hypothesis generation. Distinct components SHALL remain accepted when their values or tags are equal, or when they share numeric arrays or ancestry, provided the other scan contracts hold.
+Every GM-PHD component entry across the combined prior and birth collections SHALL refer to a distinct Python component object. Repeated component identities SHALL be rejected with an algorithm-validation error before component copying or hypothesis generation. Distinct components SHALL remain accepted when their values or tags are equal, or when they share numeric arrays or ancestry, provided the other scan contracts hold.
 
 #### Scenario: Repeated component identity
 - **WHEN** a prior or birth collection contains the same component object more than once
@@ -261,7 +261,7 @@ The reference SHALL preserve the pinned runtime's documented intensity semantics
 - **THEN** independently calculated weights account explicitly for machine-epsilon substitution, without treating it as genuine positive target evidence
 
 ### Requirement: GM-PHD birth and zero-weight handling
-Detected births SHALL receive the pinned composition's survival factor and a non-birth tag; undetected births SHALL contribute no missed component. Exact zero updater weights SHALL receive the pinned runtime's machine-epsilon replacement before reduction, documented separately from mathematical zero; subsequent reduction SHALL retain its configured removal and redistribution behavior.
+In the GM-PHD reference, detected births SHALL receive the pinned composition's survival factor and a non-birth tag; undetected births SHALL contribute no missed component. Exact zero updater weights SHALL receive the pinned runtime's machine-epsilon replacement before reduction, documented separately from mathematical zero; subsequent reduction SHALL retain its configured removal and redistribution behavior.
 
 #### Scenario: Birth behavior
 - **WHEN** the same scan contains only a birth of weight 0.5
@@ -275,14 +275,14 @@ The reference SHALL distinguish measurement gating from mixture merging. Optiona
 - **THEN** their squared distance equals the threshold and they remain separate because the merge comparison is strict
 
 ### Requirement: GM-PHD numeric configuration validation
-Probabilities SHALL be finite in [0,1] and clutter density finite and positive. Invalid numeric configuration SHALL return an algorithm-validation error before imports.
+GM-PHD probabilities SHALL be finite in [0,1] and clutter density finite and positive. Invalid numeric configuration SHALL return an algorithm-validation error before imports.
 
 #### Scenario: Invalid reduction or gate configuration
 - **WHEN** a finite gate is nonpositive, a pruning or merge threshold is negative, a required scalar is nonfinite, or maximum component count is zero
 - **THEN** construction rejects the configuration rather than passing a malformed graph to Python
 
 ### Requirement: Pinned GM-PHD reduction behavior
-The reference SHALL retain and document pinned pruning redistribution, strict merge comparison, pairwise merge-weight clipping at one, and truncation redistribution; it SHALL NOT claim unconditional intensity preservation.
+The GM-PHD reference SHALL retain and document pinned pruning redistribution, strict merge comparison, pairwise merge-weight clipping at one, and truncation redistribution; it SHALL NOT claim unconditional intensity preservation.
 
 #### Scenario: Prune and truncate redistribution
 - **WHEN** weights [0.05,0.2,0.3] are pruned at 0.1 with other reductions neutral, or weights [0.1,0.2,0.3] are truncated to two with other reductions neutral
@@ -304,7 +304,7 @@ The required optional-runtime lane SHALL execute every new JPDA and GM-PHD refer
 - **THEN** the lane fails rather than treating a dependency skip or dispatch double as algorithm verification
 
 ### Requirement: Bounded certification scope
-Passing these tests SHALL certify only the specified linear-Gaussian reference behavior, not native-algorithm parity, full-track accuracy, MHT/IMM correctness, deployment readiness, or release permission.
+Passing the JPDA and GM-PHD reference tests SHALL certify only the specified linear-Gaussian reference behavior, not native-algorithm parity, full-track accuracy, MHT/IMM correctness, deployment readiness, or release permission.
 
 #### Scenario: Passing tests certify only the bounded reference
 - **WHEN** the required JPDA and GM-PHD reference tests pass

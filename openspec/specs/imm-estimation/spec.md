@@ -135,7 +135,7 @@ An IMM configuration SHALL be rejected when any of the following holds:
 - **THEN** validation returns an error, even when the entries sum to one
 
 ### Requirement: IMM validation errors and accepted configurations
-Validation, and every fallible construction path, SHALL report a rejection as an error rather than a panic. No construction path SHALL build a filter bank from a rejected configuration. Validation SHALL accept every configuration to which none of the rejection conditions of "IMM configuration validation" applies, including each of the library's preset banks.
+IMM configuration validation, and every fallible construction path, SHALL report a rejection as an error rather than a panic. No construction path SHALL build a filter bank from a rejected configuration. Validation SHALL accept every configuration to which none of the rejection conditions of "IMM configuration validation" applies, including each of the library's preset banks.
 
 #### Scenario: Library presets pass validation
 - **WHEN** each of the library's two-mode and four-mode preset banks is validated
@@ -196,7 +196,7 @@ The specified IMM requirements SHALL be verified against both of the following:
 - **AND** for every configuration whose outputs depend on no listed unspecified policy, the production bank's mixing, posterior and combined outputs agree with the hand-derived values and with the reference
 
 ### Requirement: IMM reference verification coverage
-Verification SHALL cover:
+Verification of the specified IMM requirements SHALL cover:
 - identity, symmetric and asymmetric transition matrices;
 - elapsed times of 0.1 s, 1 s and 2.3 s;
 - log-space underflow;
@@ -209,7 +209,7 @@ Verification SHALL cover:
 - **THEN** it contains cases for identity, symmetric and asymmetric transition matrices, for elapsed times of 0.1 s, 1 s and 2.3 s, for log-space underflow, for zero-probability destinations with floor zero, for combination under supplied mode probabilities, and for the mixing invariants
 
 ### Requirement: IMM reference tolerances and native lane
-Numerical comparisons SHALL use an absolute tolerance of 1e-10 plus a relative tolerance of 1e-9, and probability sums SHALL hold within 1e-12. The required tests SHALL run in the native test lane without Python. That lane SHALL fail when a required test is missing, renamed without a manifest update, ignored, or failing, or when its target executes zero tests.
+IMM reference numerical comparisons SHALL use an absolute tolerance of 1e-10 plus a relative tolerance of 1e-9, and probability sums SHALL hold within 1e-12. The required IMM reference tests SHALL run in the native test lane without Python. That lane SHALL fail when a required test is missing, renamed without a manifest update, ignored, or failing, or when its target executes zero tests.
 
 #### Scenario: Required tests cannot disappear
 - **WHEN** a required IMM reference test is removed, renamed without a manifest update, marked ignored, filtered out, or fails, or its target runs zero tests

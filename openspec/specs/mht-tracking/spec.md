@@ -70,7 +70,7 @@ The project SHALL maintain an exhaustive reference enumeration of global associa
 - **AND** the runner-up is B, B, B with −4.36634826630236
 
 ### Requirement: Exhaustive enumeration of association events
-For each scan, the reference SHALL enumerate every feasible global association event:
+For each scan, the exhaustive reference SHALL enumerate every feasible global association event:
 - each existing track is either missed or assigned at most one detection;
 - each detection is assigned to at most one track, or labelled a false alarm, or labelled a new track when the fixture enables births;
 - detections outside a fixture's gate are infeasible for that track.
@@ -95,7 +95,7 @@ For each scan, the reference SHALL enumerate every feasible global association e
 - **AND** the birth fixture's best history contains a track born from the scan-1 detection at 5.0, missed at scan 2 and re-detected at 5.2 in scan 3
 
 ### Requirement: Reference hypothesis scores and fixture models
-Each hypothesis SHALL carry the sum of its per-scan log scores along its complete history. Every fixture SHALL declare its score, state, birth and gate models. A fixture's declared models define only that fixture's expected values; they do not specify the production tracker's scoring, birth initialisation or gating.
+Each reference hypothesis SHALL carry the sum of its per-scan log scores along its complete history. Every fixture SHALL declare its score, state, birth and gate models. A fixture's declared models define only that fixture's expected values; they do not specify the production tracker's scoring, birth initialisation or gating.
 
 Expected values SHALL be committed at full float64 precision with hand-derived anchors and compared with an absolute tolerance of 1e-10 plus a relative tolerance of 1e-9.
 

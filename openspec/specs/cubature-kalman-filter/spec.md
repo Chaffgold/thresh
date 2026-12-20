@@ -147,14 +147,14 @@ The `CubatureKalmanFilter` SHALL expose the same update-diagnostics surface adde
 - **THEN** the average NIS SHALL fall inside the two-sided 95% bounds of the time-average test (chi-squared with `N·m` degrees of freedom, divided by `N`)
 
 ### Requirement: CKF exposes the cubature-point innovation covariance
-The exposed `S` SHALL be the value computed from the propagated cubature points inside `update` / `update_linear` — it is not reconstructable by callers.
+The `S` exposed by the `CubatureKalmanFilter` SHALL be the value computed from the propagated cubature points inside `update` / `update_linear` — it is not reconstructable by callers.
 
 #### Scenario: Cubature-point S is exposed from the update
 - **WHEN** a CKF performs a nonlinear update and its internally computed cubature-point innovation covariance is compared against the exposed `S`
 - **THEN** they SHALL be identical (same computation, not an approximation)
 
 ### Requirement: CKF diagnostics are non-breaking and match the UKF surface
-The addition SHALL be non-breaking for existing CKF callers and SHALL preserve the CKF's spec'd API parity with `UnscentedKalmanFilter`: the diagnostics SHALL be exposed through the same mechanism, with the same names, types, and pre-first-update semantics as the UKF's.
+The CKF update-diagnostics addition SHALL be non-breaking for existing CKF callers and SHALL preserve the CKF's spec'd API parity with `UnscentedKalmanFilter`: the diagnostics SHALL be exposed through the same mechanism, with the same names, types, and pre-first-update semantics as the UKF's.
 
 #### Scenario: Diagnostics parity with UKF on a linear-Gaussian problem
 - **WHEN** a CKF and a UKF are initialised identically and driven with the same linear measurement model and the same measurement sequence

@@ -17,7 +17,7 @@ The system SHALL compute Gauss variational element rates for the stored direct/p
 - **THEN** the basis SHALL be orthonormal with W parallel to the angular-momentum vector and S completing the right-handed triad
 
 ### Requirement: Gauss equations are transcribed from a cited source
-The equations SHALL be transcribed from an authoritative source fetched at implementation time and cited inline — never from memory — and the two-body term SHALL be analytic, not part of the perturbation input.
+The Gauss variational equations SHALL be transcribed from an authoritative source fetched at implementation time and cited inline — never from memory — and the two-body term SHALL be analytic, not part of the perturbation input.
 
 #### Scenario: Published spot values reproduced
 - **WHEN** element rates are evaluated at fetched published reference conditions (state and perturbation from the cited source's worked values, where fetchable)
@@ -46,7 +46,7 @@ Propagating the same J2-perturbed orbit through the Gauss variational equations 
 - **THEN** the converted end states SHALL agree within the documented tolerance (the fast-variable stress case)
 
 ### Requirement: Formulations share only the force closure
-The two formulations SHALL share only the underlying force closure, so agreement validates the element-rate transcription independently.
+The element-space (Gauss variational) and Cartesian formulations SHALL share only the underlying force closure, so agreement validates the element-rate transcription independently.
 
 #### Scenario: Shared code is limited to the force closure
 - **WHEN** the element-space and Cartesian propagations of the equivalence tests are constructed

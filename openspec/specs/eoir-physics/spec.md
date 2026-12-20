@@ -33,7 +33,7 @@ The system MUST model atmospheric transmission as a function of wavelength, path
 - **THEN** the transmission MUST be near zero (less than 0.01) due to strong CO2 absorption, while transmission at 4.0 micrometers (within the MWIR window but away from CO2) MUST be greater than 0.5
 
 ### Requirement: Aerosol extinction and slant-path transmission
-Aerosol scattering and absorption MUST be modeled using a Beer-Lambert exponential extinction law with configurable extinction coefficients for standard atmosphere conditions (clear, haze, fog). The transmission MUST be computed for slant paths accounting for altitude-dependent density profiles.
+Aerosol scattering and absorption MUST be modeled using a Beer-Lambert exponential extinction law with configurable extinction coefficients for standard atmosphere conditions (clear, haze, fog). Atmospheric transmission MUST be computed for slant paths accounting for altitude-dependent density profiles.
 
 #### Scenario: Clear vs haze visibility
 - **GIVEN** a 20 km slant path at 4.0 micrometers wavelength
@@ -49,7 +49,7 @@ The system MUST model EO/IR sensor performance using noise equivalent temperatur
 - **THEN** the sensor SNR MUST be approximately 5.0 / 0.050 = 100, and the detection MUST be declared if this exceeds the configured detection threshold
 
 ### Requirement: EO/IR sensor model parameters
-The sensor model MUST include instantaneous field of view (IFOV) defining the angular resolution, detector spectral response curve (quantum efficiency vs wavelength), integration time, and f-number (optics speed).
+The EO/IR sensor model MUST include instantaneous field of view (IFOV) defining the angular resolution, detector spectral response curve (quantum efficiency vs wavelength), integration time, and f-number (optics speed).
 
 #### Scenario: Sensor parameters are configurable
 - **WHEN** an EO/IR sensor model is configured

@@ -13,7 +13,7 @@ The system MUST compute received signal-to-noise ratio using the monostatic rada
 - **THEN** the computed SNR MUST match the analytic result within 0.1 dB (expected approximately 18.4 dB)
 
 ### Requirement: SNR units and scales
-The computation MUST correctly handle all units and produce SNR in linear scale and dB.
+The SNR computation MUST correctly handle all units and produce SNR in linear scale and dB.
 
 #### Scenario: SNR is reported in linear scale and dB
 - **WHEN** SNR is computed from parameters given in the stated units

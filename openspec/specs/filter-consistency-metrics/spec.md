@@ -13,14 +13,14 @@ NEES/NIS filter-consistency evaluation in `thresh-eval`: per-step and time-avera
 - **THEN** the result SHALL equal `1 + 1 = 2` (i.e., `e^T P^{-1} e`) within floating-point tolerance, with reported degrees of freedom 2
 
 ### Requirement: NEES inputs and degrees of freedom
-The computation SHALL accept dynamically sized nalgebra vectors/matrices, SHALL support evaluating a subset of the state (e.g., position-only NEES against position-only truth) by taking the error vector and covariance block as supplied by the caller, and SHALL report the degrees of freedom (the error-vector dimension) alongside every score.
+The NEES computation SHALL accept dynamically sized nalgebra vectors/matrices, SHALL support evaluating a subset of the state (e.g., position-only NEES against position-only truth) by taking the error vector and covariance block as supplied by the caller, and SHALL report the degrees of freedom (the error-vector dimension) alongside every score.
 
 #### Scenario: Position-only NEES reports its dimension
 - **WHEN** NEES is evaluated on a 3-element position error vector with the matching 3×3 covariance block taken from a larger state
 - **THEN** the score SHALL be computed from the supplied subset and reported with 3 degrees of freedom
 
 ### Requirement: NEES rejects a non-invertible covariance
-Inputs with a non-invertible covariance SHALL produce an explicit error, not a silent NaN or panic.
+NEES inputs with a non-invertible covariance SHALL produce an explicit error, not a silent NaN or panic.
 
 #### Scenario: Singular covariance is rejected
 - **WHEN** NEES is requested with a covariance matrix that is singular (or numerically non-invertible)
@@ -45,7 +45,7 @@ The system SHALL provide both time-averaged and per-track aggregation of NEES an
 - **THEN** the reported ANEES SHALL equal the sample mean of the 100 per-step values, and its consistency interval SHALL be the two-sided chi-squared bounds for `400` degrees of freedom divided by `100`
 
 ### Requirement: Per-track consistency verdicts
-Per-track aggregation SHALL produce one verdict per track identifier so an inconsistent track can be singled out from an otherwise consistent set.
+Per-track aggregation of NEES and NIS SHALL produce one verdict per track identifier so an inconsistent track can be singled out from an otherwise consistent set.
 
 #### Scenario: Per-track verdicts isolate the inconsistent track
 - **WHEN** two tracks are evaluated where track A's estimates come from an honest filter and track B's covariances have been scaled down by a factor of 100

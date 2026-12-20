@@ -42,7 +42,7 @@ End-to-end propagation SHALL be validated against committed golden trajectories 
 - **THEN** the full-stack trajectory SHALL track the golden fixture measurably closer than the J2-only trajectory (the fidelity this capability exists to add, demonstrated numerically)
 
 ### Requirement: Golden envelope tests are offline and deterministic
-Envelope tests SHALL run under default features with no Python and no network, with per-arc tolerances derived from measured cross-implementation agreement and recorded with the fixtures, and repeated runs SHALL be bitwise identical.
+Golden-trajectory envelope tests SHALL run under default features with no Python and no network, with per-arc tolerances derived from measured cross-implementation agreement and recorded with the fixtures, and repeated runs SHALL be bitwise identical.
 
 #### Scenario: Envelope tests run offline and repeat bitwise
 - **WHEN** the golden envelope tests run twice under default features with no Python and no network

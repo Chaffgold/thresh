@@ -24,7 +24,7 @@ The benchmark result produced by the shared runner path SHALL optionally carry t
 - **THEN** the benchmark result SHALL contain the scenario-level ANEES and average NIS computed by the `filter-consistency-metrics` machinery
 
 ### Requirement: Absent consistency statistics are explicit
-Runners that do not (yet) collect filter diagnostics SHALL leave the statistics absent rather than reporting fabricated values, and an absent statistic SHALL be distinguishable from a computed one.
+Runners that do not (yet) collect filter diagnostics SHALL leave the consistency statistics absent rather than reporting fabricated values, and an absent statistic SHALL be distinguishable from a computed one.
 
 #### Scenario: Absent statistics are explicit
 - **WHEN** a runner completes without collecting the diagnostics needed for a statistic

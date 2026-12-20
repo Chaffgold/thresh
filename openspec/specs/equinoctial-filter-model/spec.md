@@ -38,7 +38,7 @@ A seeded Monte-Carlo experiment SHALL demonstrate the change's payoff with recor
 - **THEN** there SHALL exist a recorded gap duration at which the Cartesian baseline's ANEES lies outside the two-sided 95% χ² band while the equinoctial filter's lies inside, with both values recorded
 
 ### Requirement: Coast-gap demonstration is recorded and deterministic
-The full sweep (gap durations, both filters' ANEES, run count, seeds) SHALL be recorded at the test, and repeated runs SHALL be bitwise identical.
+The full coast-gap sweep (gap durations, both filters' ANEES, run count, seeds) SHALL be recorded at the test, and repeated runs SHALL be bitwise identical.
 
 #### Scenario: Demonstration is deterministic
 - **WHEN** the sweep runs twice with the same seeds
