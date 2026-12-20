@@ -12,7 +12,7 @@ pub mod vertical_cv;
 
 #[cfg(test)]
 mod tests {
-    use nalgebra::{DMatrix, SymmetricEigen};
+    use nalgebra::{DMatrix, DVector, SymmetricEigen};
 
     use super::ca::ConstantAcceleration;
     use super::coordinated_turn::CoordinatedTurn;
@@ -44,6 +44,79 @@ mod tests {
             for dt in [0.01, 0.1, 1.0, 2.3] {
                 assert_symmetric_psd(&format!("{name} dt {dt}"), &model.process_noise(dt));
             }
+        }
+    }
+
+    /// Central-difference derivative of `model.predict` at `state`, column by
+    /// column, with step `h` on each component.
+    fn central_difference_jacobian(
+        model: &dyn MotionModel,
+        state: &DVector<f64>,
+        dt: f64,
+    ) -> DMatrix<f64> {
+        let n = state.len();
+        let h = 1e-5;
+        let mut jac = DMatrix::zeros(n, n);
+        for j in 0..n {
+            let (mut up, mut down) = (state.clone(), state.clone());
+            up[j] += h;
+            down[j] -= h;
+            let col = (model.predict(&up, dt) - model.predict(&down, dt)) / (2.0 * h);
+            jac.set_column(j, &col);
+        }
+        jac
+    }
+
+    /// `state-estimation`, "Jacobians match the transition derivative": every
+    /// column agrees with the central difference within 1e-6 times the
+    /// column's largest entry magnitude.
+    pub(super) fn assert_jacobian_matches_transition(
+        label: &str,
+        model: &dyn MotionModel,
+        state: &DVector<f64>,
+        dt: f64,
+    ) {
+        let analytic = model.jacobian(state, dt);
+        let numeric = central_difference_jacobian(model, state, dt);
+        for j in 0..state.len() {
+            let col_a = analytic.column(j);
+            let col_n = numeric.column(j);
+            let scale = col_a.amax().max(col_n.amax()).max(1e-300);
+            let err = (col_a - col_n).amax();
+            assert!(
+                err <= 1e-6 * scale,
+                "{label}: column {j} differs by {err:e} (scale {scale:e})\nanalytic {col_a:?}\nnumeric {col_n:?}"
+            );
+        }
+    }
+
+    /// A CTRV state at 100 m/s on a heading that is not axis-aligned.
+    fn ctrv_state(omega: f64) -> DVector<f64> {
+        DVector::from_column_slice(&[10.0, 20.0, 0.7, 100.0, omega])
+    }
+
+    /// A CT state at 100 m/s, velocity (60, 80), not axis-aligned.
+    fn ct_state(omega: f64) -> DVector<f64> {
+        DVector::from_column_slice(&[10.0, 60.0, 20.0, 80.0, omega])
+    }
+
+    #[test]
+    fn turn_model_jacobians_match_central_differences_while_turning() {
+        let ctrv = Ctrv::new(5.0, 0.5);
+        let ct = CoordinatedTurn::new(2.0, 0.1);
+        for omega in [0.15, -0.15] {
+            assert_jacobian_matches_transition(
+                &format!("CTRV ω {omega}"),
+                &ctrv,
+                &ctrv_state(omega),
+                1.0,
+            );
+            assert_jacobian_matches_transition(
+                &format!("CT ω {omega}"),
+                &ct,
+                &ct_state(omega),
+                1.0,
+            );
         }
     }
 }

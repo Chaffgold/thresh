@@ -83,8 +83,8 @@ impl MotionModel for CoordinatedTurn {
             // Row 0: x
             f[(0, 1)] = sin_wt / omega;
             f[(0, 3)] = -(1.0 - cos_wt) / omega;
-            f[(0, 4)] = dt * cos_wt / omega * vx - sin_wt / w2 * vx + dt * sin_wt / omega * vy
-                - (1.0 - cos_wt) / w2 * vy;
+            f[(0, 4)] = dt * cos_wt / omega * vx - sin_wt / w2 * vx - dt * sin_wt / omega * vy
+                + (1.0 - cos_wt) / w2 * vy;
 
             // Row 1: vx
             f[(1, 1)] = cos_wt;
