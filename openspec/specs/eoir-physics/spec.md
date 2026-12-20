@@ -22,7 +22,7 @@ The total in-band irradiance at the sensor MUST be computed by integrating spect
 
 #### Scenario: In-band irradiance integrates over the sensor band
 - **WHEN** a target's spectral radiance, emitting area, and range are given for a sensor with a defined spectral band
-- **THEN** the in-band irradiance at the sensor MUST equal the spectral radiance integrated over that band and projected through the emitting area and range
+- **THEN** the in-band irradiance at the sensor MUST be computed by integrating the spectral radiance over that band and projecting through the emitting area and range
 
 ### Requirement: Atmospheric transmission modeling
 The system MUST model atmospheric transmission as a function of wavelength, path length, and atmospheric conditions. The model MUST include molecular absorption from CO2 (strong band at 4.3 micrometers), H2O (bands at 2.7 and 6.3 micrometers), and other atmospheric gases.
@@ -51,9 +51,9 @@ The system MUST model EO/IR sensor performance using noise equivalent temperatur
 ### Requirement: EO/IR sensor model parameters
 The EO/IR sensor model MUST include instantaneous field of view (IFOV) defining the angular resolution, detector spectral response curve (quantum efficiency vs wavelength), integration time, and f-number (optics speed).
 
-#### Scenario: Sensor parameters are configurable
-- **WHEN** an EO/IR sensor model is configured
-- **THEN** it MUST accept an IFOV, a detector spectral response curve, an integration time, and an f-number
+#### Scenario: Sensor model carries its optical parameters
+- **WHEN** an EO/IR sensor model is defined
+- **THEN** it MUST include an IFOV, a detector spectral response curve, an integration time, and an f-number
 
 ### Requirement: Detection range from contrast and SNR
 The system MUST compute maximum detection range by solving for the range at which the target irradiance (after atmospheric attenuation) produces an SNR equal to the detection threshold. The computation MUST account for: target in-band radiant intensity (W/sr), atmospheric transmission over the path, sensor aperture collecting area, sensor NETD, and background clutter level. The detection probability MUST be derived from SNR using P_d = f(SNR, P_fa) analogous to radar detection models.

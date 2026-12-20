@@ -45,7 +45,7 @@ cargo clippy -p thresh-synth --features rcs-compute --all-targets -- -D warnings
 ### OpenSpec
 
 Design specs live in `openspec/`. CI uses **OpenSpec 2.4.1** on Node 22.
-Install the matching version (Node >=20.19.0 is required) and verify it before
+Install the matching version (Node >=22.20.0 is required) and verify it before
 validating; do not use a floating `@latest` for reproducibility:
 
 ```sh

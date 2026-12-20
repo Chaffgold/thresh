@@ -37,7 +37,7 @@ The exported ONNX detector MUST conform to the following input/output contract:
 
 **WHEN** the `onnx-tests` workflow runs against `test-data/models/test_detector.onnx`
 
-**THEN** the workflow asserts the model's named inputs and outputs match the table above
+**THEN** the workflow asserts the model's named inputs and outputs match the table above and the output-tensor table in "ONNX detector output tensors"
 
 **SHALL** fail the build on any shape, dtype, or name mismatch.
 
