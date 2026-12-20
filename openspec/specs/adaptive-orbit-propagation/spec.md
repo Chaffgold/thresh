@@ -31,7 +31,7 @@ High-fidelity propagation SHALL integrate in GCRF with the arc anchored to a tim
 - **THEN** the result SHALL be GCRF-tagged with epoch exactly t₀ + Δt
 
 ### Requirement: Trajectory golden validation
-End-to-end propagation SHALL be validated against committed golden trajectories produced by an independently implemented force stack and integrator, covering at least: a full-force LEO arc, a harmonics-plus-lunisolar MEO arc, and an SRP-dominant arc crossing Earth shadow. Envelope tests SHALL run under default features with no Python and no network, with per-arc tolerances derived from measured cross-implementation agreement and recorded with the fixtures, and repeated runs SHALL be bitwise identical.
+End-to-end propagation SHALL be validated against committed golden trajectories produced by an independently implemented force stack and integrator, covering at least: a full-force LEO arc, a harmonics-plus-lunisolar MEO arc, and an SRP-dominant arc crossing Earth shadow.
 
 #### Scenario: Golden arcs reproduced within measured tolerance
 - **WHEN** the three committed golden arcs are propagated from their fixture initial states with the fixture force configurations
@@ -40,6 +40,13 @@ End-to-end propagation SHALL be validated against committed golden trajectories 
 #### Scenario: Higher fidelity than the J2 baseline
 - **WHEN** the full-force LEO golden arc is propagated once with the full force stack and once with two-body+J2 only
 - **THEN** the full-stack trajectory SHALL track the golden fixture measurably closer than the J2-only trajectory (the fidelity this capability exists to add, demonstrated numerically)
+
+### Requirement: Golden envelope tests are offline and deterministic
+Golden-trajectory envelope tests SHALL run under default features with no Python and no network, with per-arc tolerances derived from measured cross-implementation agreement and recorded with the fixtures, and repeated runs SHALL be bitwise identical.
+
+#### Scenario: Envelope tests run offline and repeat bitwise
+- **WHEN** the golden envelope tests run twice under default features with no Python and no network
+- **THEN** both runs SHALL pass against the per-arc tolerances recorded with the fixtures and SHALL produce bitwise-identical results
 
 ### Requirement: Existing consumers unaffected
 The fixed-step RK4 seam, the `KeplerJ2` and `BallisticReentry` filter models, the thresh-synth default truth paths, and every calibrated benchmark SHALL be unaffected: the adaptive integrator and force stack are additive. A verification run SHALL confirm the calibrated benchmark scenarios produce bitwise-identical metrics before and after this change.

@@ -31,11 +31,14 @@ The system SHALL provide the measurement mapping from the equinoctial state to i
 - **THEN** it SHALL equal the position of the state's existing element-to-Cartesian conversion exactly
 
 ### Requirement: Coast-gap consistency demonstration against the Cartesian baseline
-A seeded Monte-Carlo experiment SHALL demonstrate the change's payoff with recorded numbers: tracking identical truth arcs (Cartesian two-body+J2) with identical measurements and a shared physical process-noise assumption, then coasting through measurement-free gaps of increasing duration, the equinoctial sigma-point filter SHALL remain inside the two-sided 95% ANEES band at at least one recorded gap duration where the Cartesian EKF baseline has exited it. The full sweep (gap durations, both filters' ANEES, run count, seeds) SHALL be recorded at the test, and repeated runs SHALL be bitwise identical.
+A seeded Monte-Carlo experiment SHALL demonstrate the change's payoff with recorded numbers: tracking identical truth arcs (Cartesian two-body+J2) with identical measurements and a shared physical process-noise assumption, then coasting through measurement-free gaps of increasing duration, the equinoctial sigma-point filter SHALL remain inside the two-sided 95% ANEES band at at least one recorded gap duration where the Cartesian EKF baseline has exited it.
 
 #### Scenario: Element filter outlasts the Cartesian filter through coast
 - **WHEN** the recorded gap sweep runs
 - **THEN** there SHALL exist a recorded gap duration at which the Cartesian baseline's ANEES lies outside the two-sided 95% χ² band while the equinoctial filter's lies inside, with both values recorded
+
+### Requirement: Coast-gap demonstration is recorded and deterministic
+The full coast-gap sweep (gap durations, both filters' ANEES, run count, seeds) SHALL be recorded at the test, and repeated runs SHALL be bitwise identical.
 
 #### Scenario: Demonstration is deterministic
 - **WHEN** the sweep runs twice with the same seeds

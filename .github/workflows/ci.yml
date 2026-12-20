@@ -65,7 +65,7 @@ jobs:
     name: OpenSpec Validate
     runs-on: ubuntu-latest
     env:
-      OPENSPEC_VERSION: '1.13.2'
+      OPENSPEC_VERSION: '2.4.1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

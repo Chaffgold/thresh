@@ -31,7 +31,7 @@ The system SHALL create new tentative tracks from detections that were not assig
 - **THEN** the system SHALL create a single track initialized from the fused measurement rather than multiple redundant tracks
 
 ### Requirement: Class-specific track heads
-The system SHALL support class-specific tracking configurations where different target classes (e.g., aerodynamic, ballistic, orbital) use different motion models, process noise parameters, and track management policies. The ballistic head SHALL use the physics-based 7D ballistic reentry model (position, velocity, ballistic coefficient) rather than a generic constant-acceleration model, and a dedicated orbital head SHALL exist that uses the Kepler+J2 orbital motion model on a 6D ECI Cartesian state.
+The system SHALL support class-specific tracking configurations where different target classes (e.g., aerodynamic, ballistic, orbital) use different motion models, process noise parameters, and track management policies.
 
 #### Scenario: Heterogeneous target class tracking
 - **WHEN** detections are classified as either "aerodynamic" (using CTRV model) or "ballistic" (using the ballistic reentry model)
@@ -40,6 +40,9 @@ The system SHALL support class-specific tracking configurations where different 
 #### Scenario: Class reclassification
 - **WHEN** a track's classification confidence changes (e.g., initially classified as aerodynamic, later reclassified as ballistic after observing trajectory)
 - **THEN** the track SHALL switch to the appropriate motion model with state vector adaptation
+
+### Requirement: Ballistic and orbital track heads
+The ballistic head SHALL use the physics-based 7D ballistic reentry model (position, velocity, ballistic coefficient) rather than a generic constant-acceleration model, and a dedicated orbital head SHALL exist that uses the Kepler+J2 orbital motion model on a 6D ECI Cartesian state.
 
 #### Scenario: Ballistic head uses the reentry model
 - **WHEN** a track is created for a target classified as ballistic

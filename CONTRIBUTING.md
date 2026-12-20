@@ -44,13 +44,13 @@ cargo clippy -p thresh-synth --features rcs-compute --all-targets -- -D warnings
 
 ### OpenSpec
 
-Design specs live in `openspec/`. CI uses **OpenSpec 1.13.2** on Node 22.
-Install the matching version (Node >=20.19.0 is required) and verify it before
+Design specs live in `openspec/`. CI uses **OpenSpec 2.4.1** on Node 22.
+Install the matching version (Node >=22.20.0 is required) and verify it before
 validating; do not use a floating `@latest` for reproducibility:
 
 ```sh
-npm install -g @fission-ai/openspec@1.13.2
-openspec --version # must report 1.13.2
+npm install -g @fission-ai/openspec@2.4.1
+openspec --version # must report 2.4.1
 ```
 
 Run all three checks from the repository root before committing. `--all` does
@@ -70,6 +70,15 @@ done
 Upgrade the CI version pin and these instructions together in a reviewed PR,
 exercising all three checks. Keep strict validation enabled; do not weaken specs
 or remove archive/metadata checks to work around a validator mismatch.
+
+Strict mode rejects a requirement whose text before its first scenario exceeds
+500 characters (a warning since OpenSpec 1.15.0). State one behavior per
+requirement and put examples and edge cases in scenarios; split a requirement
+that outgrows the limit rather than waiving the check.
+
+OpenSpec 2.x generates agent skills only (`openspec update`): the shared copies
+live in `.agents/skills/openspec*`, and `.claude/skills/openspec*` are symlinks
+to them. The former `/opsx:*` command files are no longer generated.
 
 ### Commit Messages
 

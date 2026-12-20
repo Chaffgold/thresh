@@ -5,12 +5,19 @@ Radar-equation detection and measurement-noise modeling for synthetic radar meas
 
 ## Requirements
 ### Requirement: Monostatic radar range equation SNR computation
-The system MUST compute received signal-to-noise ratio using the monostatic radar range equation: SNR = (Pt * G^2 * lambda^2 * sigma) / ((4*pi)^3 * R^4 * k * T * B * L), where Pt is peak transmit power (W), G is antenna gain (linear), lambda is wavelength (m), sigma is target RCS (m^2), R is range (m), k is Boltzmann's constant, T is system noise temperature (K), B is receiver bandwidth (Hz), and L is total system losses (linear). The computation MUST correctly handle all units and produce SNR in linear scale and dB.
+The system MUST compute received signal-to-noise ratio using the monostatic radar range equation: SNR = (Pt * G^2 * lambda^2 * sigma) / ((4*pi)^3 * R^4 * k * T * B * L), where Pt is peak transmit power (W), G is antenna gain (linear), lambda is wavelength (m), sigma is target RCS (m^2), R is range (m), k is Boltzmann's constant, T is system noise temperature (K), B is receiver bandwidth (Hz), and L is total system losses (linear).
 
 #### Scenario: SNR computation for known radar parameters
 - **GIVEN** a radar with Pt=1 MW, G=40 dB (10000 linear), lambda=0.03 m (X-band), B=1 MHz, T=290 K, L=6 dB (4.0 linear)
 - **WHEN** SNR is computed for a target with RCS sigma=1 m^2 at range R=100 km
 - **THEN** the computed SNR MUST match the analytic result within 0.1 dB (expected approximately 18.4 dB)
+
+### Requirement: SNR units and scales
+The SNR computation MUST correctly handle all units and produce SNR in linear scale and dB.
+
+#### Scenario: SNR is reported in linear scale and dB
+- **WHEN** SNR is computed from parameters given in the stated units
+- **THEN** the result MUST be available in linear scale and in dB, with the dB value equal to 10·log10 of the linear value
 
 ### Requirement: Configurable radar parameter set
 The system MUST accept a radar configuration struct containing: peak transmit power Pt (W), antenna gain G (dB), operating frequency or wavelength (Hz or m), receiver bandwidth B (Hz), noise figure NF (dB), system losses L (dB), antenna aperture or beamwidth, and pulse repetition parameters. The system MUST derive dependent quantities (e.g., lambda from frequency, T_sys from NF via T_sys = T_0 * (NF_linear - 1) + T_0).

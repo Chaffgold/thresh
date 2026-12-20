@@ -57,7 +57,7 @@ Key design choices:
 
 Design specs live in `openspec/changes/`. Each active change contains proposal, design, tasks, and capability specs; completed changes are moved to `openspec/changes/archive/`.
 
-Claude Code commands for OpenSpec: `/opsx:explore`, `/opsx:new`, `/opsx:ff`, `/opsx:continue`, `/opsx:apply`, `/opsx:verify`, `/opsx:sync`, `/opsx:archive`, `/opsx:bulk-archive`.
+OpenSpec 2.x ships its workflows as agent skills rather than `/opsx:*` commands: `openspec` (entry point), `openspec-explore`, `openspec-new-change`, `openspec-ff-change`, `openspec-continue-change`, `openspec-apply-change`, `openspec-verify-change`, `openspec-sync-specs`, `openspec-archive-change`, `openspec-bulk-archive-change`, `openspec-onboard`.
 
 ## Branch Strategy
 
