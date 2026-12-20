@@ -67,24 +67,28 @@ None.
 ### Modified Capabilities
 
 - `imm-estimation`:
-  - **MODIFIED:**
-    - "Common-state mixing": c_j > 0, with exclusion.
-    - "Model-conditioned log-likelihood": a Cholesky domain shared with the update.
-    - "Analytic mode-probability posterior": active modes, exact at any finite ℓ, unconditional zero for c_j = 0.
-    - "Explicitly unspecified mode policies": reduced to the open policies, including the maneuvering gap.
-    - "Independent IMM reference verification": extended coverage.
-  - **ADDED:**
-    - "Mode-specific state components";
-    - "Vertical channel of preset turn modes";
-    - "Zero-probability mode exclusion";
-    - "Mode-probability floor";
-    - "Prediction, coasting and the predicted combined estimate";
-    - "Innovation-covariance and numerical failures".
+  The deltas target the split requirements that OpenSpec 2.4.1 (#175) introduced, and every requirement stays within its 500-character limit.
+  - **MODIFIED (13):**
+    - mixing: "Common-state mixing", "Mixing probabilities and weights" and "Mixed mean and covariance" (c_j > 0, with exclusion);
+    - likelihood: "Model-conditioned log-likelihood" and "Log-likelihood state and log-space evaluation" (a Cholesky domain, finite below the float64 determinant range);
+    - posterior: "Analytic mode-probability posterior" and "Zero-probability posterior" (active modes, exact at any finite ℓ, unconditional zero for inactive modes);
+    - unspecified policies: "Explicitly unspecified mode policies", "Unspecified treatment of low-probability modes", "Unspecified state reconstruction and representation" and "Policy characterisation tests are labelled", reduced to the policies that stay open;
+    - verification: "Independent IMM reference verification" and "IMM reference verification coverage".
+  - **REMOVED (1):** "Unspecified gating-estimate and numerical-edge policies", because all three of its policies become specified.
+  - **ADDED (19):**
+    - log-space posterior: "Posterior evaluation in shifted log space";
+    - carried components (F1): "Mode-specific state components", "Conditional regression for linear-selection modes", "Linear-selection round trip and full-state Kalman update" and "Carried components of speed-and-heading modes";
+    - presets (F2): "Vertical channel of preset turn modes" and "Preset bank parameters and mode order";
+    - exclusion and floor (F4, F3): "Zero-probability mode exclusion", "Mode-probability floor" and "Strict mode-probability floor";
+    - prediction (F5, F6): "Mode-probability propagation at prediction" and "Predicted combined estimate";
+    - numerical failures (F8): "Mode usability", "Updates with unusable modes" and "Non-finite mode probabilities in combination";
+    - open policies: "Unspecified behaviour of caller-assembled banks" and "Unspecified maneuvering-detection performance";
+    - verification: "IMM reference coverage of the corrected policies" and "Native property tests of the library's turn modes".
   - The Purpose is hand-edited at archive time.
 - `imm-pluggable-leaf-filter`:
-  - REMOVED "Selectable IMM leaf kind with EKF default" and ADDED "Selectable IMM leaf kind with source-compatible constructors". **This pair is a rename.** It drops the scenario "Existing callers are byte-for-byte unchanged", which this change deliberately falsifies. The delta carries the Reason and Migration.
+  - REMOVED "Selectable IMM leaf kind with EKF default" and ADDED "Selectable IMM leaf kind with source-compatible constructors" plus "Source-compatible IMM configuration". **This is a rename and split.** It drops the scenario "Existing callers are byte-for-byte unchanged", which this change deliberately falsifies. The delta carries the Reason and Migration.
   - MODIFIED "No tracker-side selector and no new dependencies": its dependency clause, written for its originating change, becomes a standing rule against new `Cargo.lock` packages and new runtime dependencies. Development-only dependencies on packages already locked are allowed.
-- `state-estimation`: MODIFIED "Configurable motion models": positive-semidefinite process noise with the CTRV discrete white-noise block, Jacobians exact across zero turn rate, and a vertical extension of planar models.
+- `state-estimation`: ADDED "Turn-model Jacobians exact across zero turn rate", "Positive-semidefinite default process noise" (with the CTRV discrete white-noise block) and "Vertical extension of planar motion models". "Configurable motion models" is unchanged.
 
 ## Impact
 
@@ -113,7 +117,8 @@ None.
   - learned-IMM features shift, so any checkpoint trained on earlier features is invalid. None is checked in.
 - **Dependencies on other PRs:**
   - #172 is merged, so `imm-estimation` is live.
-  - #173 archives `learned-imm-tracker-integration`. It was still open at planning time (2026-12-01).
+  - #173, which archives `learned-imm-tracker-integration`, merged on 2026-12-20.
+  - #175 upgraded the OpenSpec pin to 2.4.1 and split the live specs' long requirements. This change is rebased onto it.
 - **Not addressed** (follow-ups in `design.md`):
   - the maneuvering SHALL and a preset/process-noise redesign (review P2-B);
   - Π rate semantics;

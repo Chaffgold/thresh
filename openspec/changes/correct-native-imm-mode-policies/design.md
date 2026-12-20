@@ -5,9 +5,9 @@
 See `proposal.md` for motivation and scope.
 
 **Baseline.**
-- `develop` at `0d7da47` (#172): `imm-estimation` is live (maintainer decision D-D). Every `path:line` below is against `0d7da47`.
-- Planning uses the CI-pinned OpenSpec 1.13.2.
-- `learned-imm-tracker-integration` is archived by PR #173 (D-C), which was still open at planning time (2026-12-01).
+- `develop` at `7cd853f` (#175): `imm-estimation` is live (maintainer decision D-D, #172). No Rust source has changed since `0d7da47`, where this change was first planned. Every `path:line` below is against `7cd853f`.
+- Planning uses the CI-pinned OpenSpec 2.4.1 (#175). Since 1.15.0, strict validation rejects a requirement whose text exceeds 500 characters. #175 therefore split the live specs' long requirements, and these deltas target the split structure.
+- `learned-imm-tracker-integration` was archived by PR #173 (D-C), which merged on 2026-12-20.
 - `flight-data-training-pipeline` stays active. Its open tasks are gated on GPU, data and rights.
 
 **Evidence.**
@@ -57,10 +57,10 @@ See `proposal.md` for motivation and scope.
   - training-data generation (`crates/thresh/src/training/mod.rs:202`).
 
 **Specs and pending text.**
-- **`imm-estimation`** lists F1–F8 as unspecified (`openspec/specs/imm-estimation/spec.md:119-139`). It already admits mixing beyond the common state (`:9`).
+- **`imm-estimation`** lists F1–F8 as unspecified (`openspec/specs/imm-estimation/spec.md:144-186`). It already admits mixing beyond the common state (`:9`).
 - **`imm-pluggable-leaf-filter`** promises results identical to the pre-refactor bank and unedited `imm::tests` (`openspec/specs/imm-pluggable-leaf-filter/spec.md:22-32`).
 - **`state-estimation`** requires each model's Jacobian and default process noise but says nothing about positive semidefiniteness (`openspec/specs/state-estimation/spec.md:40-49`).
-- **`flight-data-training-pipeline`** requires classical IMM to stay unchanged (`openspec/changes/flight-data-training-pipeline/specs/learned-tracker-components/spec.md:110`, `:112-118`).
+- **`flight-data-training-pipeline`** requires classical IMM to stay unchanged (`openspec/changes/flight-data-training-pipeline/specs/learned-tracker-components/spec.md:119`, `:121-127`).
 
 **Maintainer decisions (binding).**
 - **D-A:** land every fix. Commit the criterion harness as a protected target that pins each configuration's measured verdicts, with the criterion values unchanged. Do not add the maneuvering SHALL. Keep the gap explicit everywhere. Measure the pins on the final code.
@@ -406,33 +406,41 @@ It keeps the nalgebra-and-std independence check.
 
 ### 14. Spec delta mechanics
 
-**`imm-estimation`.**
-- **MODIFIED** "Common-state mixing", "Model-conditioned log-likelihood" (forced by Decision 8), "Analytic mode-probability posterior", "Explicitly unspecified mode policies" and "Independent IMM reference verification".
-  - Each block restates the full requirement and keeps every existing scenario header verbatim.
-  - The "Mixing invariants" scenario keeps its c_j > 1e-12 precondition, which the fixture bound asserts.
-- **ADDED** six requirements for F1, F2, F4, F3, F5/F6 and F8.
+**Length limit.** OpenSpec 2.4.1 rejects, under `--strict`, any requirement whose text exceeds 500 characters. Every requirement in these deltas is therefore one behaviour, with detail in its scenarios. Where the planned content was longer, it is split into named requirements, following #175's convention.
+
+**`imm-estimation`** (against the 20 requirements of the split live spec):
+- **MODIFIED (13).** Each block restates the full requirement and keeps every existing scenario header verbatim.
+  - Mixing: "Common-state mixing", "Mixing probabilities and weights" and "Mixed mean and covariance", for the c_j > 0 predicate and exclusion. The "Mixing invariants" scenario keeps its c_j > 1e-12 precondition, which the fixture bound asserts.
+  - Likelihood: "Model-conditioned log-likelihood" and "Log-likelihood state and log-space evaluation", for the Cholesky domain (forced by Decision 8).
+  - Posterior: "Analytic mode-probability posterior" and "Zero-probability posterior".
+  - Open policies: "Explicitly unspecified mode policies" (now only Π's elapsed-time dependence), "Unspecified treatment of low-probability modes" (now only subnormal precision), "Unspecified state reconstruction and representation" (now shared components and speed-and-heading approximation), and "Policy characterisation tests are labelled" (examples updated).
+  - Verification: "Independent IMM reference verification" and "IMM reference verification coverage".
+- **REMOVED (1):** "Unspecified gating-estimate and numerical-edge policies". All three of its policies become specified, and its scenario cannot survive a MODIFIED.
+- **ADDED (19):** the log-space posterior, F1 (four requirements), F2 (two), F4 and F3 (three), F5/F6 (two), F8 (three), two remaining open policies (caller-assembled banks and maneuvering performance), and two verification requirements.
 - **Not modified:**
   - "Combined output moments" stays true, because a zero weight contributes nothing and the predicted output has its own requirement;
-  - "IMM configuration validation" is unchanged: every preset still validates, and `ImmConfig` gains no field.
+  - "Posterior under likelihood underflow" and "Learned classifier replaces the analytic posterior" stay true as written;
+  - "IMM configuration validation" and "IMM validation errors and accepted configurations" are unchanged: every preset still validates, and `ImmConfig` gains no field;
+  - "IMM reference tolerances and native lane" is unchanged.
 
 **`imm-pluggable-leaf-filter`.**
-- REMOVED plus a renamed ADDED, following the Change 1 precedent (archive `design.md:127-150`, Decision 3). The scenario "Existing callers are byte-for-byte unchanged" becomes false, and a MODIFIED cannot drop it: validation fails with "omits scenario(s)".
+- REMOVED plus a renamed ADDED, split in two to fit the length limit ("Selectable IMM leaf kind with source-compatible constructors" and "Source-compatible IMM configuration"), following the Change 1 precedent (archive `design.md:127-150`, Decision 3). The scenario "Existing callers are byte-for-byte unchanged" becomes false, and a MODIFIED cannot drop it: validation fails with "omits scenario(s)".
 - MODIFIED "No tracker-side selector and no new dependencies" (Decision 13): the dependency clause becomes a standing rule on runtime dependencies and `Cargo.lock` packages, with the scenario header "Dependency and scope boundary held" kept verbatim. This change adds no tracker selector, does not touch `crates/thresh-tracker/`, and adds only dev-dependencies on locked packages.
-- The archive replaces that requirement in place and appends the ADDED requirement at the end of the spec.
+- The archive replaces that requirement in place and appends the ADDED requirements at the end of the spec.
 
-**`state-estimation`.** MODIFIED "Configurable motion models", keeping both scenario headers. "Filter update diagnostics exposure" belongs to its originating change, but its scenario "Existing callers are unaffected" is verified anyway, scoped to the KF, EKF, UKF, CKF and motion-model tests (`src/{kf,ekf,ukf,ckf}.rs`, `src/models/`). These must pass with unchanged expected values, including the EKF and UKF turning tests (`src/ekf.rs:103-131`, `src/ukf.rs:396-426`). The `imm::tests` corrections of Decision 11 are outside that scope.
+**`state-estimation`.** Three ADDED requirements: "Turn-model Jacobians exact across zero turn rate", "Positive-semidefinite default process noise" and "Vertical extension of planar motion models". "Configurable motion models" stays unmodified. "Diagnostics exposure is non-breaking" (split by #175 from "Filter update diagnostics exposure") belongs to its originating change, but its scenario "Existing callers are unaffected" is verified anyway, scoped to the KF, EKF, UKF, CKF and motion-model tests (`src/{kf,ekf,ukf,ckf}.rs`, `src/models/`). These must pass with unchanged expected values, including the EKF and UKF turning tests (`src/ekf.rs:103-131`, `src/ukf.rs:396-426`). The `imm::tests` corrections of Decision 11 are outside that scope.
 
-**Archive.** A sandbox run of `openspec archive` (1.13.2) against a copy of this tree applied +7, ~7 and −1: `imm-estimation` +6 ~5, `imm-pluggable-leaf-filter` +1 ~1 −1, `state-estimation` ~1. The result validated with `validate --all --strict`. In `imm-pluggable-leaf-filter`, the MODIFIED requirement stayed in place and the ADDED one was appended last. OpenSpec ignores a delta Purpose for an existing spec, so the `imm-estimation` Purpose (`spec.md:4`, "policy-independent") is hand-edited in the archive PR. The text is under "Archive handoff".
+**Archive.** A sandbox run of `openspec archive` (2.4.1) against a copy of this tree applied +24, ~14 and −2: `imm-estimation` +19 ~13 −1, `imm-pluggable-leaf-filter` +2 ~1 −1, `state-estimation` +3. The merged `imm-estimation` holds 38 requirements and 57 scenarios. Every scenario header of the live spec survives except the removed requirement's "Changing a numerical-edge policy". The result validated with `validate --specs --strict`. In `imm-pluggable-leaf-filter`, the MODIFIED requirement stayed in place and the ADDED one was appended last. OpenSpec ignores a delta Purpose for an existing spec, so the `imm-estimation` Purpose (`spec.md:4`, "policy-independent") is hand-edited in the archive PR. The text is under "Archive handoff".
 
 ### 15. Coordination with the learned-IMM changes (D-C)
 
 All edits land in this change's PR.
 
 **Pending text in `flight-data-training-pipeline`, edited in place:**
-- `specs/learned-tracker-components/spec.md:110`: the learned wrapper MUST NOT replace or alter the analytic transition matrix or interaction-step mixing, which `imm-estimation` specifies.
-- `:112-118`: the header "Feature off — classical IMM unchanged" stays verbatim. The body says that the IMM is the analytic IMM of `imm-estimation`, and that the thresh-filter IMM suite in force passes whether the feature is on or off.
+- `specs/learned-tracker-components/spec.md:119`: the learned wrapper MUST NOT replace or alter the analytic transition matrix or interaction-step mixing, which `imm-estimation` specifies.
+- `:121-127`: the header "Feature off — classical IMM unchanged" stays verbatim. The body says that the IMM is the analytic IMM of `imm-estimation`, and that the thresh-filter IMM suite in force passes whether the feature is on or off.
 - `tasks.md:70` (6.8): "the IMM test suite in force" and "the post-Change-3 analytic baseline".
-- `specs/learned-tracker-components/spec.md:133` (extension, see below): "the `thresh-filter` IMM test suite in force still passes". It used the same "existing … still passes" wording that 6.8 drops.
+- `specs/learned-tracker-components/spec.md:141` (extension, see below): "the `thresh-filter` IMM test suite in force still passes". It used the same "existing … still passes" wording that 6.8 drops.
 
 **Dated notes, not rewrites.** Each note carries D-C's content: the historical comparators (0.890 MOTA and 20.6 m MOTP) predate the F2 fix and plausibly carry its altitude bias. Each also adds one clause on its own line's claim:
 - `design.md:98`: the analytic mixing that the wrapper leaves unchanged was itself corrected by `correct-native-imm-mode-policies` (F1, F4); the wrapper still does not alter it.
@@ -442,13 +450,13 @@ All edits land in this change's PR.
 
 **Placement found in review, approved by the maintainer.** D-C's cited lines do not contain the comparator numbers. In `flight-data-training-pipeline` they appear at `design.md:444-446`, in the pending 6.8 text (covered by its reword), and in the completed 9.4 (`tasks.md:103`). The eval report's table (`docs/eval/flight-data-training-pipeline.md:32-34`) is labelled pre-fix by task 13.1. Two edits therefore go beyond D-C's list:
 - one further dated comparator note at `design.md:444-446`;
-- the in-place edit of `spec.md:133`.
+- the in-place edit of `spec.md:141`.
 
 The completed 9.4 stays as a historical record. The maintainer approved both extensions on 2026-12-05, in the planning session. The PR description lists them and the per-line clauses above, so the extension of D-C is visible in review rather than silent.
 
-**Left unchanged:** `spec.md:134` already reads relationally.
+**Left unchanged:** `spec.md:142` already reads relationally.
 
-**`learned-imm-tracker-integration`.** Its pending text is relational and needs no edit; its 0.890 → 0.086 stub number is historical. If PR #173 has merged when this change's PR is opened, the branch is rebased onto it. Otherwise that change is left untouched, and this design records the fact.
+**`learned-imm-tracker-integration`.** Its pending text was relational and needed no edit; its 0.890 → 0.086 stub number is historical. PR #173 archived it on 2026-12-20, and this branch is rebased onto that merge (task 14.3).
 
 ### 16. Re-baselines (CPU only, no GPU)
 

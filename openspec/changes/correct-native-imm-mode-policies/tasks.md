@@ -2,7 +2,7 @@
 
 Paths are under `crates/thresh-filter/` unless stated. Each group ends with the tree green: `cargo test -p thresh-filter`, `cargo test -p thresh-tracker` and `bash scripts/check-native-reference-tests.sh` all pass. A thresh-tracker test that fails is not edited. Implementation stops, and the failure is recorded in design.md, because the tracker stays untouched (design Risks, "Behaviour", and Non-Goals).
 
-Every `openspec` command below uses OpenSpec 1.13.2, the CI pin: `openspec --version` must print 1.13.2. Locally, put `~/.nvm/versions/node/v24.14.1/bin` first on `PATH`; the 2.2.0 build in `~/.local/bin` fails `--strict` on unrelated live specs.
+Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `openspec --version` must print 2.4.1. Under `--strict` it rejects any requirement whose text exceeds 500 characters, so a spec edit made during implementation keeps each requirement to one behaviour.
 
 ## 1. F2: preset turn modes carry their own vertical channel
 
@@ -22,6 +22,7 @@ Every `openspec` command below uses OpenSpec 1.13.2, the CI pin: `openspec --ver
   - Correct the preset rustdoc at `src/imm.rs:629-639`: the checked-in classifier is a random-weight stub, and the contract is the 4-mode order and `(batch, 10, 13)`.
   - **Verify:**
     - new `imm_reference` tests `native_preset_turn_modes_report_own_altitude`, `native_vertical_translation_invariance_cv_ctrv` and `native_vertical_translation_invariance_cv_ca_ctrv_ct`, added to the manifest, pass the spec scenarios "Turn modes report their own altitude" and "Vertical-translation invariance";
+    - a new `imm_reference` test `native_presets_keep_parameters_and_mode_order`, added to the manifest, passes the spec scenario "Presets keep their parameters and mode order": each preset's transition matrix and initial probabilities equal the documented values, and the four-mode preset's models are CV, CA, vertical CTRV and vertical CT in that order (checked by state dimension and by each mode's common-state round trip);
     - `validate_accepts_library_presets` passes unedited;
     - `cargo test -p thresh-tracker` passes, and so does `cargo test -p thresh --lib --tests`.
 - [ ] 1.4 Add `new_equals_explicit_ekf_cv_ca`, `new_equals_explicit_ekf_cv_ctrv` and `new_equals_explicit_ekf_cv_ca_ctrv_ct` to `imm::tests` (design Decision 11). Each builds one bank with `ImmFilter::new` and one with `ImmFilter::with_leaf_kind(.., ImmLeafKind::Ekf, ..)` from the same preset configuration and initial estimate, and runs the same fixed sequence of predictions and measurement updates. They land here, with the first preset change, so they also guard the default-floor change in 5.1.
@@ -60,7 +61,7 @@ Every `openspec` command below uses OpenSpec 1.13.2, the CI pin: `openspec --ver
     - a CTRV turn rate uncorrelated with the common components is unchanged by an update;
     - a caller-style mapping without an override keeps its reset.
 - [ ] 3.2 Use the method in `interaction_step`, with the pre-mixing estimate as the prior, and in the update, with the predicted estimate as the prior. Call `from_common` only at construction. Rewrite the rustdoc that becomes false: `src/imm.rs:442-443`, `:776-777`, `:792-795`, `:894-895` and `:1035-1039`.
-  - **Verify:** `cargo test -p thresh-filter --lib` passes, except the two tests handled in 3.6. The 46 pre-existing `imm_reference` tests pass unedited, and the target passes 49/49 (with the three tests of 1.3).
+  - **Verify:** `cargo test -p thresh-filter --lib` passes, except the two tests handled in 3.6. The 46 pre-existing `imm_reference` tests pass unedited, and the target passes 50/50 (with the four tests of 1.3).
 - [ ] 3.3 Add a specified carried-component path to `tests/support/imm_oracle.rs`: augmented coordinates by selector, then the conditional regression. Keep it independent of production code.
   - **Verify:** new oracle phase tests reproduce the conditional moments of a hand-built 2+1-dimensional case; `oracle_source_imports_only_nalgebra_and_std` passes.
 - [ ] 3.4 Re-home the five `current_policy_f1_*` tests into `imm_reference` under the names in design Decision 12, with oracle or hand expectations. Add these `imm_reference` tests, with a manifest line each:
@@ -71,7 +72,7 @@ Every `openspec` command below uses OpenSpec 1.13.2, the CI pin: `openspec --ver
   Make the same manifest edits.
   - **Verify:**
     - the identity cycle gives μ⁺ = [0.866616032108139, 0.13338396789186124] within tolerance;
-    - every spec scenario under "Mode-specific state components" maps to a named `imm_reference` test, including "Turn rate uncorrelated with the common components is kept" and "Construction is the only reset", and passes;
+    - every spec scenario under "Mode-specific state components", "Conditional regression for linear-selection modes", "Linear-selection round trip and full-state Kalman update" and "Carried components of speed-and-heading modes" maps to a named `imm_reference` test, including "Turn rate uncorrelated with the common components is kept" and "Construction is the only reset", and passes;
     - the checker passes.
 - [ ] 3.5 Re-target `current_policy_f3_*`, `current_policy_f4_*` (two tests), `current_policy_f5_*` and `current_policy_f6_*` to CV+CV banks, pinned through the oracle's current-policy layer, so they no longer depend on F1. Add `current_policy_shared_acceleration_is_not_mixed_across_modes`. It pins a CA(1)+CA(3) bank's mixed acceleration, with the full-state IMM value recorded beside it. Update the manifest.
   - **Verify:** `cargo test -p thresh-filter --test imm_current_policy` and the checker pass.
@@ -116,7 +117,7 @@ Every `openspec` command below uses OpenSpec 1.13.2, the CI pin: `openspec --ver
     - c = [0.5, 0.5] with a log-likelihood gap above 1000 nats and f = 0.01 gives [0.99, 0.01];
     - an excluded mode stays at 0.
 - [ ] 5.2 Re-home `current_policy_f3_*` as `native_default_floor_zero_destination_gives_exact_posterior` (var vz ≈ 2.6226006573). Add `native_default_bank_floor_is_zero` and `native_strict_floor_matches_oracle`, plus `#[should_panic]` tests for a floor of 0.5, −0.1 and NaN on a two-mode bank. Add the strict floor to the oracle. Edit the manifest.
-  - **Verify:** the spec scenarios under "Mode-probability floor" and "Default bank at a zero-probability destination" pass, and the checker passes.
+  - **Verify:** the spec scenarios under "Mode-probability floor" and "Strict mode-probability floor" pass, and the checker passes.
 - [ ] 5.3 Update the README floor bullet and the rustdoc of the `mode_probability_floor` field (`src/imm.rs:700-701`).
   - **Verify:** checked by review, and the doc build passes.
 
@@ -128,7 +129,7 @@ Every `openspec` command below uses OpenSpec 1.13.2, the CI pin: `openspec --ver
   - **Verify:**
     - the predicted combined mean is [58/5, 54/5, 21/5, 23/5, 502/5, 0];
     - the second coast leaves [0.634, 0.366] in effect;
-    - the spec scenarios under "Prediction, coasting and the predicted combined estimate" pass;
+    - the spec scenarios under "Mode-probability propagation at prediction" and "Predicted combined estimate" pass;
     - `cargo test -p thresh-filter --features learned-imm` passes;
     - the checker passes.
 - [ ] 6.3 Update the README coasting and predicted-output bullets. In `src/imm_adapter.rs`, document that learned probabilities propagate at the next prediction.
@@ -160,7 +161,7 @@ Every `openspec` command below uses OpenSpec 1.13.2, the CI pin: `openspec --ver
     - ℓ = 377.16972474440354 for S = 1e-110 I and y = 0;
     - the indefinite-S and both no-usable-mode tests agree with the oracle's usability path, as well as with hand values;
     - oracle phase tests cover the fallible paths, and `oracle_source_imports_only_nalgebra_and_std` passes;
-    - the spec scenarios under "Innovation-covariance and numerical failures" pass, including "No usable active mode with a usable excluded mode", and so does "Determinant below the float64 range";
+    - the spec scenarios under "Mode usability", "Updates with unusable modes" and "Non-finite mode probabilities in combination" pass, including "No usable active mode with a usable excluded mode", and so does "Determinant below the float64 range";
     - `cargo test -p thresh-tracker` passes unedited;
     - the checker passes.
 - [ ] 7.3 Update the README bullet on non-positive-definite S and the rustdoc on the update path.
@@ -247,15 +248,15 @@ Every `openspec` command below uses OpenSpec 1.13.2, the CI pin: `openspec --ver
 
 ## 14. Learned-IMM text (D-C)
 
-- [ ] 14.1 Edit `openspec/changes/flight-data-training-pipeline/specs/learned-tracker-components/spec.md:110` and `:112-118` as described in design Decision 15. Keep the scenario header "Feature off — classical IMM unchanged" verbatim. Also edit `:133` to "the `thresh-filter` IMM test suite in force still passes", an extension beyond D-C's list that Decision 15 records.
-  - **Verify:** `openspec validate flight-data-training-pipeline --strict --no-interactive` passes with OpenSpec 1.13.2.
+- [ ] 14.1 Edit `openspec/changes/flight-data-training-pipeline/specs/learned-tracker-components/spec.md:119` and `:121-127` as described in design Decision 15. Keep the scenario header "Feature off — classical IMM unchanged" verbatim, and keep each edited requirement within 500 characters. Also edit `:141` to "the `thresh-filter` IMM test suite in force still passes", an extension beyond D-C's list that Decision 15 records.
+  - **Verify:** `openspec validate flight-data-training-pipeline --strict --no-interactive` passes with OpenSpec 2.4.1.
 - [ ] 14.2 Reword the pending text of `flight-data-training-pipeline` `tasks.md:70` (6.8) to "the IMM test suite in force" and "the post-Change-3 analytic baseline". Add the dated notes of design Decision 15, not rewrites:
   - at `design.md:98`, `:159` and `:224-228`, and at `TRAINING.md:172`: D-C's comparator note, plus each line's own clause from Decision 15;
   - at `design.md:444-446`, where the 0.890 MOTA and 20.6 m MOTP comparators actually appear: the comparator note, recorded as an extension beyond D-C's list.
 
-  In the PR description, state that D-C's cited lines do not contain the comparators, and list the two extensions (this note and the `:133` edit of 14.1), which the maintainer approved on 2026-12-05, together with the per-line clauses.
-  - **Verify:** the diff shows only these edits and the `:133` edit; the checked state of 6.8 is unchanged; the historical numbers remain, including the completed 9.4 (`tasks.md:103`).
-- [ ] 14.3 Check whether PR #173 (archive `learned-imm-tracker-integration`) has merged. If it has, rebase onto it. If not, leave that change untouched and record its status in design.md Decision 15.
+  In the PR description, state that D-C's cited lines do not contain the comparators, and list the two extensions (this note and the `:141` edit of 14.1), which the maintainer approved on 2026-12-05, together with the per-line clauses.
+  - **Verify:** the diff shows only these edits and the `:141` edit; the checked state of 6.8 is unchanged; the historical numbers remain, including the completed 9.4 (`tasks.md:103`).
+- [x] 14.3 Check whether PR #173 (archive `learned-imm-tracker-integration`) has merged. If it has, rebase onto it. If not, leave that change untouched and record its status in design.md Decision 15. _#173 merged on 2026-12-20; the branch is rebased onto `7cd853f`, which includes it and #175. Recorded in Decision 15._
   - **Verify:** `openspec list` matches the recorded status.
 
 ## 15. Docs and CHANGELOG
@@ -312,7 +313,7 @@ Every `openspec` command below uses OpenSpec 1.13.2, the CI pin: `openspec --ver
     - the gate reports "Passed", with zero new `rust:S3776` issues (≤ 15 per function) and new-code coverage and duplication within the gate. The link is recorded in the PR;
     - new `src/` code (`src/models/vertical_cv.rs` and the `src/imm.rs` helpers) is exercised by tests. SonarCloud excludes `**/tests/**` from coverage and treats it as test code (`sonarcloud.yml:85-88`), so test-file duplication is not measured there;
     - the Codecov patch status is informational (`fail_ci_if_error: false`) and is not required.
-- [ ] 16.4 Run the specification and scope checks, with OpenSpec 1.13.2:
+- [ ] 16.4 Run the specification and scope checks, with OpenSpec 2.4.1:
   - `openspec validate --all --strict --no-interactive` and `openspec validate --archived --strict --no-interactive`;
   - `git diff --check`.
   - **Verify the diff:**
@@ -326,10 +327,10 @@ Every `openspec` command below uses OpenSpec 1.13.2, the CI pin: `openspec --ver
 ## 17. Archive handoff
 
 - [ ] 17.1 In the archive/sync PR, before running `openspec archive correct-native-imm-mode-policies`, replace the Purpose at `openspec/specs/imm-estimation/spec.md:4` with the text in design.md "Archive handoff". OpenSpec ignores a delta Purpose for an existing spec.
-  - **Verify before archiving:** the Purpose no longer says "policy-independent", and `openspec validate --all --strict` passes with OpenSpec 1.13.2.
+  - **Verify before archiving:** the Purpose no longer says "policy-independent", and `openspec validate --all --strict` passes with OpenSpec 2.4.1.
 
-**Archive-PR acceptance** (checked after `openspec archive`, with OpenSpec 1.13.2; not a tracked task):
-- `openspec/specs/imm-estimation/spec.md` contains the six ADDED requirements, and the five MODIFIED requirements keep every original scenario header.
-- `openspec/specs/imm-pluggable-leaf-filter/spec.md` contains "Selectable IMM leaf kind with source-compatible constructors" and no longer contains "Selectable IMM leaf kind with EKF default". Its "No tracker-side selector and no new dependencies" carries the MODIFIED text and keeps the scenario header "Dependency and scope boundary held".
-- `openspec/specs/state-estimation/spec.md` "Configurable motion models" carries the process-noise, Jacobian and vertical-extension text.
+**Archive-PR acceptance** (checked after `openspec archive`, with OpenSpec 2.4.1; not a tracked task):
+- `openspec/specs/imm-estimation/spec.md` contains the 19 ADDED requirements, no longer contains "Unspecified gating-estimate and numerical-edge policies", and the 13 MODIFIED requirements keep every original scenario header (38 requirements in all).
+- `openspec/specs/imm-pluggable-leaf-filter/spec.md` contains "Selectable IMM leaf kind with source-compatible constructors" and "Source-compatible IMM configuration", and no longer contains "Selectable IMM leaf kind with EKF default". Its "No tracker-side selector and no new dependencies" carries the MODIFIED text and keeps the scenario header "Dependency and scope boundary held".
+- `openspec/specs/state-estimation/spec.md` contains "Turn-model Jacobians exact across zero turn rate", "Positive-semidefinite default process noise" and "Vertical extension of planar motion models", and "Configurable motion models" is unchanged.
 - `openspec validate --all --strict` and `openspec validate --archived --strict` both pass.
