@@ -103,6 +103,21 @@ impl MotionModel for Ctrv {
         f
     }
 
+    /// Default process noise, symmetric and positive semidefinite for every
+    /// `dt > 0`.
+    ///
+    /// The heading/turn-rate block is the discrete white-noise form that
+    /// [`ConstantVelocity`](crate::models::cv::ConstantVelocity) uses on each
+    /// axis, driven by a white turn-rate acceleration of standard deviation
+    /// `sigma_omega`:
+    /// `Q[θ, ω] = σ_ω² [[dt⁴/4, dt³/2], [dt³/2, dt²]]`, with no coupling to
+    /// `x`, `y` or `v`. (The earlier block `σ_ω² [[dt², dt], [dt, dt²]]` was
+    /// indefinite for every `dt < 1` s.)
+    ///
+    /// The speed noise enters `v` and, heading-independently, `x` and `y`;
+    /// that `x`–`v` coupling is positive semidefinite but not physical, and is
+    /// left to a later process-noise study because `process_noise(dt)` cannot
+    /// see the heading.
     fn process_noise(&self, dt: f64) -> DMatrix<f64> {
         let dt2 = dt * dt;
         let mut q = DMatrix::zeros(5, 5);
@@ -112,13 +127,15 @@ impl MotionModel for Ctrv {
 
         q[(0, 0)] = dt2 * dt2 / 4.0 * sv2;
         q[(1, 1)] = dt2 * dt2 / 4.0 * sv2;
-        q[(2, 2)] = dt2 * so2;
         q[(3, 3)] = dt2 * sv2;
         q[(3, 0)] = dt2 * dt / 2.0 * sv2;
         q[(0, 3)] = dt2 * dt / 2.0 * sv2;
+
+        // Discrete white-noise turn-rate acceleration on [θ, ω].
+        q[(2, 2)] = dt2 * dt2 / 4.0 * so2;
+        q[(2, 4)] = dt2 * dt / 2.0 * so2;
+        q[(4, 2)] = dt2 * dt / 2.0 * so2;
         q[(4, 4)] = dt2 * so2;
-        q[(4, 2)] = dt * so2;
-        q[(2, 4)] = dt * so2;
 
         q
     }
@@ -157,6 +174,31 @@ mod tests {
         let next = ctrv.predict(&state, 1.0);
         assert!((next[0] - 100.0).abs() < 1e-3);
         assert!(next[1].abs() < 1e-3);
+    }
+
+    #[test]
+    fn ctrv_heading_turn_rate_noise_is_dwna_block() {
+        let (sigma_omega, dt) = (0.5_f64, 0.1_f64);
+        let q = Ctrv::new(2.0, sigma_omega).process_noise(dt);
+        let so2 = sigma_omega * sigma_omega;
+        let expected = [
+            dt.powi(4) / 4.0 * so2,
+            dt.powi(3) / 2.0 * so2,
+            dt.powi(2) * so2,
+        ];
+        for (actual, want) in [q[(2, 2)], q[(2, 4)], q[(4, 4)]].iter().zip(expected) {
+            assert!(
+                (actual - want).abs() <= 1e-15 * want.abs(),
+                "{actual} vs {want}"
+            );
+        }
+        assert_eq!(q[(4, 2)], q[(2, 4)]);
+        // No coupling of θ or ω to x, y or v.
+        for i in [2, 4] {
+            for j in [0, 1, 3] {
+                assert_eq!((q[(i, j)], q[(j, i)]), (0.0, 0.0), "entry ({i}, {j})");
+            }
+        }
     }
 
     #[test]

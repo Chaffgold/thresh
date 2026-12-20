@@ -109,6 +109,11 @@ impl MotionModel for CoordinatedTurn {
         f
     }
 
+    /// Default process noise: discrete white-noise acceleration on each of
+    /// `[x, vx]` and `[y, vy]` (the
+    /// [`ConstantVelocity`](crate::models::cv::ConstantVelocity) per-axis
+    /// form), plus `dt² σ_ω²` on `ω`. Each block is positive semidefinite, so
+    /// the matrix is symmetric and positive semidefinite for every `dt > 0`.
     fn process_noise(&self, dt: f64) -> DMatrix<f64> {
         let sv2 = self.sigma_v * self.sigma_v;
         let so2 = self.sigma_omega * self.sigma_omega;
