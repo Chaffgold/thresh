@@ -1,7 +1,7 @@
 # track-dashboard Specification
 
 ## Purpose
-Track visualization dashboard in `thresh-viz` for viewing tracker output live or from a recording: a 2D bird's-eye-view plot of track trails, measurements, association lines, and covariance ellipses, a sidebar of per-frame MOT metrics and track lifecycle events, and playback controls over JSON recordings of `TrackSnapshot` data. It also covers the `TrackSnapshot` type in `thresh-tracker` that captures tracker state at one timestep and serializes to JSON, the streaming connection-status indicator, PNG screenshot export, the keyboard-shortcut help overlay, and CI verification that the GUI builds on Ubuntu, macOS, and Windows.
+Track visualization dashboard in `thresh-viz` for viewing tracker output live or from a recording: a 2D bird's-eye-view plot of track trails, measurements, association lines, and covariance ellipses, a sidebar of per-frame MOT metrics and track lifecycle events, and playback controls over JSON recordings of `VizFrame` frames. It also covers the `TrackSnapshot` type in `thresh-tracker` that captures tracker state at one timestep and serializes to JSON, the streaming connection-status indicator, PNG screenshot export, the keyboard-shortcut help overlay, and CI verification that the GUI builds on Ubuntu, macOS, and Windows.
 
 ## Requirements
 ### Requirement: 2D bird's-eye-view track plot
@@ -44,11 +44,11 @@ The system MUST display a metric sidebar showing per-frame MOT metrics (MOTA, MO
 #### Scenario: Per-frame metric incremental computation
 
 - **WHEN** the dashboard receives a snapshot at timestep T
-- **THEN** the metrics builder MUST update its internal state and emit a fresh `MotMetrics` value in O(K · M) time, where K is the active track count and M is the active ground-truth count, without recomputing over the full history of timesteps 0..T
+- **THEN** the metrics builder MUST update its internal state and emit a fresh `MotMetrics` value at a cost that depends only on that frame (one assignment solve over the K active tracks and M active ground-truth objects), without recomputing over the full history of timesteps 0..T
 
 ### Requirement: Playback from recorded scenarios
 
-The system MUST support loading a JSON recording of TrackSnapshot data and providing playback controls including play, pause, step forward, step backward, speed control, and seek to a specific timestep.
+The system MUST support loading a JSON recording (the `thresh-viz` `Recording` type, a named list of `VizFrame` frames) and providing playback controls including play, pause, step forward, step backward, speed control, and seek to a specific timestep.
 
 #### Scenario: Stepping through a recorded scenario
 

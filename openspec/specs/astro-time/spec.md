@@ -1,12 +1,12 @@
 # astro-time Specification
 
 ## Purpose
-Time-scale-aware absolute epoch type in `thresh-core` carrying its scale (UTC, TAI, GPS, TT) explicitly, with leap-second-correct arithmetic, unambiguous serde serialization, and interoperability with the tracker lane's relative-seconds convention.
+Time-scale-aware absolute epoch type in `thresh-core` whose constructors and accessors state their scale (UTC, TAI, GPS, TT) explicitly, with leap-second-correct arithmetic, unambiguous serde serialization, and interoperability with the tracker lane's relative-seconds convention.
 
 ## Requirements
 
 ### Requirement: Time-scale-aware epoch type
-The system SHALL provide an absolute epoch type in `thresh-core` that carries its time scale explicitly, supporting at minimum UTC, TAI, GPS, and TT, with construction from UTC calendar components, ISO-8601 strings, and Julian dates of a stated scale, and accessors that return Julian dates in a stated scale. Constructing or reading an epoch SHALL never require the caller to guess the scale.
+The system SHALL provide an absolute epoch type in `thresh-core` whose constructors and accessors state their time scale explicitly (the stored instant itself is scale-independent), supporting at minimum UTC, TAI, GPS, and TT, with construction from UTC calendar components, ISO-8601 strings, and Julian dates of a stated scale, and accessors that return Julian dates in a stated scale. Constructing or reading an epoch SHALL never require the caller to guess the scale.
 
 #### Scenario: Scale conversions agree with published offsets
 - **WHEN** an epoch is constructed at 2020-01-01T00:00:00 UTC and read back in TAI, GPS, and TT
@@ -14,7 +14,7 @@ The system SHALL provide an absolute epoch type in `thresh-core` that carries it
 
 #### Scenario: Julian-date round trip in a stated scale
 - **WHEN** an epoch is constructed from a Julian date in UTC and read back as a Julian date in UTC
-- **THEN** the value SHALL round-trip within sub-microsecond tolerance, and reading the same epoch as a TT Julian date SHALL differ by the TT−UTC offset for that date
+- **THEN** the value SHALL round-trip within the resolution of an f64 Julian date (about 40 microseconds for present-day dates; exact when the value is representable), and reading the same epoch as a TT Julian date SHALL differ by the TT−UTC offset for that date
 
 ### Requirement: Leap-second correctness
 Epoch arithmetic SHALL account for leap seconds: differences between epochs SHALL be true elapsed (TAI) seconds, including across leap-second insertions.

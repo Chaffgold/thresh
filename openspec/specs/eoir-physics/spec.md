@@ -18,11 +18,11 @@ The system MUST compute target infrared spectral radiance using Planck's blackbo
 - **THEN** the skin temperature MUST be approximately 220 * (1 + 0.2*4) = 396 K, and the LWIR skin emission MUST be computed from this temperature over the projected aircraft skin area
 
 ### Requirement: In-band irradiance at the sensor
-The total in-band irradiance at the sensor MUST be computed by integrating spectral radiance over the sensor's spectral band and projecting through the target's emitting area and range.
+The total in-band irradiance at the sensor MUST be computed by integrating spectral radiance over the sensor's spectral band, projecting through the target's emitting area and range, and attenuating by the atmospheric transmission over that range. The radiance used is the target's excess over the background.
 
 #### Scenario: In-band irradiance integrates over the sensor band
 - **WHEN** a target's spectral radiance, emitting area, and range are given for a sensor with a defined spectral band
-- **THEN** the in-band irradiance at the sensor MUST be computed by integrating the spectral radiance over that band and projecting through the emitting area and range
+- **THEN** the in-band irradiance at the sensor MUST be computed by integrating the spectral radiance over that band, projecting through the emitting area and range, and multiplying by the atmospheric transmission for that range and band
 
 ### Requirement: Atmospheric transmission modeling
 The system MUST model atmospheric transmission as a function of wavelength, path length, and atmospheric conditions. The model MUST include molecular absorption from CO2 (strong band at 4.3 micrometers), H2O (bands at 2.7 and 6.3 micrometers), and other atmospheric gases.
