@@ -210,7 +210,8 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
   - **Verify:**
     - `bash scripts/check-native-reference-tests.sh --self-test` passes, including its "required target without entries" case;
     - the checker passes;
-    - every `imm_current_policy` test name starts with `current_policy_`, and no `imm_reference` test references the characterisation target.
+    - every `imm_current_policy` test name starts with `current_policy_`, and no `imm_reference` test references the characterisation target;
+    - every test that pins a policy listed by an "Unspecified…" requirement of the delta (and "Explicitly unspecified mode policies") is a `current_policy_*` test in `imm_current_policy` or `imm_maneuvering_criterion`, and none is cited by `imm_reference`: the scenarios "Changing an unspecified policy", "Changing low-probability mode treatment", "Changing state reconstruction", "Changing caller-assembled behaviour" and "Characterisation is not specification".
 
 ## 12. Criterion target and verdict pins (D-A), on the final code
 
@@ -306,8 +307,8 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
   - `cargo test --locked --workspace --exclude thresh-py --no-default-features`;
   - the checker's self-test and the full gate.
 
-  Record the per-target counts and the maximum oracle residuals in a dated section of `docs/native-reference-tests.md`, and update its table (`:9-14`).
-  - **Verify:** the recorded counts equal the manifest's, and the residuals are within atol 1e-10 + rtol 1e-9.
+  Record the per-target counts and the maximum oracle residuals in a dated section of `docs/native-reference-tests.md`, and update its table (`:9-14`). In the same section, add a table that maps every item of "IMM reference verification coverage", "IMM reference coverage of the corrected policies" and "Native property tests of the library's turn modes" to the manifest test names that cover it.
+  - **Verify:** the recorded counts equal the manifest's; the residuals are within atol 1e-10 + rtol 1e-9; every coverage item maps to at least one passing manifest test, which verifies the scenarios "Coverage is complete", "Corrected-policy evidence agrees with the reference", "Native property tests are protected" and "Independent numerical evidence".
 - [ ] 16.3 Confirm the SonarCloud pull-request gate (`.github/workflows/sonarcloud.yml`).
   - **Verify:**
     - the gate reports "Passed", with zero new `rust:S3776` issues (≤ 15 per function) and new-code coverage and duplication within the gate. The link is recorded in the PR;

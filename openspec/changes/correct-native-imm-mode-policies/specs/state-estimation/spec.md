@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Turn-model Jacobians exact across zero turn rate
-The transition Jacobian of the CTRV and Cartesian coordinated-turn models SHALL be the derivative of the transition function at the evaluation point, at every turn rate including zero. At zero turn rate, the turn-rate column SHALL be the zero-turn-rate limit of the turning expressions. Near zero turn rate, the transition and the Jacobian SHALL be evaluated without cancellation error, so that both are continuous across zero turn rate.
+The transition Jacobian of the CV, CA, CTRV and Cartesian coordinated-turn models SHALL be the derivative of the transition function at the evaluation point, for CTRV and coordinated turn at every turn rate including zero. At zero turn rate, the turn-rate column SHALL be the zero-turn-rate limit of the turning expressions. Near zero turn rate, the transition and the Jacobian SHALL be evaluated without cancellation error, so that both are continuous across zero turn rate.
 
 #### Scenario: Jacobians match the transition derivative
 - **WHEN** the CTRV and coordinated-turn Jacobians are evaluated at turn rates 0, ±1e-7, 2e-6, 1e-4, 1e-2 and 0.15 rad/s, with dt = 1 s, speed 100 m/s, and a heading or velocity direction that is not axis-aligned

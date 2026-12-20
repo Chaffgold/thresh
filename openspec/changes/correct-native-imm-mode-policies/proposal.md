@@ -71,7 +71,7 @@ None.
   - **MODIFIED (13):**
     - mixing: "Common-state mixing", "Mixing probabilities and weights" and "Mixed mean and covariance" (c_j > 0, with exclusion);
     - likelihood: "Model-conditioned log-likelihood" and "Log-likelihood state and log-space evaluation" (a Cholesky domain, finite below the float64 determinant range);
-    - posterior: "Analytic mode-probability posterior" and "Zero-probability posterior" (active modes, exact at any finite ℓ, unconditional zero for inactive modes);
+    - posterior: "Analytic mode-probability posterior" and "Zero-probability posterior" (active modes, exact at any finite ℓ, zero for inactive modes whatever their log-likelihood);
     - unspecified policies: "Explicitly unspecified mode policies", "Unspecified treatment of low-probability modes", "Unspecified state reconstruction and representation" and "Policy characterisation tests are labelled", reduced to the policies that stay open;
     - verification: "Independent IMM reference verification" and "IMM reference verification coverage".
   - **REMOVED (1):** "Unspecified gating-estimate and numerical-edge policies", because all three of its policies become specified.

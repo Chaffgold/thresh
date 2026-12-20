@@ -83,7 +83,7 @@ With no probability floor applied (floor zero, the library default), the analyti
 - **THEN** μ⁺ = [0.9274195958363679, 0.07258040416363172]
 
 ### Requirement: Zero-probability posterior
-Whenever at least one mode is active, every mode that is not active SHALL receive posterior probability exactly zero, whatever its log-likelihood, which need not be computed or finite. In particular, a mode whose predicted probability is zero SHALL receive zero even when its log-likelihood exceeds that of every active mode.
+Whenever at least one mode is active, the analytic mode-probability update SHALL give every mode that is not active posterior probability exactly zero, whatever its log-likelihood, which need not be computed or finite. In particular, a mode whose predicted probability is zero SHALL receive zero even when its log-likelihood exceeds that of every active mode.
 
 #### Scenario: Zero-probability destination
 - **WHEN** Π = [[1, 0], [1, 0]] and μ = [0.6, 0.4] mix the asymmetric-mixing estimates, with floor zero
@@ -103,11 +103,11 @@ This capability SHALL NOT be read as specifying how the transition matrix in eff
 **Note**: The library applies the configured matrix once per prediction, whatever the elapsed time. That is not contract.
 
 #### Scenario: Changing an unspecified policy
-- **WHEN** a listed policy changes, such as the transition matrix's dependence on elapsed time or the low-speed handling of a speed-and-heading mode
+- **WHEN** a policy this capability leaves unspecified changes, such as the transition matrix's dependence on elapsed time or the low-speed handling of a speed-and-heading mode
 - **THEN** no test cited as verification of this capability changes, and every specified requirement of this capability remains satisfied
 
 ### Requirement: Unspecified treatment of low-probability modes
-Until a requirement of this capability specifies it, this capability SHALL NOT be read as specifying the precision of mixing and of the mode-probability posterior when a predicted probability is a subnormal float64 number. Every other treatment of a mode with a small or zero predicted probability is specified by "Mixing probabilities and weights", "Mixed mean and covariance", "Zero-probability posterior" and "Zero-probability mode exclusion".
+Until a requirement of this capability specifies it, this capability SHALL NOT be read as specifying the precision of mixing and of the mode-probability posterior when a predicted probability is a subnormal float64 number. Every other treatment of a mode with a small or zero predicted probability is specified by "Mixing probabilities and weights", "Mixed mean and covariance", "Analytic mode-probability posterior", "Zero-probability posterior" and "Zero-probability mode exclusion".
 
 #### Scenario: Changing low-probability mode treatment
 - **WHEN** the precision of mixing or of the posterior for a subnormal predicted probability changes
@@ -162,7 +162,7 @@ Verification of the specified IMM requirements SHALL cover:
 ## ADDED Requirements
 
 ### Requirement: Posterior evaluation in shifted log space
-The analytic mode-probability update SHALL be evaluated in log space: each active log-likelihood SHALL be shifted by the largest active log-likelihood before ln c_j is added, and the weights SHALL be normalised by log-sum-exp in the shifted coordinates. The probabilities SHALL then be finite and sum to one within 1e-12, and the predicted probabilities SHALL NOT be lost to rounding at any finite log-likelihood magnitude.
+The analytic mode-probability update SHALL be evaluated in log space: each active log-likelihood SHALL be shifted by the largest active log-likelihood before ln c_j is added, and the weights SHALL be normalised by log-sum-exp in the shifted coordinates. The probabilities SHALL then be finite and sum to one within 1e-12, and the predicted probabilities SHALL NOT be lost to rounding at any finite log-likelihood magnitude. Exactness is relative to the given log-likelihoods.
 
 #### Scenario: Extreme log-likelihood magnitudes
 - **WHEN** c = [0.6, 0.4] and ℓ = [−1e16, −1e16 − 2], with floor zero
@@ -170,7 +170,7 @@ The analytic mode-probability update SHALL be evaluated in log space: each activ
 - **AND** when ℓ = [−1e16, −1e16], μ⁺ = [0.6, 0.4]
 
 ### Requirement: Mode-specific state components
-For every state mapping the library provides, interaction and the measurement update SHALL carry each mode's components outside the common state, such as acceleration, turn rate and ballistic coefficient, from the mode's own estimate, and SHALL NOT re-create them with fixed values. Fixed initial values SHALL be used only when a mode is constructed from a common-state estimate. Components of the same meaning in two modes are carried separately and are not mixed across modes.
+For every state mapping the library provides, interaction and the measurement update SHALL carry each mode's components outside the common state, such as acceleration, turn rate and ballistic coefficient, from the mode's own estimate, and SHALL NOT re-create them with fixed values. Fixed initial values SHALL be used only when a mode is constructed from a common-state estimate. Shared-meaning components are not mixed; that is listed as unspecified.
 
 #### Scenario: Construction is the only reset
 - **WHEN** a bank is constructed from a common-state estimate
@@ -187,7 +187,7 @@ For every state mapping the library provides, interaction and the measurement up
 - **THEN** each mode's estimate after interaction equals its estimate before, including the acceleration and its cross-covariances, within the verification tolerance
 
 ### Requirement: Conditional regression for linear-selection modes
-For a mode whose state contains every common-state component, take as prior its pre-mixing estimate at interaction or its prediction at the update, with common block c_p, other components e_p and covariance blocks A_cc, A_ec and A_ee, and let (c0, P0) be the new common moments. With K = A_ec A_cc⁻¹ if A_cc is positive definite, else K = 0, its new estimate SHALL have:
+For a mode containing every common-state component, take as prior its pre-mixing estimate at interaction or its prediction at the update, with blocks c_p, e_p, A_cc, A_ec and A_ee, and as (c0, P0) the mixed moments at interaction or the common-state posterior at the update. With K = A_ec A_cc⁻¹ if A_cc is positive definite, else K = 0, its new estimate SHALL have:
 - common moments c0 and P0;
 - other mean e_p + K (c0 − c_p);
 - cross-covariance K P0;
@@ -199,7 +199,7 @@ For a mode whose state contains every common-state component, take as prior its 
 - **AND** its acceleration mean, acceleration covariance and cross-covariances follow the rule above from its own prior, and agree with the independent reference
 
 ### Requirement: Linear-selection round trip and full-state Kalman update
-For a mode covered by "Conditional regression for linear-selection modes", a round trip with unchanged common moments SHALL return the prior within the verification tolerance, so an identity transition matrix leaves the mode's estimate unchanged by interaction. With the default extended-Kalman leaf, its measurement update SHALL equal, within the verification tolerance, the Kalman update of its full state with observation matrix H·S_j, where S_j selects its common-state components.
+For a linear-selection mode whose A_cc is positive definite, a round trip with unchanged common moments SHALL return the prior within the verification tolerance, so an identity transition matrix leaves the mode's estimate unchanged by interaction. With the default extended-Kalman leaf, its measurement update SHALL equal, within the verification tolerance, the Kalman update of its full state with observation matrix H·S_j, where S_j selects its common-state components.
 
 #### Scenario: Identity transition matrix runs independent filters
 - **WHEN** the two estimates of "Identity transition matrix keeps each mode's own estimate" run one full cycle with Π = I and μ = [0.6, 0.4]
@@ -208,7 +208,7 @@ For a mode covered by "Conditional regression for linear-selection modes", a rou
 - **AND** the constant-acceleration mode's estimate equals the Kalman posterior of its full state, predicted from its own estimate
 
 ### Requirement: Carried components of speed-and-heading modes
-For a mode that represents horizontal velocity by speed and heading, a component outside the common state that is uncorrelated with every other component of the mode's state SHALL keep its mean and variance through interaction and through the measurement update, whatever moment approximation expresses the mode in the common state.
+For a mode that represents horizontal velocity by speed and heading, a component outside the common state that is uncorrelated with every other component of the mode's state SHALL keep its mean and variance through interaction and through the measurement update, whatever moment approximation expresses the mode in the common state. How its correlated components are carried depends on that approximation and is not specified.
 
 #### Scenario: Turn rate uncorrelated with the common components is kept
 - **WHEN** a speed-and-heading mode moving at 100 m/s has a turn-rate estimate uncorrelated with every other component of its state
@@ -230,15 +230,16 @@ In the library's preset banks that include turn modes, each turn mode SHALL carr
 - **AND** the combined z minus h agrees within an absolute tolerance of 1e-10 plus 1e-9 times h
 
 ### Requirement: Preset bank parameters and mode order
-The library's preset banks SHALL keep their parameter lists, transition matrices and initial mode probabilities. The four-mode preset SHALL keep the mode order: constant velocity, constant acceleration, speed-and-heading turn, Cartesian turn.
+The library's preset banks SHALL keep their parameter lists, transition matrices and initial mode probabilities. The presets with turn modes are the two-mode constant-velocity/speed-and-heading bank and the four-mode bank. The four-mode preset SHALL keep the mode order: constant velocity, constant acceleration, speed-and-heading turn, Cartesian turn.
 
 #### Scenario: Presets keep their parameters and mode order
 - **WHEN** each preset bank is constructed
-- **THEN** its transition matrix and initial mode probabilities equal the documented values
+- **THEN** the two-mode presets have Π = [[0.95, 0.05], [0.05, 0.95]] and initial probabilities [0.5, 0.5]
+- **AND** the four-mode preset has self-transition probability 0.90, every cross-transition probability (1 − 0.90)/3, and initial probabilities [0.25, 0.25, 0.25, 0.25]
 - **AND** the four-mode preset's modes are, in order, constant velocity, constant acceleration, speed-and-heading turn and Cartesian turn
 
 ### Requirement: Zero-probability mode exclusion
-A mode whose predicted probability c_j is exactly zero in a cycle SHALL be excluded for that cycle. Interaction SHALL leave its estimate unmixed, including its components outside the common state. It SHALL still be predicted, so that it stays time-aligned for a later cycle. It SHALL be updated when usable in an update in which some mode with c_j > 0 is usable, and otherwise keep its prediction. It SHALL NOT affect a combined estimate.
+A mode whose predicted probability c_j is exactly zero in a cycle SHALL be excluded for that cycle. Interaction SHALL leave its estimate unmixed, including its components outside the common state. It SHALL still be predicted, so that it stays time-aligned for a later cycle. It SHALL be updated when usable in an update in which some mode with c_j > 0 is usable, and otherwise keep its prediction. It SHALL NOT affect a combined estimate, whatever its estimate holds.
 
 #### Scenario: Excluded mode keeps its own estimate
 - **WHEN** Π = [[1, 0], [1, 0]] and μ = [0.6, 0.4] are applied to a constant-velocity mode and a constant-acceleration mode
@@ -266,7 +267,7 @@ The library default mode-probability floor SHALL be zero, so that the default ba
 - **THEN** the update panics with a message that names the floor
 
 ### Requirement: Strict mode-probability floor
-A positive floor f SHALL be strict. After the exact posterior over the active modes is computed, every active mode SHALL end with probability at least f. The smallest set of lowest active modes SHALL be set to exactly f, raising the lowest first. The other active modes SHALL keep the ratios of their exact posteriors, scaled to sum to one. An inactive mode SHALL stay at zero. An active mode whose exact posterior underflows to zero SHALL be raised to f.
+A positive floor f SHALL be strict. After the exact posterior over the active modes is computed, every active mode SHALL end with probability at least f. The smallest set of lowest active modes that achieves this SHALL be set to exactly f, raising the lowest first. The other active modes SHALL keep the ratios of their exact posteriors, scaled to sum to one. An inactive mode SHALL stay at zero. An active mode whose exact posterior underflows to zero SHALL be raised to f.
 
 #### Scenario: Strict floor raises the lowest modes
 - **WHEN** four active modes have the exact posterior [0.7, 0.21, 0.05, 0.04] and the floor is 0.2
@@ -281,7 +282,7 @@ A positive floor f SHALL be strict. After the exact posterior over the active mo
 - **THEN** that mode's posterior probability is exactly zero
 
 ### Requirement: Mode-probability propagation at prediction
-A prediction, which is the interaction followed by every mode's model-conditioned prediction, SHALL leave c = Πᵀμ in effect as the bank's mode probabilities, whether or not an update follows. A measurement update SHALL use the probabilities in effect as its predicted probabilities and SHALL NOT apply the transition matrix again. So k predictions without an update leave Π_kᵀ ⋯ Π_1ᵀ μ in effect, and an update with no preceding prediction uses the last posterior.
+A prediction, the interaction followed by every mode's model-conditioned prediction, SHALL leave c = Πᵀμ in effect as the bank's mode probabilities, whether or not an update follows. A measurement update SHALL use the probabilities in effect as its predicted probabilities and SHALL NOT apply the transition matrix again. So k predictions without an update leave Π_kᵀ ⋯ Π_1ᵀ μ in effect, Π_i being the matrix of prediction i, and an update with no preceding prediction uses the last posterior.
 
 #### Scenario: Coast propagates mode probabilities
 - **WHEN** the bank of "Predicted output uses predicted mode probabilities" is predicted twice, each time over 1 s, with no update in between, and is then updated
@@ -315,7 +316,7 @@ A measurement is usable when its components and its covariance R are finite and 
 - **AND** the mode probabilities in effect equal c
 
 ### Requirement: Updates with unusable modes
-In each update, every active mode SHALL be updated and its log-likelihood used in the posterior. A mode that is not usable SHALL NOT be updated and SHALL keep its predicted estimate. If no mode with c_j > 0 is usable, the update SHALL NOT panic. It SHALL then leave every mode at its predicted estimate, including a zero-probability mode that would be usable, leave the predicted probabilities c in effect, and return the combined estimate under c.
+In each update, every active mode SHALL be updated and its log-likelihood used in the posterior. A mode that is not usable SHALL NOT be updated and SHALL keep its predicted estimate. If no mode with c_j > 0 is usable, the update SHALL NOT panic for that reason. It SHALL then leave every mode at its predicted estimate, including a zero-probability mode that would be usable, leave the predicted probabilities c in effect, and return the combined estimate under c.
 
 #### Scenario: Mode with an indefinite innovation covariance
 - **WHEN** one mode's predicted covariance makes its S indefinite while another mode with a positive predicted probability is usable

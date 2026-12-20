@@ -150,7 +150,7 @@ See `proposal.md` for motivation and scope.
   | d/da (sin a / a) | a⁵ | a⁷/45360 | 6.6e-17 |
   | d/da ((1 − cos a)/a) | a⁴ | a⁶/5760 | 3.5e-16 |
 
-- **Closed form above the switch.** A float64 probe over 1e-2 ≤ a ≤ 1.5e-2 measured worst relative errors of 1.3e-16 for sin a / a, 1.1e-12 for (1 − cos a)/a and for d/da((1 − cos a)/a), and 5.7e-12 for d/da(sin a / a), about 3ε/a². All are far inside the 1e-6 central-difference tolerance of the `state-estimation` scenario.
+- **Closed form above the switch.** A float64 probe over 1e-2 ≤ a ≤ 1.5e-2 measured worst relative errors of 1.3e-16 for sin a / a, 1.1e-12 for (1 − cos a)/a and for d/da((1 − cos a)/a), and 5.7e-12 for d/da(sin a / a), about 3ε/a². The implementation (`models::turn_kernels`) evaluates 1 − cos a as 2 sin²(a/2), which removes that cancellation from (1 − cos a)/a and d/da((1 − cos a)/a); only d/da(sin a / a) keeps it, below 1e-11 at the switch. All are far inside the 1e-6 central-difference tolerance of the `state-estimation` scenario.
 - The ω → 0 limits are therefore the Jacobian values at zero, stated in `state-estimation`:
   - CTRV: [−v sin θ dt²/2, v cos θ dt²/2, dt];
   - CT: [−vy dt²/2, −vy dt, vx dt²/2, vx dt].
@@ -158,7 +158,7 @@ See `proposal.md` for motivation and scope.
 
 **G2.** The CT dx/dω `vy` coefficient becomes −T sin(ωT)/ω + (1 − cos ωT)/ω².
 
-**Commits and tests.** Each fix is its own commit. Central-difference tests cover every column while turning, with a negative control: restoring the old sign must fail.
+**Commits and tests.** Each fix is its own commit. G2 landed before G1, because G1 re-expresses the turning Jacobian through the kernels and would otherwise absorb the sign fix. Central-difference tests cover every column while turning, with a negative control: restoring the old sign must fail.
 
 **Alternatives considered:**
 - **Add the limit columns only in the \|ω\| < 1e-6 branch** (prototype G1). This leaves the cancellation band.
@@ -175,7 +175,7 @@ See `proposal.md` for motivation and scope.
 - The bank calls it after mixing, with the pre-mixing estimate as the prior, and after the common-state update, with the predicted estimate as the prior.
 - `from_common` is used only at construction, as the birth prior.
 
-**What is contract.** The spec makes the regression rule exact only for linear-selection modes whose state contains every common-state component. For speed-and-heading modes, the spec requires only that components are carried and that a component uncorrelated with the rest of the state keeps its mean and variance. That holds for any moment approximation, because the regression gain is then zero. The linearisation at the prior mean is an implementation choice, listed as unspecified, as is the vertical representation of the planar mappings ("Caller-assembled banks").
+**What is contract.** The spec makes the regression rule exact only for linear-selection modes whose state contains every common-state component. For speed-and-heading modes, the spec requires only that components are carried and that a component uncorrelated with the rest of the state keeps its mean and variance. That holds for any moment approximation, because the regression gain is then zero. The linearisation at the prior mean is an implementation choice: the moment approximation is listed as unspecified ("Unspecified state reconstruction and representation"), and so is how a speed-and-heading mode's correlated components are carried ("Carried components of speed-and-heading modes"). The vertical representation of the planar mappings is listed under "Unspecified behaviour of caller-assembled banks".
 
 **Properties.**
 - For linear selections, the common moments are exact.
@@ -422,6 +422,7 @@ It keeps the nalgebra-and-std independence check.
   - "Posterior under likelihood underflow" and "Learned classifier replaces the analytic posterior" stay true as written;
   - "IMM configuration validation" and "IMM validation errors and accepted configurations" are unchanged: every preset still validates, and `ImmConfig` gains no field;
   - "IMM reference tolerances and native lane" is unchanged.
+- **Learned-classifier precedence.** When the opt-in learned classifier replaces the posterior, "Learned classifier replaces the analytic posterior" governs the probabilities it writes, including after an update with no usable mode. The zero-probability, exclusion and no-usable-mode clauses constrain the analytic update only; "Zero-probability posterior" says so explicitly. The four-mode preset's transition matrix has no zero entry, so its c_j is never zero.
 
 **`imm-pluggable-leaf-filter`.**
 - REMOVED plus a renamed ADDED, split in two to fit the length limit ("Selectable IMM leaf kind with source-compatible constructors" and "Source-compatible IMM configuration"), following the Change 1 precedent (archive `design.md:127-150`, Decision 3). The scenario "Existing callers are byte-for-byte unchanged" becomes false, and a MODIFIED cannot drop it: validation fails with "omits scenario(s)".
@@ -430,7 +431,7 @@ It keeps the nalgebra-and-std independence check.
 
 **`state-estimation`.** Three ADDED requirements: "Turn-model Jacobians exact across zero turn rate", "Positive-semidefinite default process noise" and "Vertical extension of planar motion models". "Configurable motion models" stays unmodified. "Diagnostics exposure is non-breaking" (split by #175 from "Filter update diagnostics exposure") belongs to its originating change, but its scenario "Existing callers are unaffected" is verified anyway, scoped to the KF, EKF, UKF, CKF and motion-model tests (`src/{kf,ekf,ukf,ckf}.rs`, `src/models/`). These must pass with unchanged expected values, including the EKF and UKF turning tests (`src/ekf.rs:103-131`, `src/ukf.rs:396-426`). The `imm::tests` corrections of Decision 11 are outside that scope.
 
-**Archive.** A sandbox run of `openspec archive` (2.4.1) against a copy of this tree applied +24, ~14 and −2: `imm-estimation` +19 ~13 −1, `imm-pluggable-leaf-filter` +2 ~1 −1, `state-estimation` +3. The merged `imm-estimation` holds 38 requirements and 57 scenarios. Every scenario header of the live spec survives except the removed requirement's "Changing a numerical-edge policy". The result validated with `validate --specs --strict`. In `imm-pluggable-leaf-filter`, the MODIFIED requirement stayed in place and the ADDED one was appended last. OpenSpec ignores a delta Purpose for an existing spec, so the `imm-estimation` Purpose (`spec.md:4`, "policy-independent") is hand-edited in the archive PR. The text is under "Archive handoff".
+**Archive.** A sandbox run of `openspec archive` (2.4.1) against a copy of this tree applied +24, ~14 and −2: `imm-estimation` +19 ~13 −1, `imm-pluggable-leaf-filter` +2 ~1 −1, `state-estimation` +3. The merged `imm-estimation` holds 38 requirements and 57 scenarios. Every scenario header of the live spec survives except the removed requirement's "Changing a numerical-edge policy". The result validated with `validate --specs --strict`. In `imm-pluggable-leaf-filter`, the MODIFIED requirement stayed in place and both ADDED requirements were appended after it. OpenSpec ignores a delta Purpose for an existing spec, so the `imm-estimation` Purpose (`spec.md:4`, "policy-independent") is hand-edited in the archive PR. The text is under "Archive handoff".
 
 ### 15. Coordination with the learned-IMM changes (D-C)
 
