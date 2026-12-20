@@ -408,6 +408,9 @@ pub enum Residual {
     NativeVsPinned,
     /// Oracle (current-policy layer) against a pinned current-policy value.
     OracleVsPinned,
+    /// Production output against another production run, in a native
+    /// property test (for example vertical-translation invariance).
+    NativeVsNative,
 }
 
 /// Both operands must be finite: with an infinite expected value the

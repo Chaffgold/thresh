@@ -6,18 +6,18 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
 
 ## 1. F2: preset turn modes carry their own vertical channel
 
-- [ ] 1.1 Add `src/models/vertical_cv.rs` with `VerticalCv<M>` (design Decision 1) and register it in `src/models.rs`.
+- [x] 1.1 Add `src/models/vertical_cv.rs` with `VerticalCv<M>` (design Decision 1) and register it in `src/models.rs`.
   - **Verify:** unit tests in the module show:
     - the state is the planar state followed by `[z, vz]`;
     - the transition advances z by vz·dt;
     - the Jacobian and process noise are block-diagonal, with the vertical blocks equal to `ConstantVelocity`'s per-axis blocks at the same intensity;
     - `cargo clippy -p thresh-filter --all-targets -- -D warnings` passes.
-- [ ] 1.2 Add `CtrvVerticalMapping` and `CtVerticalMapping` to `src/imm.rs`. Leave the arithmetic of the planar `CtrvMapping` and `CtMapping` unchanged, and add rustdoc saying they are valid only when altitude is unobserved.
+- [x] 1.2 Add `CtrvVerticalMapping` and `CtVerticalMapping` to `src/imm.rs`. Leave the arithmetic of the planar `CtrvMapping` and `CtMapping` unchanged, and add rustdoc saying they are valid only when altitude is unobserved.
   - **Verify:**
     - round-trip tests check means, the z and vz variances and their cross-covariances with the horizontal components;
     - the CTRV-vertical horizontal block equals `CtrvMapping`'s;
     - the existing round-trip tests pass unedited.
-- [ ] 1.3 Switch the turn modes of `ImmConfig::cv_ctrv` and `ImmConfig::cv_ca_ctrv_ct` to `VerticalCv` with σ_z equal to the preset's σ_a.
+- [x] 1.3 Switch the turn modes of `ImmConfig::cv_ctrv` and `ImmConfig::cv_ca_ctrv_ct` to `VerticalCv` with σ_z equal to the preset's σ_a.
   - Keep the parameter lists, transition matrices, initial probabilities and the CV, CA, CTRV, CT mode order.
   - Correct the preset rustdoc at `src/imm.rs:629-639`: the checked-in classifier is a random-weight stub, and the contract is the 4-mode order and `(batch, 10, 13)`.
   - **Verify:**
@@ -25,11 +25,11 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
     - a new `imm_reference` test `native_presets_keep_parameters_and_mode_order`, added to the manifest, passes the spec scenario "Presets keep their parameters and mode order": each preset's transition matrix and initial probabilities equal the documented values, and the four-mode preset's models are CV, CA, vertical CTRV and vertical CT in that order (checked by state dimension and by each mode's common-state round trip);
     - `validate_accepts_library_presets` passes unedited;
     - `cargo test -p thresh-tracker` passes, and so does `cargo test -p thresh --lib --tests`.
-- [ ] 1.4 Add `new_equals_explicit_ekf_cv_ca`, `new_equals_explicit_ekf_cv_ctrv` and `new_equals_explicit_ekf_cv_ca_ctrv_ct` to `imm::tests` (design Decision 11). Each builds one bank with `ImmFilter::new` and one with `ImmFilter::with_leaf_kind(.., ImmLeafKind::Ekf, ..)` from the same preset configuration and initial estimate, and runs the same fixed sequence of predictions and measurement updates. They land here, with the first preset change, so they also guard the default-floor change in 5.1.
+- [x] 1.4 Add `new_equals_explicit_ekf_cv_ca`, `new_equals_explicit_ekf_cv_ctrv` and `new_equals_explicit_ekf_cv_ca_ctrv_ct` to `imm::tests` (design Decision 11). Each builds one bank with `ImmFilter::new` and one with `ImmFilter::with_leaf_kind(.., ImmLeafKind::Ekf, ..)` from the same preset configuration and initial estimate, and runs the same fixed sequence of predictions and measurement updates. They land here, with the first preset change, so they also guard the default-floor change in 5.1.
   - **Verify:**
     - each asserts that both leaf kinds are `Ekf`, and that every combined state, combined covariance and mode probability is bit-identical (`==`, no tolerance) after every call;
     - `cargo test -p thresh-filter --lib new_equals_explicit_ekf` reports 3 passed: the `imm-pluggable-leaf-filter` scenario "Default leaf kind equals an explicit EKF leaf".
-- [ ] 1.5 In `README.md`, move the turn-mode vertical channel from "Not specified" to the specified list. Keep the caller-assembled planar-mapping case listed as unspecified.
+- [x] 1.5 In `README.md`, move the turn-mode vertical channel from "Not specified" to the specified list. Keep the caller-assembled planar-mapping case listed as unspecified.
   - **Verify:** the README is checked by review; `RUSTDOCFLAGS=-Dwarnings cargo doc -p thresh-filter --no-deps` passes.
 
 ## 2. Turn-model corrections (D-B): F1-Q, G1 and G2, one commit each

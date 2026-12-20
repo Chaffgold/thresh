@@ -15,6 +15,7 @@ use crate::models::ca::ConstantAcceleration;
 use crate::models::coordinated_turn::CoordinatedTurn;
 use crate::models::ctrv::Ctrv;
 use crate::models::cv::ConstantVelocity;
+use crate::models::vertical_cv::VerticalCv;
 use crate::traits::MotionModel;
 use crate::ukf::{UkfParams, UnscentedKalmanFilter};
 
@@ -114,7 +115,88 @@ impl StateMapping for CaMapping {
     }
 }
 
-/// Mapping for CTRV (5D <-> 6D).
+/// Variance installed on a turn rate ω re-created from common-state moments,
+/// which carry no turn-rate information (rad²/s²).
+const TURN_RATE_RESET_VARIANCE: f64 = 1.0;
+
+/// Variance the planar mappings write on the common `z` and `vz` they cannot
+/// represent (m², m²/s²).
+const PLANAR_VERTICAL_PLACEHOLDER_VARIANCE: f64 = 100.0;
+
+/// Horizontal part of a CTRV-layout → common projection.
+///
+/// Reads `[x, y, θ, v]` from the first four model components and returns the
+/// common state with `[x, v·cos θ, y, v·sin θ]` filled and `z = vz = 0`,
+/// together with the `6 × model_dim` Jacobian with only its horizontal
+/// entries set. Shared by [`CtrvMapping`] and [`CtrvVerticalMapping`], which
+/// add their own vertical entries.
+fn ctrv_horizontal_to_common(
+    state: &DVector<f64>,
+    model_dim: usize,
+) -> (DVector<f64>, DMatrix<f64>) {
+    let x = state[0];
+    let y = state[1];
+    let theta = state[2];
+    let v = state[3];
+    // omega (state[4]) does not appear in the common state
+
+    let cos_t = theta.cos();
+    let sin_t = theta.sin();
+
+    let cs = DVector::from_column_slice(&[x, v * cos_t, y, v * sin_t, 0.0, 0.0]);
+
+    // Jacobian J of [x, v*cos(theta), y, v*sin(theta)] w.r.t. the model state
+    let mut j = DMatrix::zeros(6, model_dim);
+    j[(0, 0)] = 1.0; // dx/dx
+    j[(1, 2)] = -v * sin_t; // d(vx)/d(theta)
+    j[(1, 3)] = cos_t; // d(vx)/dv
+    j[(2, 1)] = 1.0; // dy/dy
+    j[(3, 2)] = v * cos_t; // d(vy)/d(theta)
+    j[(3, 3)] = sin_t; // d(vy)/dv
+    (cs, j)
+}
+
+/// Horizontal part of a common → CTRV-layout projection.
+///
+/// Returns the model state with `[x, y, atan2(vy, vx), |v|]` in its first
+/// four components and every other component (ω and any vertical channel)
+/// zero, together with the `model_dim × 6` Jacobian with only its horizontal
+/// entries set (the ω row stays zero: the common state carries no turn-rate
+/// information).
+fn ctrv_horizontal_from_common(
+    state: &DVector<f64>,
+    model_dim: usize,
+) -> (DVector<f64>, DMatrix<f64>) {
+    let x = state[0];
+    let vx = state[1];
+    let y = state[2];
+    let vy = state[3];
+
+    let v = (vx * vx + vy * vy).sqrt().max(1e-10);
+    let theta = vy.atan2(vx);
+
+    let mut ms = DVector::zeros(model_dim);
+    ms[0] = x;
+    ms[1] = y;
+    ms[2] = theta;
+    ms[3] = v;
+
+    // Jacobian J of [x, y, atan2(vy,vx), sqrt(vx^2+vy^2)] w.r.t. the common state
+    let mut j = DMatrix::zeros(model_dim, 6);
+    j[(0, 0)] = 1.0; // dx/dx
+    j[(1, 2)] = 1.0; // dy/dy
+    // d(theta)/d(vx) = -vy / (vx^2 + vy^2)
+    let v2 = vx * vx + vy * vy;
+    let v2_safe = v2.max(1e-20);
+    j[(2, 1)] = -vy / v2_safe;
+    j[(2, 3)] = vx / v2_safe;
+    // d(v)/d(vx) = vx / v, d(v)/d(vy) = vy / v
+    j[(3, 1)] = vx / v;
+    j[(3, 3)] = vy / v;
+    (ms, j)
+}
+
+/// Mapping for planar CTRV (5D <-> 6D).
 ///
 /// CTRV state: `[x, y, theta, v, omega]`
 /// Common:     `[x, vx, y, vy, z, vz]`
@@ -123,38 +205,22 @@ impl StateMapping for CaMapping {
 /// `from_common`: `theta = atan2(vy, vx)`, `v = sqrt(vx^2 + vy^2)`, `omega = 0`.
 ///
 /// Covariance transformation uses the Jacobian of the nonlinear mapping.
+///
+/// **Planar only.** The model has no vertical channel, so `to_common`
+/// writes `z = vz = 0` with variance 100 whatever the target's altitude. In
+/// a bank whose measurements observe `z` that pins this mode's likelihood
+/// and biases the combined altitude (defect F2 of
+/// `correct-native-imm-mode-policies`). The library presets use
+/// [`CtrvVerticalMapping`] with a [`VerticalCv`]-extended CTRV instead.
 pub struct CtrvMapping;
 
 impl StateMapping for CtrvMapping {
     fn to_common(&self, state: &DVector<f64>, cov: &DMatrix<f64>) -> (DVector<f64>, DMatrix<f64>) {
-        let x = state[0];
-        let y = state[1];
-        let theta = state[2];
-        let v = state[3];
-        // omega (state[4]) is dropped
-
-        let cos_t = theta.cos();
-        let sin_t = theta.sin();
-
-        let cs = DVector::from_column_slice(&[x, v * cos_t, y, v * sin_t, 0.0, 0.0]);
-
-        // Jacobian J of [x, v*cos(theta), y, v*sin(theta), 0, 0]
-        // w.r.t. [x, y, theta, v, omega]
-        // Shape: 6 x 5
-        let mut j = DMatrix::zeros(6, 5);
-        j[(0, 0)] = 1.0; // dx/dx
-        j[(1, 2)] = -v * sin_t; // d(vx)/d(theta)
-        j[(1, 3)] = cos_t; // d(vx)/dv
-        j[(2, 1)] = 1.0; // dy/dy
-        j[(3, 2)] = v * cos_t; // d(vy)/d(theta)
-        j[(3, 3)] = sin_t; // d(vy)/dv
-
-        let cc = &j * cov * j.transpose();
+        let (cs, j) = ctrv_horizontal_to_common(state, 5);
+        let mut cc = &j * cov * j.transpose();
         // Ensure z-axis entries have some variance
-        let mut cc = cc;
-        cc[(4, 4)] = 100.0;
-        cc[(5, 5)] = 100.0;
-
+        cc[(4, 4)] = PLANAR_VERTICAL_PLACEHOLDER_VARIANCE;
+        cc[(5, 5)] = PLANAR_VERTICAL_PLACEHOLDER_VARIANCE;
         (cs, cc)
     }
 
@@ -163,37 +229,10 @@ impl StateMapping for CtrvMapping {
         state: &DVector<f64>,
         cov: &DMatrix<f64>,
     ) -> (DVector<f64>, DMatrix<f64>) {
-        let x = state[0];
-        let vx = state[1];
-        let y = state[2];
-        let vy = state[3];
-
-        let v = (vx * vx + vy * vy).sqrt().max(1e-10);
-        let theta = vy.atan2(vx);
-
-        let ms = DVector::from_column_slice(&[x, y, theta, v, 0.0]);
-
-        // Jacobian J of [x, y, atan2(vy,vx), sqrt(vx^2+vy^2), 0]
-        // w.r.t. [x, vx, y, vy, z, vz]
-        // Shape: 5 x 6
-        let mut j = DMatrix::zeros(5, 6);
-        j[(0, 0)] = 1.0; // dx/dx
-        j[(1, 2)] = 1.0; // dy/dy
-        // d(theta)/d(vx) = -vy / (vx^2 + vy^2)
-        let v2 = vx * vx + vy * vy;
-        let v2_safe = v2.max(1e-20);
-        j[(2, 1)] = -vy / v2_safe;
-        j[(2, 3)] = vx / v2_safe;
-        // d(v)/d(vx) = vx / v, d(v)/d(vy) = vy / v
-        j[(3, 1)] = vx / v;
-        j[(3, 3)] = vy / v;
-        // omega row stays zero (no info from common state)
-
-        let mc = &j * cov * j.transpose();
+        let (ms, j) = ctrv_horizontal_from_common(state, 5);
+        let mut mc = &j * cov * j.transpose();
         // Give omega some initial covariance
-        let mut mc = mc;
-        mc[(4, 4)] = 1.0;
-
+        mc[(4, 4)] = TURN_RATE_RESET_VARIANCE;
         (ms, mc)
     }
 
@@ -209,6 +248,10 @@ impl StateMapping for CtrvMapping {
 ///
 /// `to_common`: copies x,vx,y,vy, sets z=vz=0.
 /// `from_common`: copies x,vx,y,vy, sets omega=0.
+///
+/// **Planar only**, for the same reason as [`CtrvMapping`]: the library
+/// presets use [`CtVerticalMapping`] with a [`VerticalCv`]-extended
+/// coordinated turn instead.
 pub struct CtMapping;
 
 impl StateMapping for CtMapping {
@@ -224,8 +267,8 @@ impl StateMapping for CtMapping {
             }
         }
         // z-axis covariance
-        cc[(4, 4)] = 100.0;
-        cc[(5, 5)] = 100.0;
+        cc[(4, 4)] = PLANAR_VERTICAL_PLACEHOLDER_VARIANCE;
+        cc[(5, 5)] = PLANAR_VERTICAL_PLACEHOLDER_VARIANCE;
         (cs, cc)
     }
 
@@ -244,12 +287,129 @@ impl StateMapping for CtMapping {
             }
         }
         // omega gets some initial covariance
-        mc[(4, 4)] = 1.0;
+        mc[(4, 4)] = TURN_RATE_RESET_VARIANCE;
         (ms, mc)
     }
 
     fn model_dim(&self) -> usize {
         5
+    }
+}
+
+/// Mapping for CTRV with a vertical channel (7D <-> 6D), the turn mode of the
+/// library presets.
+///
+/// Model state: `[x, y, theta, v, omega, z, vz]` — the planar CTRV state
+/// followed by the [`VerticalCv`] channel.
+/// Common:      `[x, vx, y, vy, z, vz]`
+///
+/// The horizontal components map exactly as in [`CtrvMapping`]; `z` and `vz`
+/// are carried through unchanged in both directions, with their variances
+/// and their cross-covariances with the horizontal components propagated by
+/// the same Jacobian. `from_common` still re-creates `omega = 0` with
+/// variance 1 (the turn-rate reconstruction is a separate policy).
+pub struct CtrvVerticalMapping;
+
+impl StateMapping for CtrvVerticalMapping {
+    fn to_common(&self, state: &DVector<f64>, cov: &DMatrix<f64>) -> (DVector<f64>, DMatrix<f64>) {
+        let (mut cs, mut j) = ctrv_horizontal_to_common(state, 7);
+        cs[4] = state[5];
+        cs[5] = state[6];
+        j[(4, 5)] = 1.0;
+        j[(5, 6)] = 1.0;
+        let cc = &j * cov * j.transpose();
+        (cs, cc)
+    }
+
+    fn from_common(
+        &self,
+        state: &DVector<f64>,
+        cov: &DMatrix<f64>,
+    ) -> (DVector<f64>, DMatrix<f64>) {
+        let (mut ms, mut j) = ctrv_horizontal_from_common(state, 7);
+        ms[5] = state[4];
+        ms[6] = state[5];
+        j[(5, 4)] = 1.0;
+        j[(6, 5)] = 1.0;
+        let mut mc = &j * cov * j.transpose();
+        mc[(4, 4)] = TURN_RATE_RESET_VARIANCE;
+        (ms, mc)
+    }
+
+    fn model_dim(&self) -> usize {
+        7
+    }
+}
+
+/// Model components of [`CtVerticalMapping`]'s state that form the common
+/// state, in common order: `[x, vx, y, vy, z, vz]` ← model `[0, 1, 2, 3, 5, 6]`.
+const CT_VERTICAL_COMMON_INDICES: [usize; 6] = [0, 1, 2, 3, 5, 6];
+
+/// Index of ω in [`CtVerticalMapping`]'s state.
+const CT_VERTICAL_OMEGA_INDEX: usize = 4;
+
+/// Marginal of the listed model components: `out[i] = state[idx[i]]`, with
+/// the matching covariance block.
+fn gather_components(
+    state: &DVector<f64>,
+    cov: &DMatrix<f64>,
+    idx: &[usize],
+) -> (DVector<f64>, DMatrix<f64>) {
+    let n = idx.len();
+    let s = DVector::from_iterator(n, idx.iter().map(|&i| state[i]));
+    let c = DMatrix::from_fn(n, n, |r, k| cov[(idx[r], idx[k])]);
+    (s, c)
+}
+
+/// Inverse of [`gather_components`] into a `dim`-dimensional state:
+/// `out[idx[i]] = state[i]`, every other component and covariance entry zero.
+fn scatter_components(
+    state: &DVector<f64>,
+    cov: &DMatrix<f64>,
+    idx: &[usize],
+    dim: usize,
+) -> (DVector<f64>, DMatrix<f64>) {
+    let mut s = DVector::zeros(dim);
+    let mut c = DMatrix::zeros(dim, dim);
+    for (ci, &si) in idx.iter().enumerate() {
+        s[si] = state[ci];
+        for (cj, &sj) in idx.iter().enumerate() {
+            c[(si, sj)] = cov[(ci, cj)];
+        }
+    }
+    (s, c)
+}
+
+/// Mapping for the coordinated turn with a vertical channel (7D <-> 6D), the
+/// CT mode of the four-mode preset.
+///
+/// Model state: `[x, vx, y, vy, omega, z, vz]` — the planar CT state followed
+/// by the [`VerticalCv`] channel.
+/// Common:      `[x, vx, y, vy, z, vz]`
+///
+/// The model state contains every common component, so `to_common` is the
+/// exact marginal and `from_common` places the common moments back
+/// unchanged. `from_common` re-creates `omega = 0` with variance 1 and zero
+/// cross-covariance (the turn-rate reconstruction is a separate policy).
+pub struct CtVerticalMapping;
+
+impl StateMapping for CtVerticalMapping {
+    fn to_common(&self, state: &DVector<f64>, cov: &DMatrix<f64>) -> (DVector<f64>, DMatrix<f64>) {
+        gather_components(state, cov, &CT_VERTICAL_COMMON_INDICES)
+    }
+
+    fn from_common(
+        &self,
+        state: &DVector<f64>,
+        cov: &DMatrix<f64>,
+    ) -> (DVector<f64>, DMatrix<f64>) {
+        let (ms, mut mc) = scatter_components(state, cov, &CT_VERTICAL_COMMON_INDICES, 7);
+        mc[(CT_VERTICAL_OMEGA_INDEX, CT_VERTICAL_OMEGA_INDEX)] = TURN_RATE_RESET_VARIANCE;
+        (ms, mc)
+    }
+
+    fn model_dim(&self) -> usize {
+        7
     }
 }
 
@@ -613,14 +773,22 @@ impl ImmConfig {
 
     /// 2-model CV + CTRV configuration.
     ///
+    /// The CTRV mode is the 3-D turn model: planar CTRV plus a vertical
+    /// nearly-constant-velocity channel ([`VerticalCv`]), mapped by
+    /// [`CtrvVerticalMapping`] so the mode carries its own altitude and climb
+    /// rate into the common state. The vertical white-noise acceleration σ_z
+    /// equals the CV mode's `sigma_a`, so both modes share identical vertical
+    /// dynamics and vertical data cannot create spurious evidence between
+    /// them.
+    ///
     /// TPM: `[[0.95, 0.05], [0.05, 0.95]]`, uniform initial mode probabilities.
     pub fn cv_ctrv(sigma_a: f64, sigma_v: f64, sigma_omega: f64) -> Self {
         Self {
             models: vec![
                 Box::new(ConstantVelocity::new(sigma_a)),
-                Box::new(Ctrv::new(sigma_v, sigma_omega)),
+                Box::new(VerticalCv::new(Ctrv::new(sigma_v, sigma_omega), sigma_a)),
             ],
-            mappings: vec![Box::new(CvMapping), Box::new(CtrvMapping)],
+            mappings: vec![Box::new(CvMapping), Box::new(CtrvVerticalMapping)],
             transition_matrix: DMatrix::from_row_slice(2, 2, &[0.95, 0.05, 0.05, 0.95]),
             initial_mode_probabilities: DVector::from_column_slice(&[0.5, 0.5]),
         }
@@ -628,15 +796,25 @@ impl ImmConfig {
 
     /// 4-model CV + CA + CTRV + CT configuration.
     ///
+    /// The CTRV and CT modes are the 3-D turn models: each planar model plus
+    /// a vertical nearly-constant-velocity channel ([`VerticalCv`]), mapped by
+    /// [`CtrvVerticalMapping`] and [`CtVerticalMapping`]. Their vertical
+    /// white-noise acceleration σ_z equals the CV mode's `sigma_a`, so the CV
+    /// and turn modes share identical vertical dynamics. The CA mode keeps its
+    /// own constant-acceleration vertical model.
+    ///
     /// TPM: 0.90 self-transition, ~0.033 cross-transition.
     ///
     /// Decision 6 deferral (`orbital-ballistic-filter-models`): this bank is
     /// deliberately **not** extended with the orbital/reentry models — it is
     /// index-aligned with `MotionModeLabel` (`thresh-core/src/motion_mode.rs`)
     /// and the `learned-imm` classifier hard-requires exactly these four
-    /// modes (`NUM_MODES` guard), so appending modes would break a trained,
-    /// checked-in ONNX contract. Compose e.g. a boost(CA)/reentry bank
-    /// manually via [`Reentry7Mapping`] and a custom [`ImmConfig`] instead.
+    /// modes (`NUM_MODES` guard). The classifier contract is this four-mode
+    /// order and its `(1, 10, 13)` feature window (`test-data/models/MODEL_CARD.md`);
+    /// the checked-in ONNX model is a random-weight stub that exercises that
+    /// contract, not a trained classifier. Appending modes would break the contract. Compose
+    /// e.g. a boost(CA)/reentry bank manually via [`Reentry7Mapping`] and a
+    /// custom [`ImmConfig`] instead.
     pub fn cv_ca_ctrv_ct(sigma_a: f64, sigma_j: f64, sigma_v: f64, sigma_omega: f64) -> Self {
         let cross = (1.0 - 0.90) / 3.0; // ~0.0333
         #[rustfmt::skip]
@@ -650,14 +828,17 @@ impl ImmConfig {
             models: vec![
                 Box::new(ConstantVelocity::new(sigma_a)),
                 Box::new(ConstantAcceleration::new(sigma_j)),
-                Box::new(Ctrv::new(sigma_v, sigma_omega)),
-                Box::new(CoordinatedTurn::new(sigma_v, sigma_omega)),
+                Box::new(VerticalCv::new(Ctrv::new(sigma_v, sigma_omega), sigma_a)),
+                Box::new(VerticalCv::new(
+                    CoordinatedTurn::new(sigma_v, sigma_omega),
+                    sigma_a,
+                )),
             ],
             mappings: vec![
                 Box::new(CvMapping),
                 Box::new(CaMapping),
-                Box::new(CtrvMapping),
-                Box::new(CtMapping),
+                Box::new(CtrvVerticalMapping),
+                Box::new(CtVerticalMapping),
             ],
             transition_matrix: tpm,
             initial_mode_probabilities: DVector::from_column_slice(&[0.25, 0.25, 0.25, 0.25]),
@@ -1227,6 +1408,168 @@ mod tests {
         assert!((xr[1] - 2.0).abs() < 1e-12);
         assert!((xr[2] - 3.0).abs() < 1e-12);
         assert!((xr[3] - 4.0).abs() < 1e-12);
+    }
+
+    // F2 (correct-native-imm-mode-policies): the vertical turn mappings carry
+    // z and vz through instead of writing z = vz = 0.
+    fn vertical_test_cov(dim: usize, a: usize, b: usize, cross: f64) -> DMatrix<f64> {
+        let mut p = DMatrix::from_diagonal(&DVector::from_fn(dim, |i, _| 10.0 + i as f64));
+        p[(a, b)] = cross;
+        p[(b, a)] = cross;
+        p
+    }
+
+    #[test]
+    fn ctrv_vertical_mapping_carries_z_vz_and_matches_planar_horizontally() {
+        let theta = 0.5_f64;
+        let x = DVector::from_column_slice(&[10.0, 20.0, theta, 100.0, 0.1, 9000.0, -3.0]);
+        // Cross-covariance between v (3) and z (5).
+        let p = vertical_test_cov(7, 3, 5, 2.0);
+        let (xc, pc) = CtrvVerticalMapping.to_common(&x, &p);
+        assert_eq!((xc[4], xc[5]), (9000.0, -3.0));
+        assert_eq!((pc[(4, 4)], pc[(5, 5)]), (p[(5, 5)], p[(6, 6)]));
+        // cov(vx, z) = cos(theta) * cov(v, z); cov(vy, z) = sin(theta) * cov(v, z).
+        assert!((pc[(1, 4)] - theta.cos() * 2.0).abs() < 1e-12);
+        assert!((pc[(3, 4)] - theta.sin() * 2.0).abs() < 1e-12);
+
+        // Horizontal moments equal the planar mapping's on the planar block.
+        let planar_x = x.rows(0, 5).clone_owned();
+        let planar_p = p.view((0, 0), (5, 5)).clone_owned();
+        let (xh, ph) = CtrvMapping.to_common(&planar_x, &planar_p);
+        assert_eq!(xc.rows(0, 4), xh.rows(0, 4));
+        assert_eq!(pc.view((0, 0), (4, 4)), ph.view((0, 0), (4, 4)));
+
+        // Round trip restores every component except the re-created omega.
+        let (xr, pr) = CtrvVerticalMapping.from_common(&xc, &pc);
+        assert_eq!(xr.len(), 7);
+        for i in [0, 1, 2, 3, 5, 6] {
+            assert!((xr[i] - x[i]).abs() < 1e-9, "component {i}");
+        }
+        assert_eq!((xr[4], pr[(4, 4)]), (0.0, TURN_RATE_RESET_VARIANCE));
+        assert!((pr[(5, 5)] - p[(5, 5)]).abs() < 1e-9);
+        assert!((pr[(3, 5)] - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn ct_vertical_mapping_is_the_exact_marginal_and_round_trips() {
+        let x = DVector::from_column_slice(&[1.0, 2.0, 3.0, 4.0, 0.5, 7000.0, 1.5]);
+        // Cross-covariance between vx (1) and vz (6).
+        let p = vertical_test_cov(7, 1, 6, 1.25);
+        let (xc, pc) = CtVerticalMapping.to_common(&x, &p);
+        assert_eq!(xc.as_slice(), &[1.0, 2.0, 3.0, 4.0, 7000.0, 1.5]);
+        assert_eq!(pc[(1, 5)], 1.25);
+        assert_eq!(pc[(4, 4)], p[(5, 5)]);
+
+        let (xr, pr) = CtVerticalMapping.from_common(&xc, &pc);
+        assert_eq!(xr.as_slice(), &[1.0, 2.0, 3.0, 4.0, 0.0, 7000.0, 1.5]);
+        for (i, j) in [(0, 0), (1, 6), (5, 5), (6, 6), (5, 6)] {
+            assert_eq!(pr[(i, j)], p[(i, j)], "entry ({i}, {j})");
+        }
+        assert_eq!(pr[(4, 4)], TURN_RATE_RESET_VARIANCE);
+        assert!((0..7).filter(|&k| k != 4).all(|k| pr[(4, k)] == 0.0));
+    }
+
+    #[test]
+    fn preset_turn_modes_carry_altitude_and_climb_rate() {
+        let x0 = DVector::from_column_slice(&[0.0, 100.0, 0.0, 0.0, 10000.0, 2.0]);
+        let p0 = DMatrix::identity(6, 6) * 25.0;
+        let h = pos_obs_h();
+        let r = DMatrix::identity(3, 3) * 100.0;
+        for config in [
+            ImmConfig::cv_ctrv(1.0, 5.0, 0.5),
+            ImmConfig::cv_ca_ctrv_ct(5.0, 1.0, 2.0, 0.1),
+        ] {
+            let mut imm = ImmFilter::new(config, &x0, &p0);
+            for f in &imm.filters {
+                let (xc, pc) = f.mapping.to_common(f.leaf.x(), f.leaf.p());
+                assert_eq!((xc[4], xc[5]), (10000.0, 2.0));
+                assert!((pc[(4, 4)] - 25.0).abs() < 1e-12);
+            }
+            // One noise-free cycle at the truth: every mode predicts z = 10002.
+            let z = DVector::from_column_slice(&[100.0, 0.0, 10002.0]);
+            let (x_pred, _) = imm.predict(1.0);
+            assert!((x_pred[4] - 10002.0).abs() < 1e-9);
+            let res = imm.update_with_measurement(&z, &h, &r);
+            assert!((res.state[4] - 10002.0).abs() < 1e-9);
+        }
+    }
+
+    // imm-pluggable-leaf-filter, "Default leaf kind equals an explicit EKF
+    // leaf": `ImmFilter::new` and an explicit `Ekf` bank built from the same
+    // preset must agree bit-for-bit after every call. This replaces the old
+    // byte-identity-with-the-pre-refactor-bank guarantee.
+    fn assert_bit_identical(a: &ImmFilter, b: &ImmFilter, call: &str) {
+        let (xa, pa) = a.combine();
+        let (xb, pb) = b.combine();
+        assert_eq!(xa, xb, "{call}: combined state");
+        assert_eq!(pa, pb, "{call}: combined covariance");
+        assert_eq!(
+            a.mode_probabilities, b.mode_probabilities,
+            "{call}: mode probabilities"
+        );
+    }
+
+    /// Run a fixed sequence of full steps, coasts, and split predict/update
+    /// calls on two banks, asserting bit-identity after every call.
+    fn run_bit_identity_sequence(make: impl Fn() -> ImmConfig) {
+        let x0 = DVector::from_column_slice(&[0.0, 80.0, 0.0, 60.0, 1000.0, 1.0]);
+        let p0 = DMatrix::identity(6, 6) * 25.0;
+        let mut a = ImmFilter::new(make(), &x0, &p0);
+        let mut b = ImmFilter::with_leaf_kind(make(), ImmLeafKind::Ekf, &x0, &p0);
+        assert_eq!(a.leaf_kind, ImmLeafKind::Ekf);
+        assert_eq!(b.leaf_kind, ImmLeafKind::Ekf);
+        assert_bit_identical(&a, &b, "construction");
+        let h = pos_obs_h();
+        let r = DMatrix::identity(3, 3) * 100.0;
+        for k in 1..=9 {
+            let t = k as f64;
+            let z = DVector::from_column_slice(&[
+                80.0 * t + 4.0 * (1.7 * t).sin(),
+                60.0 * t - 3.0 * (0.9 * t).cos(),
+                1000.0 + t + 2.0 * (2.3 * t).sin(),
+            ]);
+            match k % 3 {
+                0 => {
+                    let pa = a.predict(1.0);
+                    let pb = b.predict(1.0);
+                    assert_eq!(pa, pb, "predict {k}: predicted estimate");
+                    assert_bit_identical(&a, &b, &format!("predict {k}"));
+                }
+                1 => {
+                    let ra = a.step(1.0, &z, &h, &r);
+                    let rb = b.step(1.0, &z, &h, &r);
+                    assert_eq!(ra.state, rb.state, "step {k}: state");
+                    assert_eq!(ra.covariance, rb.covariance, "step {k}: covariance");
+                    assert_eq!(ra.mode_probabilities, rb.mode_probabilities, "step {k}: μ");
+                    assert_bit_identical(&a, &b, &format!("step {k}"));
+                }
+                _ => {
+                    let pa = a.predict(0.5);
+                    let pb = b.predict(0.5);
+                    assert_eq!(pa, pb, "split predict {k}");
+                    let ra = a.update_with_measurement(&z, &h, &r);
+                    let rb = b.update_with_measurement(&z, &h, &r);
+                    assert_eq!(ra.state, rb.state, "split update {k}: state");
+                    assert_eq!(ra.covariance, rb.covariance, "split update {k}: covariance");
+                    assert_bit_identical(&a, &b, &format!("split update {k}"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn new_equals_explicit_ekf_cv_ca() {
+        run_bit_identity_sequence(|| ImmConfig::cv_ca(1.0, 1.0));
+    }
+
+    #[test]
+    fn new_equals_explicit_ekf_cv_ctrv() {
+        run_bit_identity_sequence(|| ImmConfig::cv_ctrv(1.0, 5.0, 0.5));
+    }
+
+    #[test]
+    fn new_equals_explicit_ekf_cv_ca_ctrv_ct() {
+        run_bit_identity_sequence(|| ImmConfig::cv_ca_ctrv_ct(5.0, 1.0, 2.0, 0.1));
     }
 
     // Task 3.9 (orbital-ballistic-filter-models): Reentry7Mapping drops and

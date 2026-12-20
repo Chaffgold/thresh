@@ -6,7 +6,9 @@
 //! 3. posteriors, combinations and elapsed-time log-likelihoods from given
 //!    inputs and closed forms;
 //! 4. native conformance against the oracle and the hand-derived values;
-//! 5. configuration validation (V).
+//! 5. configuration validation (V);
+//! 6. native property tests of the preset turn modes' vertical channel and
+//!    of the presets' parameters, which the oracle does not reimplement.
 //!
 //! Scope: every native test here uses a configuration whose outputs depend on
 //! no listed unspecified policy — floor 0; every predicted probability above
@@ -23,7 +25,7 @@
 mod support;
 
 use nalgebra::{DMatrix, DVector, SymmetricEigen};
-use thresh_filter::imm::{ImmConfig, ImmFilter, ImmLeafKind};
+use thresh_filter::imm::{ImmConfig, ImmFilter, ImmLeafKind, StateMapping};
 
 use support::imm_fixtures::{
     ATOL, CycleRecord, ELAPSED_TIMES, END_TO_END_CYCLES, PROBABILITY_SUM_TOL, RTOL, Residual,
@@ -31,10 +33,10 @@ use support::imm_fixtures::{
     assert_predicted_probabilities_above_bound, assert_probabilities_sum_to_one,
     assert_slice_close, assert_vector_close, measurement_sequence, mu_worked, native_cv_bank,
     native_cv_ca_bank, native_cv_cv_bank, native_leaf, native_step, oracle_cv_ca_modes,
-    oracle_cv_cv_modes, pi_asymmetric, pi_identity, pi_symmetric, pi_zero_destination, ratio,
-    rational_vector, run_cv_cv_end_to_end, underflow_sequence, worked_ca_common, worked_ca_leaf,
-    worked_cv_ca_leaves, worked_cv_cv_leaves, worked_cv_leaf, worked_measurement,
-    zero_destination_exact_mean,
+    oracle_cv_cv_modes, pi_asymmetric, pi_identity, pi_symmetric, pi_zero_destination,
+    position_observation, ratio, rational_vector, run_cv_cv_end_to_end, underflow_sequence,
+    worked_ca_common, worked_ca_leaf, worked_cv_ca_leaves, worked_cv_cv_leaves, worked_cv_leaf,
+    worked_measurement, zero_destination_exact_mean,
 };
 use support::imm_oracle::{
     Gaussian, LinearMode, Measurement, MixedEstimate, ca_common_selector, ca_process_noise,
@@ -1087,4 +1089,190 @@ fn imm_filter_with_leaf_kind_panics_on_negative_transition_entry() {
         &DVector::zeros(6),
         &DMatrix::identity(6, 6),
     );
+}
+
+// ---------------------------------------------------------------------------
+// 6. Preset turn modes and preset parameters (native property tests)
+// ---------------------------------------------------------------------------
+
+/// Altitude h of the shifted runs (m).
+const PRESET_ALTITUDE: f64 = 10_000.0;
+
+/// The library presets that include turn modes, at the parameters the eval
+/// harness and the maneuvering criterion use.
+fn turn_presets() -> [(&'static str, ImmConfig); 2] {
+    [
+        ("cv_ctrv", ImmConfig::cv_ctrv(1.0, 5.0, 0.5)),
+        (
+            "cv_ca_ctrv_ct",
+            ImmConfig::cv_ca_ctrv_ct(5.0, 1.0, 2.0, 0.1),
+        ),
+    ]
+}
+
+/// Common-state birth estimate at altitude `z0`: 100 m/s on a heading that is
+/// not axis-aligned, vertical variances 100 m² and 25 (m/s)².
+fn preset_initial(z0: f64) -> (DVector<f64>, DMatrix<f64>) {
+    let x = DVector::from_column_slice(&[0.0, 80.0, 0.0, 60.0, z0, 0.0]);
+    let p = DMatrix::from_diagonal(&DVector::from_column_slice(&[
+        100.0, 25.0, 100.0, 25.0, 100.0, 25.0,
+    ]));
+    (x, p)
+}
+
+#[test]
+fn native_preset_turn_modes_report_own_altitude() {
+    for (name, config) in turn_presets() {
+        let (x0, p0) = preset_initial(PRESET_ALTITUDE);
+        let bank = ImmFilter::new(config, &x0, &p0);
+        for (j, f) in bank.filters.iter().enumerate() {
+            let (xc, pc) = f.mapping.to_common(f.leaf.x(), f.leaf.p());
+            let label = format!("{name} mode {j}");
+            assert_slice_close(
+                Residual::NativeVsHand,
+                &format!("{label} [z, vz]"),
+                &[xc[4], xc[5]],
+                &[PRESET_ALTITUDE, 0.0],
+            );
+            assert_slice_close(
+                Residual::NativeVsHand,
+                &format!("{label} [var z, var vz]"),
+                &[pc[(4, 4)], pc[(5, 5)]],
+                &[100.0, 25.0],
+            );
+        }
+    }
+}
+
+/// Truth position at time `t` (s): 100 m/s straight for 10 s, then a
+/// 0.1 rad/s counter-clockwise turn, climbing at 3 m/s from altitude `z0`.
+fn translation_truth(t: f64, z0: f64) -> [f64; 3] {
+    let (v, theta0, omega, t_turn) = (100.0, 0.6_f64.atan2(0.8), 0.1, 10.0);
+    let straight = t.min(t_turn);
+    let (mut x, mut y) = (v * straight * theta0.cos(), v * straight * theta0.sin());
+    if t > t_turn {
+        let theta = theta0 + omega * (t - t_turn);
+        x += v / omega * (theta.sin() - theta0.sin());
+        y += v / omega * (theta0.cos() - theta.cos());
+    }
+    [x, y, z0 + 3.0 * t]
+}
+
+/// Deterministic, noise-like measurement offsets (m) for scan `k`.
+fn translation_offset(k: usize) -> [f64; 3] {
+    let t = k as f64;
+    [
+        7.0 * (1.3 * t).sin(),
+        -6.0 * (0.7 * t + 0.4).cos(),
+        5.0 * (2.1 * t).sin(),
+    ]
+}
+
+/// Number of 1 s scans in each translation run.
+const TRANSLATION_SCANS: usize = 25;
+
+/// Run `config` from the birth estimate at `z0` over the translation
+/// trajectory, with position measurements and R = 100 I, returning every
+/// step's mode probabilities, combined state and combined covariance.
+fn run_translation(config: ImmConfig, z0: f64) -> Vec<(DVector<f64>, DVector<f64>, DMatrix<f64>)> {
+    let (x0, p0) = preset_initial(z0);
+    let mut bank = ImmFilter::new(config, &x0, &p0);
+    let (h, r) = (position_observation(), DMatrix::identity(3, 3) * 100.0);
+    (1..=TRANSLATION_SCANS)
+        .map(|k| {
+            let truth = translation_truth(k as f64, z0);
+            let offset = translation_offset(k);
+            let z = DVector::from_fn(3, |i, _| truth[i] + offset[i]);
+            let res = bank.step(1.0, &z, &h, &r);
+            (res.mode_probabilities, res.state, res.covariance)
+        })
+        .collect()
+}
+
+/// Shifting the initial estimate, truth and measurements by `h` in z leaves
+/// the mode probabilities and the horizontal estimate unchanged and shifts
+/// the combined z by `h` (`imm-estimation`, "Vertical-translation invariance").
+fn check_vertical_translation_invariance(name: &str, make: impl Fn() -> ImmConfig) {
+    let ground = run_translation(make(), 0.0);
+    let shifted = run_translation(make(), PRESET_ALTITUDE);
+    let z_tol = ATOL + RTOL * PRESET_ALTITUDE;
+    for (k, (g, s)) in ground.iter().zip(&shifted).enumerate() {
+        let label = format!("{name} scan {}", k + 1);
+        assert_vector_close(Residual::NativeVsNative, &format!("{label} μ"), &s.0, &g.0);
+        assert_slice_close(
+            Residual::NativeVsNative,
+            &format!("{label} horizontal mean"),
+            &s.1.as_slice()[..4],
+            &g.1.as_slice()[..4],
+        );
+        assert_matrix_close(
+            Residual::NativeVsNative,
+            &format!("{label} horizontal covariance"),
+            &s.2.view((0, 0), (4, 4)).clone_owned(),
+            &g.2.view((0, 0), (4, 4)).clone_owned(),
+        );
+        let dz = (s.1[4] - PRESET_ALTITUDE) - g.1[4];
+        assert!(
+            dz.abs() <= z_tol,
+            "{label}: combined z − h differs from the ground run by {dz:e} (tolerance {z_tol:e})"
+        );
+    }
+}
+
+#[test]
+fn native_vertical_translation_invariance_cv_ctrv() {
+    check_vertical_translation_invariance("cv_ctrv", || ImmConfig::cv_ctrv(1.0, 5.0, 0.5));
+}
+
+#[test]
+fn native_vertical_translation_invariance_cv_ca_ctrv_ct() {
+    check_vertical_translation_invariance("cv_ca_ctrv_ct", || {
+        ImmConfig::cv_ca_ctrv_ct(5.0, 1.0, 2.0, 0.1)
+    });
+}
+
+/// Common state a mapping reports for the probe state
+/// `[1, 2, 0, 3, 0, 4, 5, 0, 0]` truncated to its model dimension. The probe
+/// tells the mode layouts apart: CTRV reads `[x, y, θ, v]`, CT reads
+/// `[x, vx, y, vy]`.
+fn probe_common(mapping: &dyn StateMapping) -> Vec<f64> {
+    let probe = [1.0, 2.0, 0.0, 3.0, 0.0, 4.0, 5.0, 0.0, 0.0];
+    let n = mapping.model_dim();
+    let x = DVector::from_column_slice(&probe[..n]);
+    let p = DMatrix::identity(n, n);
+    mapping.to_common(&x, &p).0.as_slice().to_vec()
+}
+
+#[test]
+fn native_presets_keep_parameters_and_mode_order() {
+    let two_mode_pi = DMatrix::from_row_slice(2, 2, &[0.95, 0.05, 0.05, 0.95]);
+    for config in [
+        ImmConfig::cv_ca(1.0, 1.0),
+        ImmConfig::cv_ctrv(1.0, 5.0, 0.5),
+    ] {
+        assert_eq!(config.transition_matrix, two_mode_pi);
+        assert_eq!(config.initial_mode_probabilities.as_slice(), &[0.5, 0.5]);
+    }
+    let config = ImmConfig::cv_ca_ctrv_ct(5.0, 1.0, 2.0, 0.1);
+    let cross = (1.0 - 0.90) / 3.0;
+    let four_mode_pi = DMatrix::from_fn(4, 4, |i, j| if i == j { 0.90 } else { cross });
+    assert_eq!(config.transition_matrix, four_mode_pi);
+    assert_eq!(config.initial_mode_probabilities.as_slice(), &[0.25; 4]);
+    // Mode order CV, CA, vertical CTRV, vertical CT: state dimensions and
+    // the layout each mapping reads from the probe.
+    let dims: Vec<usize> = config.models.iter().map(|m| m.state_dim()).collect();
+    assert_eq!(dims, [6, 9, 7, 7]);
+    let commons: Vec<Vec<f64>> = config
+        .mappings
+        .iter()
+        .map(|m| probe_common(m.as_ref()))
+        .collect();
+    assert_eq!(commons[0], [1.0, 2.0, 0.0, 3.0, 0.0, 4.0]); // CV: identity
+    assert_eq!(commons[1], [1.0, 2.0, 3.0, 0.0, 5.0, 0.0]); // CA: [x, vx, y, vy, z, vz] of 9-D
+    assert_eq!(commons[2], [1.0, 3.0, 2.0, 0.0, 4.0, 5.0]); // CTRV: v = 3 at θ = 0
+    assert_eq!(commons[3], [1.0, 2.0, 0.0, 3.0, 4.0, 5.0]); // CT: [x, vx, y, vy] then z, vz
+    let ctrv_preset = ImmConfig::cv_ctrv(1.0, 5.0, 0.5);
+    let dims: Vec<usize> = ctrv_preset.models.iter().map(|m| m.state_dim()).collect();
+    assert_eq!(dims, [6, 7]);
+    assert_eq!(probe_common(ctrv_preset.mappings[1].as_ref()), commons[2]);
 }

@@ -80,6 +80,14 @@ mathematics. In the common state `[x, vx, y, vy, z, vz]` (m, m/s):
   `x = Σ_j μ⁺_j x_j`, `P = Σ_j μ⁺_j [P_j + (x_j − x)(x_j − x)ᵀ]` under
   whichever mode probabilities are in effect, including probabilities
   supplied by the learned classifier.
+- **Vertical channel of the preset turn modes.** In `ImmConfig::cv_ctrv` and
+  `ImmConfig::cv_ca_ctrv_ct`, each turn mode is a planar CTRV or coordinated
+  turn extended by `models::vertical_cv::VerticalCv`, so it carries its own
+  `z`, `vz`, their variances and their cross-covariances, and reports them in
+  the common state. The vertical channel uses the CV per-axis dynamics with
+  `σ_z` equal to the preset's CV `σ_a`. The presets keep their parameter
+  lists, transition matrices, initial probabilities and the CV, CA, CTRV, CT
+  mode order. Verified by vertical-translation invariance tests.
 
 **Not specified.** These are current implementation choices, not contract.
 The follow-up OpenSpec change `correct-native-imm-mode-policies` changes
@@ -99,9 +107,10 @@ them deliberately:
 - the reconstruction of a mode's own state from common-state moments,
   including components outside the common state such as acceleration
   (currently mean 0, variance 100 (m/s²)²) and turn rate;
-- the common-state representation of speed, heading and turn-rate modes
-  (CTRV, CT), including their vertical channel (currently `z = vz = 0` with
-  variance 100);
+- the common-state representation of a caller-assembled mode whose state
+  lacks common-state components, such as the planar `CtrvMapping` and
+  `CtMapping`, which still write `z = vz = 0` with variance 100 and are valid
+  only when altitude is unobserved;
 - how the transition matrix depends on the elapsed time, other than for a
   1 s cycle (currently applied as configured for every `dt`);
 - behaviour when an innovation covariance is not positive definite or is
