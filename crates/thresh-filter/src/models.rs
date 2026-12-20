@@ -8,6 +8,7 @@ pub mod ctrv;
 pub mod cv;
 pub mod equinoctial;
 pub mod kepler_j2;
+mod turn_kernels;
 pub mod vertical_cv;
 
 #[cfg(test)]
@@ -116,6 +117,62 @@ mod tests {
                 &ct,
                 &ct_state(omega),
                 1.0,
+            );
+        }
+    }
+
+    #[test]
+    fn turn_model_jacobians_match_central_differences_near_zero_turn_rate() {
+        let ctrv = Ctrv::new(5.0, 0.5);
+        let ct = CoordinatedTurn::new(2.0, 0.1);
+        for omega in [0.0, 1e-7, -1e-7, 2e-6, 1e-4, 1e-2, 0.15] {
+            assert_jacobian_matches_transition(
+                &format!("CTRV ω {omega}"),
+                &ctrv,
+                &ctrv_state(omega),
+                1.0,
+            );
+            assert_jacobian_matches_transition(
+                &format!("CT ω {omega}"),
+                &ct,
+                &ct_state(omega),
+                1.0,
+            );
+        }
+    }
+
+    /// `state-estimation`, "Turn-rate column at zero turn rate".
+    #[test]
+    fn turn_rate_columns_at_zero_turn_rate_are_the_limits() {
+        let dt = 1.5;
+        let (theta, v) = (0.7_f64, 100.0);
+        let ctrv = Ctrv::new(5.0, 0.5).jacobian(&ctrv_state(0.0), dt);
+        let expected = [
+            -v * theta.sin() * dt * dt / 2.0,
+            v * theta.cos() * dt * dt / 2.0,
+            dt,
+            0.0,
+            1.0,
+        ];
+        for (i, want) in expected.iter().enumerate() {
+            assert!(
+                (ctrv[(i, 4)] - want).abs() <= 1e-12 * want.abs().max(1.0),
+                "CTRV row {i}"
+            );
+        }
+        let (vx, vy) = (60.0, 80.0);
+        let ct = CoordinatedTurn::new(2.0, 0.1).jacobian(&ct_state(0.0), dt);
+        let expected = [
+            -vy * dt * dt / 2.0,
+            -vy * dt,
+            vx * dt * dt / 2.0,
+            vx * dt,
+            1.0,
+        ];
+        for (i, want) in expected.iter().enumerate() {
+            assert!(
+                (ct[(i, 4)] - want).abs() <= 1e-12 * want.abs().max(1.0),
+                "CT row {i}"
             );
         }
     }
