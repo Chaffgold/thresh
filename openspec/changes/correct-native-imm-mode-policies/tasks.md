@@ -87,16 +87,16 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
 
 ## 4. F4 and LL-SHIFT: one exclusion predicate, exact posterior
 
-- [ ] 4.1 Make c_j > 0 the only activity test for mixing, the posterior and combination, and delete the F4 constants: the 1e-30 mixing threshold (`src/imm.rs:912`) and the 1e-300 clamp on c_j (`:1066`). Excluded modes keep their estimate and are still predicted. They are updated when usable, in an update in which some active mode is usable (7.1 adds the no-usable-mode case). Moment matching skips zero weights. Write each change as phase helpers.
+- [x] 4.1 Make c_j > 0 the only activity test for mixing, the posterior and combination, and delete the F4 constants: the 1e-30 mixing threshold (`src/imm.rs:912`) and the 1e-300 clamp on c_j (`:1066`). Excluded modes keep their estimate and are still predicted. They are updated when usable, in an update in which some active mode is usable (7.1 adds the no-usable-mode case). Moment matching skips zero weights. Write each change as phase helpers.
   - **Verify:**
-    - `grep -n "1e-30" src/imm.rs` finds nothing, and the only `1e-300` left is the F8 determinant clamp in the update (`:1030`), which 7.1 removes;
+    - `grep -nE "1e-30([^0]|$)" src/imm.rs` finds nothing, and the only `1e-300` left is the F8 determinant clamp in the update (`:1030`), which 7.1 removes; _the plain pattern `1e-30` also matches that `1e-300` literal, so the word-bounded pattern is the check until 7.1_;
     - new unit tests show an excluded mode is left unmixed and gets posterior 0;
     - the cognitive complexity of each new function is ≤ 15 by inspection, confirmed by zero new `rust:S3776` issues at 16.3.
-- [ ] 4.2 Shift by the largest active log-likelihood before adding ln c_j, and normalise in shifted coordinates.
+- [x] 4.2 Shift by the largest active log-likelihood before adding ln c_j, and normalise in shifted coordinates.
   - **Verify:** given c = [0.6, 0.4] and ℓ = [−1e16, −1e16 − 2], a unit test returns [0.9172430971043682, 0.08275690289563169].
-- [ ] 4.3 Add these `imm_reference` tests, with manifest edits:
+- [x] 4.3 Add these `imm_reference` tests, with manifest edits:
   - re-homed from `imm_current_policy`: `native_far_measurement_zero_destination_gives_exact_posterior` and `native_negligible_destination_mixes_own_estimate`;
-  - new: `native_posterior_keeps_priors_at_extreme_log_likelihoods`, `native_excluded_mode_keeps_own_estimate` and `native_excluded_mode_re_enters_from_time_aligned_estimate`.
+  - new: `native_posterior_keeps_priors_at_extreme_log_likelihoods`, `native_excluded_mode_keeps_own_estimate` and `native_excluded_mode_re_enters_from_time_aligned_estimate`. _The extreme-ℓ test calls the new public pure function `imm::analytic_mode_posterior`, which the bank's update uses: at |ℓ| ≈ 1e16 a bank's own log-likelihoods carry rounding of order one, so the specified values are checkable only on given log-likelihoods. The function returns `None` when no mode is active, for 7.1. The far-measurement test adds a second configuration with μ = [1, 0] in which the excluded mode's own estimate is nearer the measurement, so its log-likelihood is the larger one (coverage item)._
 
   Also:
   - update the stale comment at `tests/imm_reference.rs:816-819` (comment only). It sits inside the body of `native_cv_ca_zero_destination_floor_zero_gives_exact_posterior`;
@@ -106,7 +106,7 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
     - the spec scenarios "Negligible predicted probability", "Zero predicted probability leaves a mode unmixed", "Far measurement at a zero-probability destination", "Extreme log-likelihood magnitudes", "Excluded mode keeps its own estimate" and "Re-entry after exclusion" pass;
     - no existing `imm_reference` test changes a statement, input or expected value. Within the existing `#[test]` functions, `git diff -U0` of `tests/imm_reference.rs` removes only the comment lines at `:816-819`;
     - the checker passes.
-- [ ] 4.4 Update the README thresholds bullet.
+- [x] 4.4 Update the README thresholds bullet.
   - **Verify:** checked by review.
 
 ## 5. F3: default floor zero, strict positive floor

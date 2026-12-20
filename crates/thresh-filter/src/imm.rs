@@ -1285,6 +1285,115 @@ impl ImmConfig {
 }
 
 // ---------------------------------------------------------------------------
+// Mode-probability mathematics (shared by interaction, update and combine)
+// ---------------------------------------------------------------------------
+
+/// Predicted mode probabilities `c_j = Σ_i π_ij μ_i`.
+fn predicted_probabilities(pi: &DMatrix<f64>, mu: &DVector<f64>) -> DVector<f64> {
+    pi.transpose() * mu
+}
+
+/// Conditional mixing weights `μ_i|j = π_ij μ_i / c_j` (rows `i`, columns
+/// `j`) for every destination with `c_j > 0`, however small; the column of a
+/// destination with `c_j = 0` is zero. No threshold other than zero is used.
+fn mixing_weights(pi: &DMatrix<f64>, mu: &DVector<f64>, c: &DVector<f64>) -> DMatrix<f64> {
+    let n = mu.len();
+    DMatrix::from_fn(n, n, |i, j| {
+        if c[j] > 0.0 {
+            pi[(i, j)] * mu[i] / c[j]
+        } else {
+            0.0
+        }
+    })
+}
+
+/// Moment match `x = Σ w_k x_k`, `P = Σ w_k [P_k + (x_k − x)(x_k − x)ᵀ]` of
+/// common-state estimates. An exactly-zero weight is skipped, so a mode
+/// with zero weight cannot affect the result whatever its estimate holds;
+/// a non-finite weight is not skipped and makes the result non-finite.
+fn moment_match(
+    estimates: &[(DVector<f64>, DMatrix<f64>)],
+    weights: impl Iterator<Item = f64> + Clone,
+) -> (DVector<f64>, DMatrix<f64>) {
+    let mut mean: DVector<f64> = DVector::zeros(COMMON_STATE_DIM);
+    for ((x, _), w) in estimates.iter().zip(weights.clone()) {
+        if w != 0.0 {
+            mean += x * w;
+        }
+    }
+    let mut cov: DMatrix<f64> = DMatrix::zeros(COMMON_STATE_DIM, COMMON_STATE_DIM);
+    for ((x, p), w) in estimates.iter().zip(weights) {
+        if w != 0.0 {
+            let delta = x - &mean;
+            cov += (p + &delta * delta.transpose()) * w;
+        }
+    }
+    (mean, cov)
+}
+
+/// Apply the mode-probability floor: raise every probability to at least
+/// `floor`, then renormalise.
+fn apply_floor(posterior: DVector<f64>, floor: f64) -> DVector<f64> {
+    let floored = posterior.map(|p| p.max(floor));
+    let sum = floored.sum();
+    floored / sum
+}
+
+/// Exact Bayes mode-probability posterior over the active modes,
+/// `μ⁺_j = c_j exp(ℓ_j) / Σ_k c_k exp(ℓ_k)` (`imm-estimation`, "Analytic
+/// mode-probability posterior").
+///
+/// A mode is active when its predicted probability `c_j` is positive and its
+/// log-likelihood `ℓ_j` is finite; every other mode gets exactly zero,
+/// whatever its log-likelihood. The evaluation is in log space: each active
+/// log-likelihood is shifted by the largest active one before `ln c_j` is
+/// added, and the weights are normalised by log-sum-exp in the shifted
+/// coordinates, so the predicted probabilities survive at any finite
+/// log-likelihood magnitude and the result sums to one. Exactness is
+/// relative to the given log-likelihoods.
+///
+/// Returns `None` when no mode is active.
+///
+/// ```
+/// use nalgebra::DVector;
+/// use thresh_filter::imm::analytic_mode_posterior;
+///
+/// let c = DVector::from_column_slice(&[0.6, 0.4]);
+/// let mu = analytic_mode_posterior(&c, &[-1e16, -1e16 - 2.0]).unwrap();
+/// assert!((mu[0] - 0.9172430971043682).abs() < 1e-12);
+/// ```
+pub fn analytic_mode_posterior(
+    predicted: &DVector<f64>,
+    log_likelihoods: &[f64],
+) -> Option<DVector<f64>> {
+    let active = |j: usize| predicted[j] > 0.0 && log_likelihoods[j].is_finite();
+    let n = predicted.len();
+    let max_active = (0..n)
+        .filter(|&j| active(j))
+        .map(|j| log_likelihoods[j])
+        .fold(f64::NEG_INFINITY, f64::max);
+    if max_active == f64::NEG_INFINITY {
+        return None;
+    }
+    let log_weights: Vec<f64> = (0..n)
+        .map(|j| {
+            if active(j) {
+                (log_likelihoods[j] - max_active) + predicted[j].ln()
+            } else {
+                f64::NEG_INFINITY
+            }
+        })
+        .collect();
+    let max_weight = log_weights
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    let weights = DVector::from_iterator(n, log_weights.iter().map(|lw| (lw - max_weight).exp()));
+    let sum = weights.sum();
+    Some(weights / sum)
+}
+
+// ---------------------------------------------------------------------------
 // Model-conditioned filter
 // ---------------------------------------------------------------------------
 
@@ -1519,63 +1628,44 @@ impl ImmFilter {
     /// outside the common state (acceleration, turn rate, ballistic
     /// coefficient) are therefore carried, not re-created.
     pub fn interaction_step(&mut self) {
-        let n = self.num_models();
-        let mu = &self.mode_probabilities;
-        let pi = &self.transition_matrix;
-
-        // Compute predicted mode probabilities c_j = sum_i(pi_{ij} * mu_i)
-        let mut c_bar: DVector<f64> = DVector::zeros(n);
-        for j in 0..n {
-            for i in 0..n {
-                c_bar[j] += pi[(i, j)] * mu[i];
+        let c = predicted_probabilities(&self.transition_matrix, &self.mode_probabilities);
+        let weights = mixing_weights(&self.transition_matrix, &self.mode_probabilities, &c);
+        let commons = self.common_estimates();
+        for j in 0..self.num_models() {
+            // A mode with c_j = 0 is excluded: it is not mixed and keeps its
+            // own estimate, including its components outside the common
+            // state (`imm-estimation`, "Zero-probability mode exclusion").
+            if c[j] > 0.0 {
+                let (mixed_state, mixed_cov) =
+                    moment_match(&commons, weights.column(j).iter().copied());
+                self.back_project_mixed(j, &mixed_state, &mixed_cov);
             }
         }
+    }
 
-        // Compute mixing probabilities mu_{i|j} = pi_{ij} * mu_i / c_j
-        let mut mixing_probs = DMatrix::<f64>::zeros(n, n);
-        for j in 0..n {
-            if c_bar[j] > 1e-30 {
-                for i in 0..n {
-                    mixing_probs[(i, j)] = pi[(i, j)] * mu[i] / c_bar[j];
-                }
-            }
-        }
-
-        // Project all filter states into common space
-        let common_states: Vec<(DVector<f64>, DMatrix<f64>)> = self
-            .filters
+    /// Every mode's estimate in the common state.
+    fn common_estimates(&self) -> Vec<(DVector<f64>, DMatrix<f64>)> {
+        self.filters
             .iter()
             .map(|f| f.mapping.to_common(f.leaf.x(), f.leaf.p()))
-            .collect();
+            .collect()
+    }
 
-        // For each target model j, compute mixed state/covariance in common space
-        for j in 0..n {
-            // Mixed state: x_j^0 = sum_i(mu_{i|j} * x_i_common)
-            let mut mixed_state: DVector<f64> = DVector::zeros(6);
-            for i in 0..n {
-                let term: DVector<f64> = mixing_probs[(i, j)] * &common_states[i].0;
-                mixed_state += term;
-            }
-
-            // Mixed covariance: P_j^0 = sum_i(mu_{i|j} * (P_i + delta_i * delta_i'))
-            let mut mixed_cov: DMatrix<f64> = DMatrix::zeros(6, 6);
-            for i in 0..n {
-                let delta = &common_states[i].0 - &mixed_state;
-                let p_i = &common_states[i].1;
-                let term: DMatrix<f64> = mixing_probs[(i, j)] * (p_i + &delta * delta.transpose());
-                mixed_cov += term;
-            }
-
-            // Back-project to model j's native space, keeping mode j's own
-            // components outside the common state (its pre-mixing estimate
-            // is the prior of the conditional reconstruction).
-            let f = &mut self.filters[j];
-            let (ms, mc) =
-                f.mapping
-                    .from_common_with_prior(&mixed_state, &mixed_cov, f.leaf.x(), f.leaf.p());
-            f.leaf.set_x(ms);
-            f.leaf.set_p(mc);
-        }
+    /// Back-project mode `j`'s mixed common moments to its own state,
+    /// keeping its components outside the common state (its pre-mixing
+    /// estimate is the prior of the conditional reconstruction).
+    fn back_project_mixed(
+        &mut self,
+        j: usize,
+        mixed_state: &DVector<f64>,
+        mixed_cov: &DMatrix<f64>,
+    ) {
+        let f = &mut self.filters[j];
+        let (ms, mc) =
+            f.mapping
+                .from_common_with_prior(mixed_state, mixed_cov, f.leaf.x(), f.leaf.p());
+        f.leaf.set_x(ms);
+        f.leaf.set_p(mc);
     }
 
     /// Run the interaction and prediction steps, then return the combined
@@ -1686,79 +1776,22 @@ impl ImmFilter {
         log_likelihoods
     }
 
-    /// Update mode probabilities using innovation likelihoods.
+    /// Update mode probabilities using innovation likelihoods: the exact
+    /// posterior over the active modes ([`analytic_mode_posterior`]), then
+    /// the configured floor.
     fn update_mode_probabilities(&mut self, log_likelihoods: &[f64]) {
-        let n = self.num_models();
-        let mu = &self.mode_probabilities;
-        let pi = &self.transition_matrix;
-
-        // Predicted mode probabilities c_j = sum_i(pi_{ij} * mu_i)
-        let mut c_bar: DVector<f64> = DVector::zeros(n);
-        for j in 0..n {
-            for i in 0..n {
-                c_bar[j] += pi[(i, j)] * mu[i];
-            }
-        }
-
-        // Log-space: log(c_j * Lambda_j)
-        let mut log_weights: Vec<f64> = (0..n)
-            .map(|j| c_bar[j].max(1e-300).ln() + log_likelihoods[j])
-            .collect();
-
-        // Log-sum-exp normalization
-        let max_log = log_weights
-            .iter()
-            .copied()
-            .fold(f64::NEG_INFINITY, f64::max);
-        let log_sum: f64 = log_weights
-            .iter()
-            .map(|&lw| (lw - max_log).exp())
-            .sum::<f64>()
-            .ln()
-            + max_log;
-
-        for lw in &mut log_weights {
-            *lw -= log_sum;
-        }
-
-        // Exponentiate and clamp
-        let mut new_mu = DVector::zeros(n);
-        for j in 0..n {
-            new_mu[j] = log_weights[j].exp().max(self.mode_probability_floor);
-        }
-
-        // Re-normalize after clamping
-        let sum: f64 = new_mu.iter().copied().sum();
-        new_mu /= sum;
-
-        self.mode_probabilities = new_mu;
+        let c = predicted_probabilities(&self.transition_matrix, &self.mode_probabilities);
+        let posterior = analytic_mode_posterior(&c, log_likelihoods)
+            .expect("at least one mode with a positive predicted probability");
+        self.mode_probabilities = apply_floor(posterior, self.mode_probability_floor);
     }
 
     /// Combine model-conditioned estimates into a single output in common 6D space.
     pub fn combine(&self) -> (DVector<f64>, DMatrix<f64>) {
-        // Project all states to common space
-        let commons: Vec<(DVector<f64>, DMatrix<f64>)> = self
-            .filters
-            .iter()
-            .map(|f| f.mapping.to_common(f.leaf.x(), f.leaf.p()))
-            .collect();
-
-        // Combined state
-        let mut combined_state: DVector<f64> = DVector::zeros(6);
-        for (j, (xc, _)) in commons.iter().enumerate() {
-            let term: DVector<f64> = self.mode_probabilities[j] * xc;
-            combined_state += term;
-        }
-
-        // Combined covariance
-        let mut combined_cov: DMatrix<f64> = DMatrix::zeros(6, 6);
-        for (j, (xc, pc)) in commons.iter().enumerate() {
-            let delta = xc - &combined_state;
-            let term: DMatrix<f64> = self.mode_probabilities[j] * (pc + &delta * delta.transpose());
-            combined_cov += term;
-        }
-
-        (combined_state, combined_cov)
+        moment_match(
+            &self.common_estimates(),
+            self.mode_probabilities.iter().copied(),
+        )
     }
 }
 
@@ -2251,6 +2284,39 @@ mod tests {
             imm.filters[1].leaf.p().clone(),
         );
         assert_estimates_close("CA leaf", &leaf, &prior, 1e-9);
+    }
+
+    // F4 and LL-SHIFT (correct-native-imm-mode-policies): c_j > 0 is the only
+    // activity test, and the posterior is exact at any finite log-likelihood.
+    #[test]
+    fn excluded_mode_is_left_unmixed_and_gets_posterior_zero() {
+        let mut config = ImmConfig::cv_ca(1.0, 1.0);
+        config.transition_matrix = DMatrix::from_row_slice(2, 2, &[1.0, 0.0, 1.0, 0.0]);
+        let mut imm = ImmFilter::new(config, &DVector::zeros(6), &DMatrix::identity(6, 6));
+        imm.mode_probability_floor = 0.0;
+        let prior = ca_prior();
+        imm.filters[1].leaf.set_x(prior.0.clone());
+        imm.filters[1].leaf.set_p(prior.1.clone());
+        imm.interaction_step();
+        assert_eq!(imm.filters[1].leaf.x(), &prior.0);
+        assert_eq!(imm.filters[1].leaf.p(), &prior.1);
+        let z = DVector::from_column_slice(&[0.5, -0.5, 0.2]);
+        let res = imm.step(1.0, &z, &pos_obs_h(), &(DMatrix::identity(3, 3) * 4.0));
+        assert_eq!(res.mode_probabilities.as_slice(), &[1.0, 0.0]);
+    }
+
+    #[test]
+    fn posterior_keeps_priors_at_extreme_log_likelihoods() {
+        let c = DVector::from_column_slice(&[0.6, 0.4]);
+        let mu = analytic_mode_posterior(&c, &[-1e16, -1e16 - 2.0]).unwrap();
+        assert!((mu[0] - 0.9172430971043682).abs() < 1e-12, "μ = {mu:?}");
+        assert!((mu[1] - 0.08275690289563169).abs() < 1e-12, "μ = {mu:?}");
+        let mu = analytic_mode_posterior(&c, &[-1e16, -1e16]).unwrap();
+        assert!((mu[0] - 0.6).abs() < 1e-15 && (mu[1] - 0.4).abs() < 1e-15);
+        // No active mode: every c_j is zero or every ℓ_j non-finite.
+        let none = DVector::from_column_slice(&[0.0, 0.0]);
+        assert!(analytic_mode_posterior(&none, &[-1.0, -2.0]).is_none());
+        assert!(analytic_mode_posterior(&c, &[f64::NAN, f64::NEG_INFINITY]).is_none());
     }
 
     // Task 3.9 (orbital-ballistic-filter-models): Reentry7Mapping drops and

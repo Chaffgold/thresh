@@ -77,21 +77,26 @@ are unaffected.
 The `imm-estimation` capability specifies only the policy-independent IMM
 mathematics. In the common state `[x, vx, y, vy, z, vz]` (m, m/s):
 
-- **Mixing.** `c_j = Σ_i π_ij μ_i`; for every mode with `c_j > 1e-12`,
-  `μ_i|j = π_ij μ_i / c_j`, `x0_j = Σ_i μ_i|j x_i` and
+- **Mixing.** `c_j = Σ_i π_ij μ_i`; for every mode with `c_j > 0`, however
+  small, `μ_i|j = π_ij μ_i / c_j`, `x0_j = Σ_i μ_i|j x_i` and
   `P0_j = Σ_i μ_i|j [P_i + (x_i − x0_j)(x_i − x0_j)ᵀ]`, including the
   between-mode spread. A mode whose state contains the common components
   (such as CA) contributes their marginal. For a 1 s cycle, `Π` is the
   configured transition matrix.
 - **Log-likelihood.** `ℓ = −½ (m ln 2π + ln det S + yᵀ S⁻¹ y)` with
   `y = z − H x̂` and `S = H P Hᵀ + R`, evaluated in log space.
-- **Posterior.** With floor 0, every `c_j > 1e-12` and every `|ℓ_j| ≤ 1e6`,
-  the mode update is the exact Bayes posterior `μ⁺_j ∝ c_j exp(ℓ_j)`,
-  normalised by log-sum-exp, so underflowing likelihoods give finite
-  probabilities (for example `[0, 1]`), never NaN, and never a fallback to a
-  uniform distribution or to `c` in place of the posterior. With floor 0, a mode with `c_j = 0` gets zero when every other
-  `c_k > 1e-12` and its log-likelihood (from whatever estimate it is
-  assigned) does not exceed the largest among the others.
+- **Posterior.** With floor 0, the mode update is the exact Bayes posterior
+  over the active modes, `μ⁺_j ∝ c_j exp(ℓ_j)`, at every finite
+  log-likelihood (`imm::analytic_mode_posterior`). Each active `ℓ_j` is
+  shifted by the largest before `ln c_j` is added, so the priors survive even
+  at `ℓ ≈ −1e16`, and underflowing likelihoods give finite probabilities (for
+  example `[0, 1]`), never NaN, and never a fallback to a uniform
+  distribution or to `c` in place of the posterior.
+- **Zero-probability exclusion.** The only activity test is `c_j > 0`; there
+  is no other threshold. A mode with `c_j = 0` is not mixed and keeps its own
+  estimate, is still predicted (so it re-enters time-aligned) and updated,
+  gets posterior exactly 0 whatever its log-likelihood, and a zero weight is
+  skipped when estimates are combined.
 - **Combination.** The output is the moment match
   `x = Σ_j μ⁺_j x_j`, `P = Σ_j μ⁺_j [P_j + (x_j − x)(x_j − x)ᵀ]` under
   whichever mode probabilities are in effect, including probabilities
@@ -124,11 +129,8 @@ them deliberately:
 
 - the default mode-probability floor (0.01) and the renormalisation after
   flooring;
-- the treatment of a mode whose predicted probability is at most 1e-12,
-  including zero: its mixed estimate, its likelihood, its weight in the mode
-  update, and the thresholds that treat a small probability as zero (1e-30
-  in mixing, 1e-300 in the mode update), beyond the zero-probability case
-  above;
+- the precision of mixing and of the posterior when a predicted
+  probability is a subnormal float64 number;
 - the weighting of the predicted (pre-update) combined estimate used for
   gating (currently the prior `μ`);
 - mode-probability propagation when a prediction is not followed by an

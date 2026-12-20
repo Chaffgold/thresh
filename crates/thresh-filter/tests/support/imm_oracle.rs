@@ -22,8 +22,9 @@
 //!   state is a linear selection of more than the common state (CA) carries
 //!   its other components by the conditional regression of
 //!   [`condition_on_common`] on its own prior. A mode whose predicted
-//!   probability is exactly zero is excluded and gets posterior weight
-//!   exactly zero, with no clamp.
+//!   probability is exactly zero is excluded: it is not mixed, keeps its own
+//!   estimate, is still predicted and updated, and gets posterior weight
+//!   exactly zero, with no clamp; a zero weight is skipped in combination.
 //! - **Current-policy layer** — [`CurrentPolicy`] and [`policy_cycle`]. Every
 //!   unspecified policy is an explicit parameter there, so a characterisation
 //!   test states which policy it emulates. The specified path never calls
@@ -40,8 +41,12 @@ pub const CA_COMMON_INDICES: [usize; COMMON_DIM] = [0, 1, 3, 4, 6, 7];
 /// Indices of the CA acceleration components (outside the common state).
 pub const CA_ACCEL_INDICES: [usize; 3] = [2, 5, 8];
 
-/// Predicted-probability bound above which the capability specifies mixing
-/// and the posterior.
+/// Test precondition for the mixing-invariant checks and the hand-derived
+/// cases: every predicted probability exceeds this bound. The specification
+/// itself is exact for every positive `c_j` ("Mixing probabilities and
+/// weights") and excludes only an exactly-zero one, so this is a stronger
+/// precondition than the specification needs. It keeps the fixtures away
+/// from subnormal probabilities, whose precision is unspecified.
 pub const SPECIFIED_PROBABILITY_BOUND: f64 = 1e-12;
 
 /// A Gaussian estimate: mean and covariance.
@@ -509,8 +514,9 @@ pub fn carry_extras(mode: &LinearMode, prior: &Gaussian, common: &Gaussian) -> G
 // Specified path: one cycle
 // ---------------------------------------------------------------------------
 
-/// Every intermediate of one specified IMM cycle. `None` marks a mode
-/// excluded because its predicted probability is exactly zero.
+/// Every intermediate of one specified IMM cycle. In `mixed`, `None` marks a
+/// mode excluded because its predicted probability is exactly zero; an
+/// excluded mode is still predicted and updated from its own estimate.
 #[derive(Clone, Debug)]
 pub struct SpecifiedCycle {
     /// Predicted mode probabilities `c`.
@@ -556,7 +562,8 @@ impl SpecifiedCycle {
 }
 
 /// Carry each active mode's other components onto its mixed common moments,
-/// with its pre-mixing estimate as the prior.
+/// with its pre-mixing estimate as the prior. An excluded mode (no mixed
+/// moments) keeps its own estimate.
 fn carry_mixed(
     modes: &[LinearMode],
     leaves: &[Gaussian],
@@ -565,7 +572,12 @@ fn carry_mixed(
     modes
         .iter()
         .zip(leaves.iter().zip(mixed))
-        .map(|(mode, (leaf, m))| m.as_ref().map(|m| carry_extras(mode, leaf, &m.estimate)))
+        .map(|(mode, (leaf, m))| {
+            Some(match m {
+                Some(m) => carry_extras(mode, leaf, &m.estimate),
+                None => leaf.clone(),
+            })
+        })
         .collect()
 }
 
@@ -616,10 +628,12 @@ fn active_log_likelihoods(updates: &[Option<UpdateOutput>]) -> Vec<f64> {
         .collect()
 }
 
+/// Combine the updated modes under `mu`, skipping exactly-zero weights.
 fn combine_active(updates: &[Option<UpdateOutput>], mu: &DVector<f64>) -> Gaussian {
     let (estimates, weights): (Vec<&Gaussian>, Vec<f64>) = updates
         .iter()
         .zip(mu.iter())
+        .filter(|&(_, &w)| w != 0.0)
         .filter_map(|(u, &w)| u.as_ref().map(|u| (&u.posterior, w)))
         .unzip();
     combine(&estimates, &weights)

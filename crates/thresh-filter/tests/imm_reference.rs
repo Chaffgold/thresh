@@ -30,6 +30,7 @@ use nalgebra::{DMatrix, DVector, SymmetricEigen};
 use thresh_core::orbital::GravityModel;
 use thresh_filter::imm::{
     CaMapping, ImmConfig, ImmFilter, ImmLeafKind, ImmStepResult, Reentry7Mapping, StateMapping,
+    analytic_mode_posterior,
 };
 use thresh_filter::models::ballistic_reentry::BallisticReentry;
 use thresh_filter::models::ca::ConstantAcceleration;
@@ -42,7 +43,7 @@ use support::imm_fixtures::{
     mu_worked, native_cv_bank, native_cv_ca_bank, native_cv_cv_bank, native_leaf, native_step,
     oracle_cv_ca_modes, oracle_cv_cv_modes, pi_asymmetric, pi_identity, pi_symmetric,
     pi_zero_destination, position_measurement, position_observation, ratio, rational_vector,
-    run_cv_cv_end_to_end, underflow_sequence, worked_ca_common, worked_ca_leaf,
+    run_cv_cv_end_to_end, set_native_leaves, underflow_sequence, worked_ca_common, worked_ca_leaf,
     worked_cv_ca_leaves, worked_cv_cv_leaves, worked_cv_leaf, worked_measurement,
     zero_destination_exact_mean,
 };
@@ -824,10 +825,10 @@ fn native_cv_cv_underflow_run_matches_oracle() {
 
 #[test]
 fn native_cv_ca_zero_destination_floor_zero_gives_exact_posterior() {
-    // Declared zero-destination case: c = [1, 0]. Under the current
-    // zero-destination assignment mode 2's log-likelihood (−184.355…) is below
-    // mode 1's (−6.859…), so the spec's zero-probability clause applies; the
-    // test claims nothing about a larger mode-2 log-likelihood.
+    // Declared zero-destination case: c = [1, 0]. Mode 2 is excluded: it
+    // keeps its own estimate and gets posterior zero whatever its
+    // log-likelihood ("Zero-probability posterior"); the case with a larger
+    // excluded log-likelihood is native_far_measurement_zero_destination_*.
     let (pi, m) = (pi_zero_destination(), worked_measurement());
     let mut bank = native_cv_ca_bank(&pi, &mu_worked(), 0.0);
     let result = native_step(&mut bank, 1.0, &m);
@@ -1580,4 +1581,208 @@ fn native_construction_is_the_only_reset() {
     assert_component("carried CTRV ω", &four, 2, 4, 0.1, 0.01);
     assert_component("carried CT ω", &four, 3, 4, 0.1, 0.01);
     assert_component("carried β", &reentry, 1, 6, 1500.0, 2500.0);
+}
+
+// ---------------------------------------------------------------------------
+// 8. Zero-probability exclusion and the exact posterior (F4, LL-SHIFT)
+// ---------------------------------------------------------------------------
+
+/// CV+CA leaves (common moments `[10000, 0, 0, 0, 1000, 0]`, unit
+/// covariance) with the CA leaf's common block moved to `ca_common`.
+fn far_leaves(ca_common: [f64; 6]) -> Vec<Gaussian> {
+    let mut ca = [0.0; 9];
+    for (r, &i) in [0, 1, 3, 4, 6, 7].iter().enumerate() {
+        ca[i] = ca_common[r];
+    }
+    vec![
+        Gaussian::new(
+            &[10000.0, 0.0, 0.0, 0.0, 1000.0, 0.0],
+            DMatrix::identity(6, 6),
+        ),
+        Gaussian::new(&ca, DMatrix::identity(9, 9)),
+    ]
+}
+
+/// One native zero-destination CV+CA step on `leaves` under `mu`, with the
+/// measurement at the origin, checked against the specified oracle cycle.
+fn check_far_zero_destination(
+    label: &str,
+    leaves: &[Gaussian],
+    mu: &DVector<f64>,
+) -> SpecifiedCycle {
+    let (pi, m) = (
+        pi_zero_destination(),
+        position_measurement(&[0.0, 0.0, 0.0]),
+    );
+    let mut bank = native_cv_ca_bank(&pi, mu, 0.0);
+    set_native_leaves(&mut bank, leaves);
+    let result = native_step(&mut bank, 1.0, &m);
+    let oracle = specified_cycle(&oracle_cv_ca_modes(1.0), leaves, mu, &pi, &m);
+    assert_eq!(
+        oracle.posterior_mu.as_slice(),
+        &[1.0, 0.0],
+        "{label}: oracle μ⁺"
+    );
+    assert_eq!(
+        result.mode_probabilities.as_slice(),
+        &[1.0, 0.0],
+        "{label}: μ⁺"
+    );
+    let combined = Gaussian {
+        mean: result.state,
+        cov: result.covariance,
+    };
+    assert_gaussian_close(
+        Residual::NativeVsOracle,
+        &format!("{label} combined"),
+        &combined,
+        &oracle.combined,
+    );
+    for (j, expected) in oracle.posterior_leaves().iter().enumerate() {
+        let leaf = native_leaf(&bank, j);
+        assert_gaussian_close(
+            Residual::NativeVsOracle,
+            &format!("{label} leaf {j}"),
+            &leaf,
+            expected,
+        );
+    }
+    oracle
+}
+
+#[test]
+fn native_far_measurement_zero_destination_gives_exact_posterior() {
+    // As specified: both modes far from the measurement, μ = [0.6, 0.4].
+    let far = far_leaves([10000.0, 0.0, 0.0, 0.0, 1000.0, 0.0]);
+    check_far_zero_destination("far", &far, &mu_worked());
+    // The excluded CA mode's own estimate sits at the measurement, so its
+    // log-likelihood is the larger one; it still gets exactly zero. With
+    // μ = [1, 0], c = [1, 0] as before and the CV mode mixes only itself.
+    let mu = DVector::from_column_slice(&[1.0, 0.0]);
+    let near = check_far_zero_destination("excluded nearer", &far_leaves([0.0; 6]), &mu);
+    let lls = near.log_likelihoods();
+    assert!(
+        lls[1] > lls[0],
+        "excluded log-likelihood {} should exceed {}",
+        lls[1],
+        lls[0]
+    );
+}
+
+#[test]
+fn native_negligible_destination_mixes_own_estimate() {
+    // Π = I and μ = [1, 1e-40]: c = [1, 1e-40], μ_i|j = I, and each mode,
+    // including the negligible one, is mixed from its own estimate.
+    let mu = DVector::from_column_slice(&[1.0, 1e-40]);
+    let c = predicted_mode_probabilities(&pi_identity(), &mu);
+    assert_eq!(c.as_slice(), &[1.0, 1e-40]);
+    let weights = mixing_weights(&pi_identity(), &mu, &c);
+    assert_eq!(weights, DMatrix::identity(2, 2));
+    let mut bank = native_cv_ca_bank(&pi_identity(), &mu_worked(), 0.0);
+    bank.mode_probabilities = mu;
+    bank.interaction_step();
+    let kind = Residual::NativeVsHand;
+    assert_gaussian_close(kind, "mode 1", &native_leaf(&bank, 0), &worked_cv_leaf());
+    assert_gaussian_close(kind, "mode 2", &native_leaf(&bank, 1), &worked_ca_leaf());
+}
+
+#[test]
+fn native_posterior_keeps_priors_at_extreme_log_likelihoods() {
+    let c = DVector::from_column_slice(&[0.6, 0.4]);
+    let mu = analytic_mode_posterior(&c, &[-1e16, -1e16 - 2.0]).expect("active modes");
+    assert_slice_close(
+        Residual::NativeVsHand,
+        "ℓ gap 2 at −1e16",
+        mu.as_slice(),
+        &[0.9172430971043682, 0.08275690289563169],
+    );
+    assert_probabilities_sum_to_one("ℓ gap 2 at −1e16", &mu);
+    let mu = analytic_mode_posterior(&c, &[-1e16, -1e16]).expect("active modes");
+    assert_slice_close(
+        Residual::NativeVsHand,
+        "equal ℓ",
+        mu.as_slice(),
+        &[0.6, 0.4],
+    );
+    // The oracle agrees on the same given log-likelihoods.
+    let oracle = mode_posterior(&c, &[-1e16, -1e16 - 2.0]);
+    let mu = analytic_mode_posterior(&c, &[-1e16, -1e16 - 2.0]).expect("active modes");
+    assert_vector_close(Residual::NativeVsOracle, "extreme ℓ", &mu, &oracle);
+}
+
+#[test]
+fn native_excluded_mode_keeps_own_estimate() {
+    let pi = pi_zero_destination();
+    let mut bank = native_cv_ca_bank(&pi, &mu_worked(), 0.0);
+    bank.interaction_step();
+    // Not mixed: bit-identical to its own pre-interaction estimate.
+    let leaf = native_leaf(&bank, 1);
+    let own = worked_ca_leaf();
+    assert_eq!((&leaf.mean, &leaf.cov), (&own.mean, &own.cov));
+    // After a full cycle its posterior is exactly zero and the combined
+    // estimate is the CV mode's posterior.
+    let mut bank = native_cv_ca_bank(&pi, &mu_worked(), 0.0);
+    let result = native_step(&mut bank, 1.0, &worked_measurement());
+    assert_eq!(result.mode_probabilities[1], 0.0);
+    let cv_posterior = native_leaf(&bank, 0);
+    let combined = Gaussian {
+        mean: result.state,
+        cov: result.covariance,
+    };
+    assert_gaussian_close(Residual::NativeVsHand, "combined", &combined, &cv_posterior);
+}
+
+#[test]
+fn native_excluded_mode_re_enters_from_time_aligned_estimate() {
+    // Cycle 1: Π = [[1, 0], [1, 0]] excludes the CA mode, which is still
+    // predicted and updated from its own estimate.
+    let (m, modes) = (worked_measurement(), oracle_cv_ca_modes(1.0));
+    let mut bank = native_cv_ca_bank(&pi_zero_destination(), &mu_worked(), 0.0);
+    native_step(&mut bank, 1.0, &m);
+    let first = specified_cycle(
+        &modes,
+        &worked_cv_ca_leaves(),
+        &mu_worked(),
+        &pi_zero_destination(),
+        &m,
+    );
+    let leaves = first.posterior_leaves();
+    for (j, expected) in leaves.iter().enumerate() {
+        let leaf = native_leaf(&bank, j);
+        assert_gaussian_close(
+            Residual::NativeVsOracle,
+            &format!("cycle 1 leaf {j}"),
+            &leaf,
+            expected,
+        );
+    }
+    // Cycle 2: the asymmetric Π gives it c = [0.9, 0.1]; it re-enters,
+    // mixed from its own time-aligned estimate.
+    bank.transition_matrix = pi_asymmetric();
+    let second_m = position_measurement(&[22.0, 12.0, 101.0]);
+    let result = native_step(&mut bank, 1.0, &second_m);
+    let second = specified_cycle(
+        &modes,
+        &leaves,
+        &first.posterior_mu,
+        &pi_asymmetric(),
+        &second_m,
+    );
+    assert_eq!(second.c.as_slice(), &[0.9, 0.1]);
+    let kind = Residual::NativeVsOracle;
+    assert_vector_close(
+        kind,
+        "cycle 2 μ⁺",
+        &result.mode_probabilities,
+        &second.posterior_mu,
+    );
+    for (j, expected) in second.posterior_leaves().iter().enumerate() {
+        let leaf = native_leaf(&bank, j);
+        assert_gaussian_close(kind, &format!("cycle 2 leaf {j}"), &leaf, expected);
+    }
+    let combined = Gaussian {
+        mean: result.state,
+        cov: result.covariance,
+    };
+    assert_gaussian_close(kind, "cycle 2 combined", &combined, &second.combined);
 }
