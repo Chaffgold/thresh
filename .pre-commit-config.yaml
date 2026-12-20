@@ -32,9 +32,9 @@ repos:
 
       - id: openspec-validate
         name: openspec validate
-        entry: openspec validate --all --strict --no-interactive
+        entry: node scripts/check-openspec-strict.mjs
         language: system
-        files: ^openspec/
+        files: ^(openspec/|scripts/(check-openspec-strict\.mjs|openspec-length-baseline\.txt)$)
         pass_filenames: false
 
       - id: openspec-validate-archived

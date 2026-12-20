@@ -65,7 +65,7 @@ jobs:
     name: OpenSpec Validate
     runs-on: ubuntu-latest
     env:
-      OPENSPEC_VERSION: '1.13.2'
+      OPENSPEC_VERSION: '2.4.1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -81,7 +81,9 @@ jobs:
           installed_version="$(openspec --version)"
           echo "OpenSpec ${installed_version} (expected ${OPENSPEC_VERSION})"
           test "$installed_version" = "$OPENSPEC_VERSION"
-      - run: openspec validate --all --strict --no-interactive
+      # Strict validation, tolerating only the over-length warning for the
+      # requirements grandfathered in scripts/openspec-length-baseline.txt.
+      - run: node scripts/check-openspec-strict.mjs
         env:
           OPENSPEC_TELEMETRY: '0'
       # --all does not include archived-task validation; keep this separate.

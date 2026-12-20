@@ -44,13 +44,13 @@ cargo clippy -p thresh-synth --features rcs-compute --all-targets -- -D warnings
 
 ### OpenSpec
 
-Design specs live in `openspec/`. CI uses **OpenSpec 1.13.2** on Node 22.
+Design specs live in `openspec/`. CI uses **OpenSpec 2.4.1** on Node 22.
 Install the matching version (Node >=20.19.0 is required) and verify it before
 validating; do not use a floating `@latest` for reproducibility:
 
 ```sh
-npm install -g @fission-ai/openspec@1.13.2
-openspec --version # must report 1.13.2
+npm install -g @fission-ai/openspec@2.4.1
+openspec --version # must report 2.4.1
 ```
 
 Run all three checks from the repository root before committing. `--all` does
@@ -58,7 +58,7 @@ not validate archived tasks, and document validation alone does not check active
 change metadata:
 
 ```sh
-openspec validate --all --strict --no-interactive
+node scripts/check-openspec-strict.mjs
 openspec validate --archived --strict --no-interactive
 for change in openspec/changes/*; do
   if [ -d "$change" ] && [ "${change##*/}" != archive ]; then
@@ -70,6 +70,19 @@ done
 Upgrade the CI version pin and these instructions together in a reviewed PR,
 exercising all three checks. Keep strict validation enabled; do not weaken specs
 or remove archive/metadata checks to work around a validator mismatch.
+
+`scripts/check-openspec-strict.mjs` runs `openspec validate --all --strict` and
+fails on every finding except one: OpenSpec's 500-character requirement-length
+warning, and only for the requirements listed in
+`scripts/openspec-length-baseline.txt`. Those predate the rule becoming a
+warning (OpenSpec 1.15.0). The list only shrinks: write new requirements within
+the limit, and remove a line when a change shortens, splits, or retires its
+requirement. The script fails on a listed requirement that is no longer over
+the limit.
+
+OpenSpec 2.x generates agent skills only (`openspec update`): the shared copies
+live in `.agents/skills/openspec*`, and `.claude/skills/openspec*` are symlinks
+to them. The former `/opsx:*` command files are no longer generated.
 
 ### Commit Messages
 
