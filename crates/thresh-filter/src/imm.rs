@@ -2927,7 +2927,7 @@ mod tests {
     }
 
     // Task 3.9: a boost(CA)/reentry two-mode bank is composable through the
-    // public ImmConfig (Decision 6 — the built-in presets stay untouched).
+    // public ImmConfig (Decision 6 — the built-in presets are not extended with orbital modes).
     #[test]
     fn reentry7_mapping_composes_ca_reentry_bank() {
         use crate::models::ballistic_reentry::BallisticReentry;

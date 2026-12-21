@@ -13,6 +13,13 @@ JPDA and MHT data association, SafeTensors weight loading, Rust-native DETR dete
 
 ### Added
 
+#### Native IMM corrections (`correct-native-imm-mode-policies`)
+- `thresh_filter::models::vertical_cv::VerticalCv<M>`: a constant-velocity vertical channel `[z, vz]` appended to any planar motion model.
+- `imm::CtrvVerticalMapping` and `imm::CtVerticalMapping`: mappings for the 7-D turn modes that carry their own altitude and climb rate.
+- `StateMapping::from_common_with_prior` (provided method): rebuilds a mode's state from new common-state moments, keeping its own components outside the common state. Every library mapping overrides it.
+- `imm::analytic_mode_posterior` and `imm::innovation_log_likelihood`: the pure functions behind the bank's exact mode-probability posterior and Cholesky log-likelihood.
+- `crates/thresh-filter/tests/imm_maneuvering_criterion.rs`: the preregistered maneuvering criterion, run with its values unchanged and its measured verdicts pinned as characterisation. 6 of 12 configurations pass.
+
 #### Track Visualization v2 (Desktop App Milestone)
 - **Live streaming integration** in `thresh-viz`: new `streaming::SnapshotBridge` consumes `tokio::sync::broadcast::Receiver<TrackSnapshot>` from `StreamingTracker::subscribe()` on a dedicated tokio runtime, drains into a bounded deque, and surfaces `ConnectionStatus::{Connected, Lagging, Disconnected}` for the dashboard sidebar.
 - **Per-frame MOT metrics** via new `thresh_eval::MotMetricsBuilder` (incremental MOTA / MOTP / IDF1 / ID switches in O(K·M) per frame). Re-exported as `thresh_eval::{MotMetrics, MotMetricsBuilder}`.
@@ -56,6 +63,23 @@ JPDA and MHT data association, SafeTensors weight loading, Rust-native DETR dete
 - Two further `rust:S3776` violations (17 → ≤ 15) resolved the same way, with no behaviour change: `jpda.rs::cluster_tracks` (union-find helpers hoisted to module level plus three phase helpers) and `thresh-viz`'s `app.rs::render_track_list` (per-row helper). `ThreshVizApp::selected_track()` accessor added for the new headless row-click test.
 - `MultiObjectTracker` integration: `step_detections` now dispatches through the configured `AssociationStrategy`.
 - **IMM configuration validation (BREAKING for invalid input only):** `ImmConfig::validate` now rejects non-finite or negative transition-matrix entries and initial mode probabilities, naming the offending entry. The learned-IMM tracker constructor (`MultiObjectTracker::new_imm_position_learned`) returns `Err` for them. The infallible constructors (`ImmFilter::new`, `ImmFilter::with_leaf_kind`, `MultiObjectTracker::new_imm_position`) keep refusing them with a panic, now documented under `# Panics`. Valid configurations and the presets are unaffected.
+
+- **Native IMM behaviour (BREAKING behaviour, no source changes needed).** `correct-native-imm-mode-policies` specifies the IMM bank's mode policies in `imm-estimation` and changes every IMM preset's results:
+  - each mode's acceleration, turn rate and ballistic coefficient are carried through mixing and the measurement update, instead of being reset every scan;
+  - the turn modes of `ImmConfig::cv_ctrv` and `ImmConfig::cv_ca_ctrv_ct` carry their own altitude and climb rate, so they are no longer pinned at the floor above ground level and the combined altitude is no longer biased (−196 m at 10 km for the four-mode bank). Their states are now 7-D;
+  - a mode with zero predicted probability is excluded exactly: it is not mixed, keeps its own estimate and gets zero posterior. The posterior is exact at any finite log-likelihood;
+  - the default mode-probability floor is 0 (it was 0.01). A configured floor must satisfy 0 ≤ f < 1/N and is strict; any other value makes the update panic;
+  - `mode_probabilities` holds the predicted probabilities `c = Πᵀμ` between `predict` and the update, and `predict` returns the estimate weighted by `c`. Coasted scans therefore propagate the probabilities, and an update without a preceding `predict` applies no transition;
+  - a measurement with a non-finite component, or with a covariance R that is not positive definite, leaves the bank at its prediction. So does an update in which no mode with positive predicted probability is usable. Modes whose innovation covariance is not positive definite are skipped instead of regularised, and nothing in the update panics on a measurement;
+  - a caller-supplied `StateMapping` keeps the old reset unless it overrides `from_common_with_prior`;
+  - the CTRV turn mode uses a low-speed rule for slow or hovering targets and zero-velocity births.
+- **Motion models (BREAKING behaviour).**
+  - CTRV's heading/turn-rate process noise becomes the discrete white-noise form `σ_ω² [[dt⁴/4, dt³/2], [dt³/2, dt²]]`; it was indefinite for `dt < 1` s.
+  - The CTRV and coordinated-turn Jacobians keep their turn-rate column at zero turn rate and avoid cancellation near it.
+  - The coordinated-turn Jacobian's turning `dx/dω` had the wrong sign on its `vy` terms.
+  - The `omega_epsilon` fields remain for source compatibility but no longer select a branch.
+- **Results:** the analytic eval baseline improves (MOTP ≈ 21 m → ≈ 7 m; maneuvering MOTA 0.890 → 0.904), and `test-data/training/imm-classifier/imm-samples.parquet` is regenerated. Any learned-IMM checkpoint trained on earlier features is invalid; none is checked in.
+- **Maneuvering detection** remains unspecified. The preregistered criterion passes 6 of 12 configurations, all of them 0.15 rad/s turns, and the requirement is deferred to the preset and process-noise study. No preset is claimed to meet it.
 
 ### Removed
 - **BREAKING: Stone Soup bridge MHT and IMM wrappers.** `thresh_bridge::mht` (`MhtTracker`, `MhtConfig`) and `thresh_bridge::imm` (`ImmFilter`, `ImmConfig`) are deleted, together with the `thresh::bridge::{mht,imm}` re-export paths; no placeholders remain. Neither wrapper worked on the pinned Stone Soup 1.9.1 runtime, which has no `stonesoup.predictor.interacting` module and whose `MultiTargetMixtureTracker` cannot be built with the wrapper's arguments. The bridge now provides JPDA and GM-PHD references only. **Migration:** for IMM, use native `thresh_filter::imm::ImmFilter`, which takes native Rust state rather than Stone Soup objects. For MHT there is no working replacement yet: the target is native `thresh_association::mht` with the tracker's `AssociationStrategy::Mht`, which is not fit for use until `rebuild-native-mht-hypothesis-history` lands. Boundary diagnostics that used the wrappers as test vehicles now use JPDA and `measurement_to_detection`, and the IMM unsupported-API check survives as the library unit test `runtime::tests::pinned_stonesoup_lacks_interacting_predictor_api`, a pinned-absence regression rather than an upstream canary. The exact boundary manifest now requires 106 tests (was 109).

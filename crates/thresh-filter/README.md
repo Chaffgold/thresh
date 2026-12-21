@@ -59,7 +59,7 @@ the `ImmLeafKind` chosen at construction:
 ```rust
 use thresh_filter::imm::{ImmConfig, ImmFilter, ImmLeafKind};
 
-// Default leaf is EKF — behaviour identical to the pre-pluggable bank.
+// Default leaf is EKF: bit-identical to an explicit `ImmLeafKind::Ekf` bank.
 let ekf_bank = ImmFilter::new(ImmConfig::cv_ca(5.0, 1.0), &x0, &p0);
 
 // Or pick the leaf kind explicitly (every mode uses the same kind).
@@ -69,13 +69,17 @@ let ckf_bank =
 
 The kind is owned by the `ImmFilter` instance and also drives the
 common-space measurement-update leaf. `ImmFilter::new` defaults to
-`ImmLeafKind::Ekf`, so existing callers and the `thresh-tracker` IMM path
-are unaffected.
+`ImmLeafKind::Ekf` and is bit-identical to `with_leaf_kind(.., ImmLeafKind::Ekf,
+..)`, and existing call sites compile unchanged. The filtering results are
+specified by the `imm-estimation` capability (below); they changed with
+`correct-native-imm-mode-policies`, whose CHANGELOG entry lists the behaviour
+changes.
 
 ## IMM mathematics: specified, unspecified, verified
 
-The `imm-estimation` capability specifies only the policy-independent IMM
-mathematics. In the common state `[x, vx, y, vy, z, vz]` (m, m/s):
+The `imm-estimation` capability specifies the IMM's mathematics and the
+bank's mode policies; the policies it leaves open are listed under "Not
+specified". In the common state `[x, vx, y, vy, z, vz]` (m, m/s):
 
 - **Mixing.** `c_j = Σ_i π_ij μ_i`; for every mode with `c_j > 0`, however
   small, `μ_i|j = π_ij μ_i / c_j`, `x0_j = Σ_i μ_i|j x_i` and
@@ -171,20 +175,35 @@ mathematics. In the common state `[x, vx, y, vy, z, vz]` (m, m/s):
   only when altitude is unobserved;
 - how the transition matrix depends on the elapsed time, other than for a
   1 s cycle (currently applied once per prediction, as configured, for every
-  `dt`).
+  `dt`);
+- the maneuvering-detection performance of the preset banks (see below).
+
+**Maneuvering detection (deferred).** The preregistered maneuvering criterion
+of `resolve-stonesoup-mht-imm-claims` is run with its values unchanged by
+`tests/imm_maneuvering_criterion.rs`, which pins the measured verdicts as
+characterisation. 6 of 12 configurations pass all four conditions: every
+0.15 rad/s turn, for both presets and every altitude. Every 0.05 rad/s turn
+fails P2, because no turn mode exceeds 0.5 within five scans of the onset.
+The maneuvering requirement is deferred to the preset and process-noise
+study, and no preset is claimed to meet it.
 
 **Verification.** `tests/imm_reference.rs` checks the specified mathematics
-against hand-derived exact rationals and an independent reference
-(`tests/support/imm_oracle.rs`, which uses only `nalgebra` and `std` and
-shares no code with this crate), at an absolute tolerance of 1e-10 plus a
-relative tolerance of 1e-9, with probability sums within 1e-12. Its native
-tests use only configurations that depend on none of the policies above.
-`tests/imm_current_policy.rs` pins today's behaviour under those policies;
-its tests are prefixed `current_policy_` and are characterisation, not
-evidence for the specification.
+and mode policies against hand-derived exact rationals and an independent
+reference (`tests/support/imm_oracle.rs`, which uses only `nalgebra` and
+`std` and shares no code with this crate), at an absolute tolerance of 1e-10
+plus a relative tolerance of 1e-9, with probability sums within 1e-12. Native
+property tests cover what the reference does not reimplement: the preset
+turn modes' vertical channel and construction values. Its native tests use
+only configurations that depend on none of the open policies above.
+`tests/imm_current_policy.rs` and `tests/imm_maneuvering_criterion.rs` pin
+today's behaviour under those policies. Their tests are prefixed
+`current_policy_` (with `harness_*` self-tests for the criterion) and are
+characterisation, not evidence for the specification. All three targets are
+protected by exact name in the native reference gate.
 
 ```sh
-cargo test -p thresh-filter --test imm_reference --test imm_current_policy
+cargo test -p thresh-filter --test imm_reference --test imm_current_policy \
+  --test imm_maneuvering_criterion
 # Print every compared residual:
 IMM_REFERENCE_RESIDUALS=1 cargo test -p thresh-filter --test imm_reference -- --nocapture
 ```
@@ -220,8 +239,10 @@ cargo build -p thresh-filter --features learned-imm   # pulls the ort/ONNX stack
 an `ImmFilter`, feeding it the classifier's probabilities once a full 10-step
 window of filter-state projections (`project_filter_state`, 13-dim: state,
 covariance diagonal, and elapsed seconds) exists, and
-falling back to the analytic update on any error. The core `ImmFilter` is
-untouched, so the analytic test suite passes unchanged with the feature on. The
+falling back to the analytic update on any error. The wrapper only overwrites
+the public `mode_probabilities` and re-runs `combine()`, so the analytic test
+suite passes with the feature on, and the learned probabilities propagate
+like any posterior at the next prediction. The
 training/export pipeline lives under `python/` (see `TRAINING.md`); the feature
 is feature-gated because the `ort`/ONNX-Runtime stack is heavy. Ships off by
 default until the trained checkpoint meets its exit criterion.

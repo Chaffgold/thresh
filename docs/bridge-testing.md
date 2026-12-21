@@ -7,8 +7,10 @@ and GM-PHD references only. It does **not** certify native/reference parity,
 full-track accuracy, nonlinear algorithm behavior, trained-model acceptance,
 provider-data permissions, or deployment without a linked Python shared library.
 There is no bridge MHT or IMM reference: those contracts are native
-(`mht-tracking`, `imm-estimation`) and both have interim gaps, tracked by
-`rebuild-native-mht-hypothesis-history` and `correct-native-imm-mode-policies`.
+(`mht-tracking`, `imm-estimation`). The native MHT has an interim gap, tracked
+by `rebuild-native-mht-hypothesis-history`. The native IMM's mode policies are
+specified by `imm-estimation` since `correct-native-imm-mode-policies`; its
+remaining gap is the deferred maneuvering-detection requirement.
 All inputs are synthetic; no OpenSky access or data is needed. See
 [bridge-references.md](bridge-references.md) for the explicit APIs and pinned
 compatibility semantics.

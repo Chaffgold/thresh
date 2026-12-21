@@ -264,7 +264,7 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
 
 ## 15. Docs and CHANGELOG
 
-- [ ] 15.1 Add CHANGELOG `[Unreleased]` entries, written for readers who do not know the F-codes:
+- [x] 15.1 Add CHANGELOG `[Unreleased]` entries, written for readers who do not know the F-codes:
   - **Changed (BREAKING behaviour):**
     - IMM preset results change: components outside the common state are carried, turn modes carry their own altitude, zero-probability modes are excluded exactly, and the posterior is exact;
     - the default mode-probability floor is 0 (was 0.01), and a configured floor must satisfy 0 ≤ f < 1/N, or the update panics;
@@ -283,7 +283,7 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
     - the maneuvering requirement remains deferred to P2-B, and no preset is claimed to meet the criterion;
     - `omega_epsilon` no longer selects a branch.
   - **Verify:** released sections are unchanged; every bullet of the design's Migration Plan "External callers" list appears in the `[Unreleased]` entry; the entries name the measured criterion pass count from 12.3.
-- [ ] 15.2 Make `README.md` consistent with the specs:
+- [x] 15.2 Make `README.md` consistent with the specs:
   - the leaf section (`:46`, `:55-57`);
   - the specified, "Not specified" and verification sections (`:59-141`);
   - the learned-IMM sentence (`:157-158`);
