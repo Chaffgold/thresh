@@ -204,7 +204,7 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
 
 ## 11. Characterisation consolidation
 
-- [ ] 11.1 Bring both targets' documentation in line with the new scope:
+- [x] 11.1 Bring both targets' documentation in line with the new scope:
   - rewrite the module header of `tests/imm_current_policy.rs` to list only the remaining characterisation: F7, shared components, low speed, and the preset turn response moved in 3.6;
   - shrink the oracle's current-policy layer to what those tests use;
   - update the scope paragraph of `tests/imm_reference.rs:11-17`;

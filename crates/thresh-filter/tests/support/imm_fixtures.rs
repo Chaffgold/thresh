@@ -1,5 +1,6 @@
-//! Shared IMM fixtures for the `imm_reference` and `imm_current_policy`
-//! targets (test support; no `#[test]` here).
+//! Shared IMM fixtures for the `imm_reference` (specified behaviour) and
+//! `imm_current_policy` (characterisation) targets (test support; no
+//! `#[test]` here).
 //!
 //! Holds the fixture data once — the asymmetric-mixing estimates, the worked
 //! measurement, the transition matrices and the zero-destination

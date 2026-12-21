@@ -1,30 +1,27 @@
 //! CURRENT-POLICY CHARACTERISATION — not specified behaviour.
 //!
 //! These tests pin what the native IMM does where the `imm-estimation`
-//! capability leaves a mode policy unspecified, or where a policy is still
-//! scheduled to change in `correct-native-imm-mode-policies`. They are not
-//! evidence for any `imm-estimation` requirement and must not be cited as
-//! such. Specified behaviour is verified in `imm_reference.rs`, which
-//! references none of these tests.
+//! capability leaves a policy unspecified. They are not evidence for any
+//! `imm-estimation` requirement and must not be cited as such. Specified
+//! behaviour is verified in `imm_reference.rs`, which references none of
+//! these tests; the preregistered maneuvering criterion's verdicts are
+//! pinned separately in `imm_maneuvering_criterion.rs`.
 //!
 //! Every test name starts with `current_policy_`:
 //!
-//! - **F7** — the transition matrix held at its configured value whatever
-//!   the elapsed time;
+//! - **F7** — the transition matrix applied as configured whatever the
+//!   elapsed time ("Explicitly unspecified mode policies");
 //! - **shared components** — components outside the common state that two
-//!   modes share in meaning are not mixed across modes;
+//!   modes share in meaning are not mixed across modes ("Unspecified state
+//!   reconstruction and representation");
 //! - **low-speed CTRV** — the speed-and-heading moments at and below an
-//!   unidentifiable speed (design Decision 10's rule), including birth;
-//! - **preset maneuvering response** — the `cv_ctrv` preset's turn response,
-//!   whose maneuvering-detection performance is unspecified.
+//!   unidentifiable speed, including birth (the same requirement; design
+//!   Decision 10 of `correct-native-imm-mode-policies`);
+//! - **preset turn response** — the `cv_ctrv` preset's maneuvering response
+//!   ("Unspecified maneuvering-detection performance").
 //!
-//! The F5 and F6 tests run on CV+CV banks, so that they do not depend on the
-//! carrying of components outside the common state, and emulate the declared
-//! current policy through the oracle's current-policy layer
-//! (`CurrentPolicy::current`), recording the exact or textbook value beside
-//! the pinned value. Characterisation setup: the worked CV+CV bank holds the
-//! worked common estimates with σ_a = 1 and 3, dt = 1 s, `R = 4I` and
-//! `z = [11, 6, 100.5]`. Pinned decimals quoted to ten places round below
+//! Each test records the textbook or alternative value beside the pinned
+//! one where one exists. Pinned decimals quoted to ten places round below
 //! the 1e-10 absolute tolerance.
 
 #[allow(dead_code)]

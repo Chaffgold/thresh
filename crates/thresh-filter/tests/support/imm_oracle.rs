@@ -12,7 +12,7 @@
 //! `[x, vx, ax, y, vy, ay, z, vz, az]`; its common-state marginal uses the
 //! selector `[0, 1, 3, 4, 6, 7]`.
 //!
-//! The oracle has two layers:
+//! The oracle implements the specified path only:
 //!
 //! - **Specified path** — the specified mathematics of the `imm-estimation`
 //!   capability, as the phase sequence
@@ -28,10 +28,10 @@
 //!   probability is exactly zero is excluded: it is not mixed, keeps its own
 //!   estimate, is still predicted and updated, and gets posterior weight
 //!   exactly zero, with no clamp; a zero weight is skipped in combination.
-//! - **Current-policy layer** — [`CurrentPolicy`] and [`policy_cycle`]. Every
-//!   unspecified policy is an explicit parameter there, so a characterisation
-//!   test states which policy it emulates. The specified path never calls
-//!   this layer; the layer reuses the specified phase helpers.
+//!   An update uses [`measurement_usable`] and [`try_joseph_update`]: an
+//!   unusable mode keeps its estimate and gets posterior zero, and with no
+//!   usable mode of positive predicted probability every mode keeps its
+//!   estimate and `c` stays in effect.
 
 use nalgebra::{Cholesky, DMatrix, DVector, Dyn};
 
@@ -230,27 +230,18 @@ pub fn predicted_mode_probabilities(pi: &DMatrix<f64>, mu: &DVector<f64>) -> DVe
     pi.transpose() * mu
 }
 
-/// Conditional mixing weights `μ_i|j = π_ij μ_i / c_j` (rows `i`, columns
-/// `j`) for every destination with `c_j > threshold`; other columns are zero.
-pub fn mixing_weights_above(
-    pi: &DMatrix<f64>,
-    mu: &DVector<f64>,
-    c: &DVector<f64>,
-    threshold: f64,
-) -> DMatrix<f64> {
+/// Specified mixing weights `μ_i|j = π_ij μ_i / c_j` (rows `i`, columns
+/// `j`) for every destination with `c_j > 0`, however small; the column of a
+/// destination with `c_j = 0` is zero.
+pub fn mixing_weights(pi: &DMatrix<f64>, mu: &DVector<f64>, c: &DVector<f64>) -> DMatrix<f64> {
     let n = mu.len();
     DMatrix::from_fn(n, n, |i, j| {
-        if c[j] > threshold {
+        if c[j] > 0.0 {
             pi[(i, j)] * mu[i] / c[j]
         } else {
             0.0
         }
     })
-}
-
-/// Specified mixing weights: exact, excluding only an exactly-zero `c_j`.
-pub fn mixing_weights(pi: &DMatrix<f64>, mu: &DVector<f64>, c: &DVector<f64>) -> DMatrix<f64> {
-    mixing_weights_above(pi, mu, c, 0.0)
 }
 
 /// Mixed common moments of one destination, with its between-mode spread.
@@ -847,274 +838,5 @@ pub fn specified_cycle(
         posterior_native: u.posterior_native,
         posterior_mu: u.posterior_mu,
         combined: u.combined,
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Current-policy layer (characterisation only; never called by the
-// specified path)
-// ---------------------------------------------------------------------------
-
-/// Mode-probability propagation when a prediction is not followed by an
-/// update.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CoastPolicy {
-    /// Keep the pre-prediction probabilities (stale `μ`).
-    KeepModeProbabilities,
-    /// Propagate `μ ← Πᵀ μ`.
-    PropagateModeProbabilities,
-}
-
-/// Weights of the predicted (pre-update) combined estimate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PredictedOutputWeighting {
-    /// Weight by the prior mode probabilities `μ`.
-    PriorModeProbabilities,
-    /// Weight by the predicted mode probabilities `c`.
-    PredictedModeProbabilities,
-}
-
-/// Explicit values for every unspecified policy the oracle can emulate.
-#[derive(Clone, Copy, Debug)]
-pub struct CurrentPolicy {
-    /// Mean re-created for each state component outside the common state
-    /// (CA acceleration) when a common estimate is expanded.
-    pub reconstruction_mean: f64,
-    /// Variance re-created for each such component, with zero
-    /// cross-covariance.
-    pub reconstruction_var: f64,
-    /// Minimum posterior mode probability, followed by renormalisation.
-    pub floor: f64,
-    /// Mixing computes `μ_i|j` only when `c_j` exceeds this; otherwise the
-    /// mixed state and covariance are zero.
-    pub mixing_threshold: f64,
-    /// The mode update uses `ln max(c_j, clamp)`.
-    pub mode_update_clamp: f64,
-    /// Mode probabilities after a prediction without an update.
-    pub coast: CoastPolicy,
-    /// Weights of the predicted combined estimate.
-    pub predicted_output: PredictedOutputWeighting,
-}
-
-impl CurrentPolicy {
-    /// The declared current production floor.
-    pub const DEFAULT_FLOOR: f64 = 0.01;
-
-    /// The declared current production policy, with the given floor:
-    /// reconstruction mean 0 and variance 100 (m/s²)², mixing threshold
-    /// 1e-30, mode-update clamp 1e-300, stale coasting and prior-weighted
-    /// predicted output.
-    pub fn current(floor: f64) -> Self {
-        Self {
-            reconstruction_mean: 0.0,
-            reconstruction_var: 100.0,
-            floor,
-            mixing_threshold: 1e-30,
-            mode_update_clamp: 1e-300,
-            coast: CoastPolicy::KeepModeProbabilities,
-            predicted_output: PredictedOutputWeighting::PriorModeProbabilities,
-        }
-    }
-}
-
-/// Expand a common estimate into the mode's own state: `(Sᵀ x, Sᵀ P S)`, then
-/// re-create every component outside the common state from the policy.
-pub fn reconstruct(mode: &LinearMode, common: &Gaussian, policy: &CurrentPolicy) -> Gaussian {
-    let st = mode.selector.transpose();
-    let mut g = Gaussian {
-        mean: &st * &common.mean,
-        cov: &st * &common.cov * &mode.selector,
-    };
-    for k in (0..mode.state_dim()).filter(|&k| mode.selector.column(k).iter().all(|&v| v == 0.0)) {
-        g.mean[k] = policy.reconstruction_mean;
-        g.cov[(k, k)] = policy.reconstruction_var;
-    }
-    g
-}
-
-/// Current mode update: `ln max(c_j, clamp) + ℓ_j`, log-sum-exp, then the
-/// floor and renormalisation.
-pub fn policy_mode_update(
-    c: &DVector<f64>,
-    log_likelihoods: &[f64],
-    policy: &CurrentPolicy,
-) -> DVector<f64> {
-    let log_weights: Vec<f64> = c
-        .iter()
-        .zip(log_likelihoods)
-        .map(|(&cj, &lj)| cj.max(policy.mode_update_clamp).ln() + lj)
-        .collect();
-    let floored = normalise_log_weights(&log_weights).map(|p| p.max(policy.floor));
-    let sum = floored.sum();
-    floored / sum
-}
-
-/// Every intermediate of one current-policy cycle.
-#[derive(Clone, Debug)]
-pub struct PolicyCycle {
-    /// Predicted mode probabilities `c`.
-    pub c: DVector<f64>,
-    /// Mixing weights after the mixing threshold.
-    pub weights: DMatrix<f64>,
-    /// Mixed common moments (zero below the mixing threshold).
-    pub mixed_common: Vec<Gaussian>,
-    /// Mixed estimates expanded into each mode's own state.
-    pub mixed_native: Vec<Gaussian>,
-    /// Predictions in each mode's own state.
-    pub predicted_native: Vec<Gaussian>,
-    /// Predicted combined common estimate under the output weighting.
-    pub predicted_output: Gaussian,
-    /// Common-space updates per mode (`None` when coasting).
-    pub updates: Option<Vec<UpdateOutput>>,
-    /// Each mode's estimate after the cycle, in its own state.
-    pub leaves: Vec<Gaussian>,
-    /// Mode probabilities after the cycle.
-    pub mode_probabilities: DVector<f64>,
-    /// Combined posterior common estimate (`None` when coasting).
-    pub combined: Option<Gaussian>,
-}
-
-impl PolicyCycle {
-    /// Log-likelihood of every mode (panics when coasting).
-    pub fn log_likelihoods(&self) -> Vec<f64> {
-        self.updates
-            .as_ref()
-            .expect("cycle coasted")
-            .iter()
-            .map(|u| u.log_likelihood)
-            .collect()
-    }
-}
-
-fn policy_predicted_output(
-    modes: &[LinearMode],
-    predicted: &[Gaussian],
-    mu: &DVector<f64>,
-    c: &DVector<f64>,
-    policy: &CurrentPolicy,
-) -> Gaussian {
-    let weights = match policy.predicted_output {
-        PredictedOutputWeighting::PriorModeProbabilities => mu,
-        PredictedOutputWeighting::PredictedModeProbabilities => c,
-    };
-    let marginals = common_marginals(modes, predicted);
-    let refs: Vec<&Gaussian> = marginals.iter().collect();
-    combine(&refs, weights.as_slice())
-}
-
-/// Common-space update of every predicted mode, re-expanded by the policy.
-fn policy_updates(
-    modes: &[LinearMode],
-    predicted: &[Gaussian],
-    m: &Measurement,
-    policy: &CurrentPolicy,
-) -> (Vec<UpdateOutput>, Vec<Gaussian>) {
-    let updates: Vec<UpdateOutput> = common_marginals(modes, predicted)
-        .iter()
-        .map(|g| joseph_update(g, m))
-        .collect();
-    let leaves = modes
-        .iter()
-        .zip(&updates)
-        .map(|(mode, u)| reconstruct(mode, &u.posterior, policy))
-        .collect();
-    (updates, leaves)
-}
-
-fn coast_mode_probabilities(
-    mu: &DVector<f64>,
-    c: &DVector<f64>,
-    policy: &CurrentPolicy,
-) -> DVector<f64> {
-    match policy.coast {
-        CoastPolicy::KeepModeProbabilities => mu.clone(),
-        CoastPolicy::PropagateModeProbabilities => c.clone(),
-    }
-}
-
-/// The interaction and prediction phases of a current-policy cycle.
-struct PolicyPrediction {
-    c: DVector<f64>,
-    weights: DMatrix<f64>,
-    mixed_common: Vec<Gaussian>,
-    mixed_native: Vec<Gaussian>,
-    predicted_native: Vec<Gaussian>,
-    predicted_output: Gaussian,
-}
-
-fn policy_predict(
-    modes: &[LinearMode],
-    leaves: &[Gaussian],
-    mu: &DVector<f64>,
-    pi: &DMatrix<f64>,
-    policy: &CurrentPolicy,
-) -> PolicyPrediction {
-    let commons = common_marginals(modes, leaves);
-    let c = predicted_mode_probabilities(pi, mu);
-    let weights = mixing_weights_above(pi, mu, &c, policy.mixing_threshold);
-    let mixed_common: Vec<Gaussian> = (0..modes.len())
-        .map(|j| mix_destination(&commons, &weights, j).estimate)
-        .collect();
-    let mixed_native: Vec<Gaussian> = modes
-        .iter()
-        .zip(&mixed_common)
-        .map(|(mode, g)| reconstruct(mode, g, policy))
-        .collect();
-    let predicted_native: Vec<Gaussian> = modes
-        .iter()
-        .zip(&mixed_native)
-        .map(|(mode, g)| mode.predict(g))
-        .collect();
-    let predicted_output = policy_predicted_output(modes, &predicted_native, mu, &c, policy);
-    PolicyPrediction {
-        c,
-        weights,
-        mixed_common,
-        mixed_native,
-        predicted_native,
-        predicted_output,
-    }
-}
-
-/// One cycle under an explicit current policy. With `measurement = None` the
-/// cycle coasts: leaves are the predictions and the mode probabilities follow
-/// the coast policy.
-pub fn policy_cycle(
-    modes: &[LinearMode],
-    leaves: &[Gaussian],
-    mu: &DVector<f64>,
-    pi: &DMatrix<f64>,
-    measurement: Option<&Measurement>,
-    policy: &CurrentPolicy,
-) -> PolicyCycle {
-    let p = policy_predict(modes, leaves, mu, pi, policy);
-    let (updates, leaves, mode_probabilities, combined) = match measurement {
-        None => (
-            None,
-            p.predicted_native.clone(),
-            coast_mode_probabilities(mu, &p.c, policy),
-            None,
-        ),
-        Some(m) => {
-            let (updates, leaves) = policy_updates(modes, &p.predicted_native, m, policy);
-            let lls: Vec<f64> = updates.iter().map(|u| u.log_likelihood).collect();
-            let posterior = policy_mode_update(&p.c, &lls, policy);
-            let marginals = common_marginals(modes, &leaves);
-            let refs: Vec<&Gaussian> = marginals.iter().collect();
-            let combined = combine(&refs, posterior.as_slice());
-            (Some(updates), leaves, posterior, Some(combined))
-        }
-    };
-    PolicyCycle {
-        c: p.c,
-        weights: p.weights,
-        mixed_common: p.mixed_common,
-        mixed_native: p.mixed_native,
-        predicted_native: p.predicted_native,
-        predicted_output: p.predicted_output,
-        updates,
-        leaves,
-        mode_probabilities,
-        combined,
     }
 }

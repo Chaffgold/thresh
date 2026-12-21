@@ -8,17 +8,21 @@
 //! 4. native conformance against the oracle and the hand-derived values;
 //! 5. configuration validation (V);
 //! 6. native property tests of the preset turn modes' vertical channel and
-//!    of the presets' parameters, which the oracle does not reimplement.
+//!    of the presets' parameters, which the oracle does not reimplement;
+//! 7. carried components outside the common state;
+//! 8. zero-probability exclusion and the exact posterior;
+//! 9. the mode-probability floor;
+//! 10. prediction, coasting and the predicted combined estimate;
+//! 11. innovation-covariance and numerical failures.
 //!
 //! Scope: every native test here uses a configuration whose outputs depend on
-//! no listed unspecified policy — floor 0; every predicted probability above
-//! 1e-12 at every asserted cycle, except the declared zero-destination case;
-//! components outside the common state carried by the specified conditional
-//! regression (CA, and CTRV only through the clause that holds for any
-//! moment approximation); no coasting; and a non-identity transition matrix
-//! only at dt = 1. Behaviour under the unspecified
-//! policies is pinned in the separate current-policy characterisation target,
-//! which this target never references.
+//! no policy the capability leaves unspecified. Components outside the common
+//! state are carried by the specified conditional regression (CA), and a
+//! speed-and-heading mode appears only through the clauses that hold for any
+//! moment approximation, at identifiable speeds. The transition matrix
+//! differs from the identity only at dt = 1, and no predicted probability is
+//! subnormal. Behaviour under the unspecified policies is pinned in the
+//! separate characterisation targets, which this target never references.
 //!
 //! Tolerances: absolute 1e-10 plus relative 1e-9; probability sums within
 //! 1e-12.
