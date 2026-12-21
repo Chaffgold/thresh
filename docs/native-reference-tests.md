@@ -9,9 +9,10 @@ exact-name gate.
 | Package | Test target | Required tests | What it verifies |
 |---|---|---|---|
 | `thresh-association` | `mht_reference` | 30 | `mht-tracking` "Exhaustive reference verification": a std-only exhaustive enumerator of global association hypotheses (C1–C5 fixtures), checked against a second enumeration order and hand-derived anchors. |
-| `thresh-filter` | `imm_reference` | 46 | `imm-estimation`: exact-rational and given-likelihood cases, an independent nalgebra-only oracle, native conformance on configurations that depend on no unspecified policy, and configuration validation. |
-| `thresh-filter` | `imm_current_policy` | 13 | Current-policy characterisation (`current_policy_*`). Not specified behaviour and not cited as verification; these change deliberately in `correct-native-imm-mode-policies`. |
-| **Total** | | **89** | |
+| `thresh-filter` | `imm_reference` | 84 | `imm-estimation`: exact-rational and given-likelihood cases, an independent nalgebra-only oracle (mixing, carried components, exclusion, posterior, floor, prediction and coasting, numerical failures), native conformance on configurations that depend on no unspecified policy, native property tests of the preset turn modes, and configuration validation. |
+| `thresh-filter` | `imm_current_policy` | 7 | Current-policy characterisation (`current_policy_*`) of policies `imm-estimation` leaves unspecified: the transition matrix's elapsed-time dependence, shared components, low-speed CTRV and the `cv_ctrv` turn response. Not cited as verification. |
+| `thresh-filter` | `imm_maneuvering_criterion` | 20 | Current-policy characterisation: the preregistered maneuvering criterion, run with its values unchanged, with its measured verdicts pinned (`current_policy_maneuvering_*`) and its harness self-tested (`harness_*`). Not a requirement. |
+| **Total** | | **141** | |
 
 The references share no code with the production code they check: each oracle
 source is scanned by an `include_str!` test that rejects any `thresh_` path.
@@ -100,3 +101,43 @@ IMM_REFERENCE_RESIDUALS=1 cargo test -p thresh-filter --test imm_current_policy 
 
 This is local verification, not a claim that a GitHub PR or remote CI has
 completed.
+
+## Run record: `correct-native-imm-mode-policies` (2026-12-20)
+
+The native lane was run in CI's environment: `RUSTFLAGS=-Dwarnings`,
+`PYO3_NO_PYTHON=1` and Python discovery disabled. The PyO3 dependency check
+found nothing; `cargo build --locked` and `cargo test --locked --workspace
+--exclude thresh-py --no-default-features` passed; the checker's self-test
+passed with 19 cases; and the gate passed with 141 required tests across 4
+targets and none ignored (30 + 84 + 7 + 20, equal to the manifest's counts).
+
+Maximum residuals over the 640 `imm_reference` comparisons
+(`IMM_REFERENCE_RESIDUALS=1`), all within atol 1e-10 + rtol 1e-9:
+
+| Comparison | Count | Max abs | Max rel |
+|---|---|---|---|
+| native vs oracle | 334 | 9.1e-13 | 9.4e-15 |
+| oracle vs hand | 75 | 1.6e-12 | 1.8e-14 |
+| native vs hand | 80 | 4.1e-11 | 1.6e-11 |
+| native vs native (vertical-translation invariance; altitude-scaled tolerance) | 150 | 7.7e-11 | 4.5e-13 |
+
+### Coverage of the `imm-estimation` verification requirements
+
+Each item of the three coverage requirements maps to protected tests in
+`imm_reference`. Every name below is in the manifest.
+
+| Requirement | Item | Tests |
+|---|---|---|
+| "IMM reference verification coverage" | identity, symmetric and asymmetric transition matrices | `oracle_identity_mixing_matches_exact_rationals`, `oracle_symmetric_mixing_matches_exact_rationals`, `oracle_asymmetric_mixing_matches_exact_rationals`, `native_interaction_cv_cv_identity_matches_mixed_moments`, `native_interaction_cv_cv_symmetric_matches_mixed_moments`, `native_interaction_cv_cv_asymmetric_matches_mixed_moments` |
+| "IMM reference verification coverage" | elapsed times of 0.1 s, 1 s and 2.3 s | `oracle_elapsed_time_log_likelihoods_match_closed_form`, `native_cv_cv_identity_run_dt_0p1_matches_oracle`, `native_cv_cv_identity_run_dt_1_matches_oracle`, `native_cv_cv_identity_run_dt_2p3_matches_oracle` |
+| "IMM reference verification coverage" | log-space underflow and extreme log-likelihoods | `oracle_log_space_underflow_gives_zero_and_one`, `native_cv_cv_underflow_run_matches_oracle`, `oracle_posterior_is_exact_for_extreme_log_likelihoods`, `native_posterior_keeps_priors_at_extreme_log_likelihoods` |
+| "IMM reference verification coverage" | zero-probability destinations (including a larger excluded log-likelihood) and negligible probabilities | `native_cv_ca_zero_destination_floor_zero_gives_exact_posterior`, `oracle_zero_destination_combined_mean_matches_exact_rationals`, `native_far_measurement_zero_destination_gives_exact_posterior`, `native_negligible_destination_mixes_own_estimate`, `native_excluded_mode_keeps_own_estimate`, `native_excluded_mode_re_enters_from_time_aligned_estimate` |
+| "IMM reference verification coverage" | combination under supplied mode probabilities | `oracle_worked_combination_matches_given_moments`, `native_combine_with_supplied_probabilities_matches_moment_match`, `native_combine_reproduces_worked_combination` |
+| "IMM reference verification coverage" | the mixing invariants | `oracle_mixing_invariants_hold`, `native_mixing_and_posterior_invariants_hold` |
+| "IMM reference coverage of the corrected policies" | carried components at interaction and update, with the full-state Kalman equality | `oracle_phase_conditional_regression_matches_hand_case`, `oracle_phase_conditional_regression_drops_gain_for_singular_common_block`, `native_interaction_cv_ca_identity_ca_leaf_keeps_own_estimate`, `native_interaction_cv_ca_asymmetric_ca_leaf_follows_conditional_rule`, `native_worked_cv_ca_cycle_asymmetric_matches_oracle`, `native_worked_cv_ca_cycle_symmetric_matches_oracle`, `native_worked_cv_ca_cycle_identity_equals_independent_filters`, `native_ca_leaf_update_equals_full_state_kalman_update` |
+| "IMM reference coverage of the corrected policies" | the default floor and a strict positive floor | `native_default_bank_floor_is_zero`, `native_default_floor_zero_destination_gives_exact_posterior`, `oracle_phase_strict_floor_matches_hand_cases`, `native_strict_floor_matches_oracle`, `native_floor_at_one_over_n_panics`, `native_negative_floor_panics`, `native_nan_floor_panics` |
+| "IMM reference coverage of the corrected policies" | coasting, the predicted combined estimate, and a full cycle against prediction then update | `native_coast_propagates_mode_probabilities`, `native_predicted_output_uses_predicted_mode_probabilities`, `native_predict_then_update_equals_step`, `native_update_without_prediction_applies_no_transition` |
+| "IMM reference coverage of the corrected policies" | an indefinite innovation covariance, an unusable measurement, and no usable active mode (with a usable excluded mode) | `oracle_phase_fallible_update_rejects_indefinite_innovation_covariance`, `oracle_phase_measurement_usability`, `native_indefinite_innovation_covariance_excludes_mode`, `native_non_finite_measurement_leaves_bank_at_prediction`, `native_non_positive_definite_r_leaves_bank_at_prediction`, `native_no_usable_active_mode_leaves_excluded_mode_at_prediction`, `native_non_finite_mode_probabilities_propagate_through_combine`, `native_log_likelihood_below_float_determinant_range` |
+| "Native property tests of the library's turn modes" | vertical-translation invariance and each turn mode's own vertical moments | `native_preset_turn_modes_report_own_altitude`, `native_vertical_translation_invariance_cv_ctrv`, `native_vertical_translation_invariance_cv_ca_ctrv_ct`, `native_presets_keep_parameters_and_mode_order` |
+| "Native property tests of the library's turn modes" | the clause of "Carried components of speed-and-heading modes" | `native_ctrv_uncorrelated_turn_rate_kept_by_interaction_and_update` |
+| "Native property tests of the library's turn modes" | the fixed initial values at construction, never re-created later | `native_construction_is_the_only_reset` |

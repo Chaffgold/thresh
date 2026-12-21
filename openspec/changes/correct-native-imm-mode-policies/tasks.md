@@ -294,7 +294,7 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
 
 ## 16. Integrated verification
 
-- [ ] 16.1 Run the Rust lanes with CI's global `RUSTFLAGS=-Dwarnings` (`.github/workflows/ci.yml:17`) set for every cargo command. **Verify each passes:**
+- [x] 16.1 Run the Rust lanes with CI's global `RUSTFLAGS=-Dwarnings` (`.github/workflows/ci.yml:17`) set for every cargo command. **Verify each passes:**
   - `cargo test --workspace --exclude thresh-py` locally (the full workspace in CI);
   - `cargo test -p thresh --features training-export` (`ci.yml:51`), re-run after groups 13–15;
   - the learned-IMM lanes of `onnx-tests` (`ci.yml:421-425`), which this PR triggers through its paths filter: `cargo test -p thresh-filter --features learned-imm`, `cargo test -p thresh-tracker --features learned-imm` and `cargo test -p thresh --features onnx,learned-imm --lib --test eval_tracker_cli`;
@@ -304,7 +304,8 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
   - `RUSTDOCFLAGS=-Dwarnings cargo doc --workspace --no-deps`.
 
   These builds compile every workspace crate and test target. With the call-site check of 16.4, they verify the `imm-pluggable-leaf-filter` scenario "Existing call sites compile unchanged".
-- [ ] 16.2 Run the native lane in CI's environment (`ci.yml:213-251`): `RUSTFLAGS=-Dwarnings PYO3_NO_PYTHON=1 PYO3_PYTHON=/__thresh_python_discovery_disabled__ PYTHON_SYS_EXECUTABLE=/__thresh_python_discovery_disabled__`, then, in order:
+  _Passed 2026-12-20 on the maintainer's Mac: workspace tests excluding `thresh-py`, `training-export`, the three learned-IMM lanes, workspace and learned-IMM clippy, fmt and workspace docs._
+- [x] 16.2 Run the native lane in CI's environment (`ci.yml:213-251`): `RUSTFLAGS=-Dwarnings PYO3_NO_PYTHON=1 PYO3_PYTHON=/__thresh_python_discovery_disabled__ PYTHON_SYS_EXECUTABLE=/__thresh_python_discovery_disabled__`, then, in order:
   - `cargo build --locked --workspace --exclude thresh-py --no-default-features`;
   - `cargo test --locked --workspace --exclude thresh-py --no-default-features`;
   - the checker's self-test and the full gate.
@@ -316,7 +317,7 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
     - the gate reports "Passed", with zero new `rust:S3776` issues (≤ 15 per function) and new-code coverage and duplication within the gate. The link is recorded in the PR;
     - new `src/` code (`src/models/vertical_cv.rs` and the `src/imm.rs` helpers) is exercised by tests. SonarCloud excludes `**/tests/**` from coverage and treats it as test code (`sonarcloud.yml:85-88`), so test-file duplication is not measured there;
     - the Codecov patch status is informational (`fail_ci_if_error: false`) and is not required.
-- [ ] 16.4 Run the specification and scope checks, with OpenSpec 2.4.1:
+- [x] 16.4 Run the specification and scope checks, with OpenSpec 2.4.1:
   - `openspec validate --all --strict --no-interactive` and `openspec validate --archived --strict --no-interactive`;
   - `git diff --check`.
   - **Verify the diff:**
