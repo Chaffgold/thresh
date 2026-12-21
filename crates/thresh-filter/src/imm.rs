@@ -2120,13 +2120,26 @@ mod tests {
         assert!((xc[5] - 6.0).abs() < 1e-12);
 
         // Round-trip: shared components preserved
-        let (xr, _pr) = mapping.from_common(&xc, &_pc);
+        let (xr, pr) = mapping.from_common(&xc, &_pc);
         assert!((xr[0] - 1.0).abs() < 1e-12); // x
         assert!((xr[1] - 2.0).abs() < 1e-12); // vx
         assert!((xr[3] - 3.0).abs() < 1e-12); // y
         assert!((xr[4] - 4.0).abs() < 1e-12); // vy
         assert!((xr[6] - 5.0).abs() < 1e-12); // z
         assert!((xr[7] - 6.0).abs() < 1e-12); // vz
+        // Covariance: the shared block round-trips exactly; `from_common` is
+        // the construction-time birth, so each acceleration takes variance
+        // 100 with zero cross-covariance.
+        let shared = [0, 1, 3, 4, 6, 7];
+        for &i in &shared {
+            for &j in &shared {
+                assert_eq!(pr[(i, j)], p[(i, j)], "shared entry ({i}, {j})");
+            }
+        }
+        for k in [2, 5, 8] {
+            assert_eq!(pr[(k, k)], 100.0);
+            assert!((0..9).filter(|&o| o != k).all(|o| pr[(k, o)] == 0.0));
+        }
     }
 
     #[test]
@@ -2136,7 +2149,10 @@ mod tests {
         let theta = 0.5_f64;
         let v = 100.0;
         let x = DVector::from_column_slice(&[10.0, 20.0, theta, v, 0.1]);
-        let p = DMatrix::identity(5, 5) * 10.0;
+        // Heading variance 1e-3 rad² keeps the speed identifiable, so the
+        // linearised conversion (not the low-speed rule) round-trips.
+        let mut p = DMatrix::identity(5, 5) * 10.0;
+        p[(2, 2)] = 1e-3;
         let (xc, _pc) = mapping.to_common(&x, &p);
         // Common: [x, vx=v*cos(theta), y, vy=v*sin(theta), z=0, vz=0]
         assert!((xc[0] - 10.0).abs() < 1e-12);
@@ -2145,11 +2161,21 @@ mod tests {
         assert!((xc[3] - v * theta.sin()).abs() < 1e-10);
 
         // Round-trip: position and velocity magnitude preserved
-        let (xr, _pr) = mapping.from_common(&xc, &_pc);
+        let (xr, pr) = mapping.from_common(&xc, &_pc);
         assert!((xr[0] - 10.0).abs() < 1e-10); // x
         assert!((xr[1] - 20.0).abs() < 1e-10); // y
         assert!((xr[2] - theta).abs() < 1e-10); // theta
         assert!((xr[3] - v).abs() < 1e-10); // v
+        // Covariance: the inverse linearisation at the same point restores
+        // the [x, y, θ, v] block; ω takes its birth variance 1, uncorrelated.
+        for i in 0..4 {
+            for j in 0..4 {
+                let tol = 1e-9 * p[(i, j)].abs().max(1.0);
+                assert!((pr[(i, j)] - p[(i, j)]).abs() < tol, "entry ({i}, {j})");
+            }
+        }
+        assert_eq!(pr[(4, 4)], TURN_RATE_RESET_VARIANCE);
+        assert!((0..4).all(|o| pr[(4, o)] == 0.0));
     }
 
     #[test]
@@ -2165,11 +2191,20 @@ mod tests {
         assert!((xc[2] - 3.0).abs() < 1e-12);
         assert!((xc[3] - 4.0).abs() < 1e-12);
 
-        let (xr, _pr) = mapping.from_common(&xc, &_pc);
+        let (xr, pr) = mapping.from_common(&xc, &_pc);
         assert!((xr[0] - 1.0).abs() < 1e-12);
         assert!((xr[1] - 2.0).abs() < 1e-12);
         assert!((xr[2] - 3.0).abs() < 1e-12);
         assert!((xr[3] - 4.0).abs() < 1e-12);
+        // Covariance: the [x, vx, y, vy] block round-trips exactly; ω takes
+        // its birth variance 1, uncorrelated.
+        for i in 0..4 {
+            for j in 0..4 {
+                assert_eq!(pr[(i, j)], p[(i, j)], "entry ({i}, {j})");
+            }
+        }
+        assert_eq!(pr[(4, 4)], TURN_RATE_RESET_VARIANCE);
+        assert!((0..4).all(|o| pr[(4, o)] == 0.0));
     }
 
     // F2 (correct-native-imm-mode-policies): the vertical turn mappings carry
@@ -2222,6 +2257,14 @@ mod tests {
         assert_eq!((xr[4], pr[(4, 4)]), (0.0, TURN_RATE_RESET_VARIANCE));
         assert!((pr[(5, 5)] - p[(5, 5)]).abs() < 1e-9);
         assert!((pr[(3, 5)] - 2.0).abs() < 1e-9);
+        // Every covariance entry outside ω round-trips.
+        let kept = [0, 1, 2, 3, 5, 6];
+        for &i in &kept {
+            for &j in &kept {
+                let tol = 1e-9 * p[(i, j)].abs().max(1.0);
+                assert!((pr[(i, j)] - p[(i, j)]).abs() < tol, "entry ({i}, {j})");
+            }
+        }
     }
 
     #[test]
@@ -2984,19 +3027,25 @@ mod tests {
         imm.interaction_step();
 
         // After interaction with uniform probs and identical common states,
-        // the common-space states should be approximately unchanged.
+        // the common-space states are unchanged: mixing identical estimates
+        // is exact (no spread) and the back-projection carries every mode's
+        // own components. (The tolerance was a vacuous 1.0 before
+        // correct-native-imm-mode-policies; covariance was not checked.)
         for (j, f) in imm.filters.iter().enumerate() {
-            let (xc, _) = f.mapping.to_common(f.leaf.x(), f.leaf.p());
-            // The shared components should match
-            for k in 0..4 {
-                // x, vx, y, vy
+            let (xc, pc) = f.mapping.to_common(f.leaf.x(), f.leaf.p());
+            for k in 0..6 {
                 assert!(
-                    (xc[k] - pre[j].0[k]).abs() < 1.0,
+                    (xc[k] - pre[j].0[k]).abs() < 1e-9,
                     "Model {j}, component {k}: pre={}, post={}",
                     pre[j].0[k],
                     xc[k]
                 );
             }
+            assert!(
+                (&pc - &pre[j].1).amax() < 1e-9,
+                "Model {j} covariance: pre={}, post={pc}",
+                pre[j].1
+            );
         }
     }
 

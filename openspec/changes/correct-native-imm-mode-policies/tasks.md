@@ -196,10 +196,11 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
 
 ## 10. T: test-gap fixes
 
-- [ ] 10.1 Tighten `interaction_uniform_identical_states_unchanged` (`src/imm.rs:1376`) from 1.0 to 1e-9, and assert that the mixed covariances equal the pre-interaction covariances.
+- [x] 10.1 Tighten `interaction_uniform_identical_states_unchanged` (`src/imm.rs:1376`) from 1.0 to 1e-9, and assert that the mixed covariances equal the pre-interaction covariances.
   - **Verify:** the test passes, and a deliberate 1e-6 perturbation of one leaf's mean makes it fail; revert the perturbation.
-- [ ] 10.2 Add covariance assertions to the CA, CTRV and CT mapping round-trip tests (`src/imm.rs:1165-1230`), which check means only, and to the new vertical ones. The CV and Reentry7 round trips already check covariance.
+- [x] 10.2 Add covariance assertions to the CA, CTRV and CT mapping round-trip tests (`src/imm.rs:1165-1230`), which check means only, and to the new vertical ones. The CV and Reentry7 round trips already check covariance.
   - **Verify:** `cargo test -p thresh-filter --lib` passes.
+  _The planar CTRV round trip now uses heading variance 1e-3 rad², because the original 10 rad² at 100 m/s is unidentifiable under the low-speed rule. The vertical CTRV test checks every non-ω entry. The 10.1 control, a 1e-6 perturbation of the CV leaf's x, fails the tightened test (Δ ≈ 5e-8 against 1e-9)._
 
 ## 11. Characterisation consolidation
 
