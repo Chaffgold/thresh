@@ -239,14 +239,14 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
 
 ## 13. Re-baselines (CPU only)
 
-- [ ] 13.1 Re-measure the analytic baseline with `cargo run -p thresh --bin eval-tracker -- --json`. Add a dated "after `correct-native-imm-mode-policies`" table beside the historical one in `docs/eval/flight-data-training-pipeline.md:28-41`, and label the historical table as pre-F2.
+- [x] 13.1 Re-measure the analytic baseline with `cargo run -p thresh --bin eval-tracker -- --json`. Add a dated "after `correct-native-imm-mode-policies`" table beside the historical one in `docs/eval/flight-data-training-pipeline.md:28-41`, and label the historical table as pre-F2.
   - **Verify:** a second run reproduces the recorded numbers exactly (seed 42).
-- [ ] 13.2 Regenerate `test-data/training/imm-classifier/imm-samples.parquet` with `cargo run -p thresh --features training-export --bin gen-imm-dataset -- test-data/training/imm-classifier/imm-samples.parquet`. Add a dated note to its README.
+- [x] 13.2 Regenerate `test-data/training/imm-classifier/imm-samples.parquet` with `cargo run -p thresh --features training-export --bin gen-imm-dataset -- test-data/training/imm-classifier/imm-samples.parquet`. Add a dated note to its README.
   - **Verify:**
     - `cargo test -p thresh --features training-export` passes;
     - the Python dataset tests pass (`uv run --project python pytest python/tests/test_imm_dataset.py`), including `test_committed_sample_loads`;
     - the stub ONNX is byte-identical.
-- [ ] 13.3 On the maintainer's Mac, run the learned-IMM lanes of the `onnx-tests` CI job (`.github/workflows/ci.yml:421-425`): `cargo test -p thresh-filter --features learned-imm`, `cargo test -p thresh-tracker --features learned-imm` and `cargo test -p thresh --features onnx,learned-imm --lib --test eval_tracker_cli`. Attempt the stub smoke A/B: `cargo run -p thresh --features learned-imm --bin eval-tracker -- --json --learned-imm --imm-model test-data/models/imm_mode_classifier.onnx`.
+- [x] 13.3 On the maintainer's Mac, run the learned-IMM lanes of the `onnx-tests` CI job (`.github/workflows/ci.yml:421-425`): `cargo test -p thresh-filter --features learned-imm`, `cargo test -p thresh-tracker --features learned-imm` and `cargo test -p thresh --features onnx,learned-imm --lib --test eval_tracker_cli`. Attempt the stub smoke A/B: `cargo run -p thresh --features learned-imm --bin eval-tracker -- --json --learned-imm --imm-model test-data/models/imm_mode_classifier.onnx`.
   - **Verify:** all three lanes pass. The smoke A/B numbers, or the exact reason it could not run, are recorded as a dated note in `docs/eval/flight-data-training-pipeline.md`.
 
 ## 14. Learned-IMM text (D-C)

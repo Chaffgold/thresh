@@ -22,3 +22,11 @@ constructing sliding windows; windows preserve their first row's interval.
 The former 12-wide, confirmed/coasting-inclusive sample is incompatible and
 must be regenerated, not silently assigned a rate. This fixture proves schema
 and timing behavior, not representative classifier accuracy or release gates.
+
+**Regenerated 2026-12-20 after `correct-native-imm-mode-policies`.** The
+analytic IMM now carries each mode's acceleration, turn rate and altitude, uses
+the exact posterior (default floor 0), and propagates mode probabilities at
+prediction. The features (filter-state projections) and `imm_dominant_mode`
+therefore changed. The kinematic labels, the schema (13 floats per `feature`)
+and the 442-row count did not. Any checkpoint trained on the earlier sample is
+invalid for the current tracker. The stub ONNX model is unchanged.
