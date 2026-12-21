@@ -176,21 +176,22 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
 
 ## 9. Low-speed CTRV rule and zero-speed birth
 
-- [ ] 9.1 Implement the speed-identifiability rule of design Decision 10 in the CTRV mappings, with its two predicates: (i) the regression gate, which drops the regression when the speed of either the prior or the new common moments is not identifiable, and (ii) isotropic polar moments only when the speed of the moments being converted is not identifiable, including at construction.
+- [x] 9.1 Implement the speed-identifiability rule of design Decision 10 in the CTRV mappings, with its two predicates: (i) the regression gate, which drops the regression when the speed of either the prior or the new common moments is not identifiable, and (ii) isotropic polar moments only when the speed of the moments being converted is not identifiable, including at construction.
   - **Verify:** unit tests show:
     - a zero-velocity birth gives heading variance π²/3 and speed variance tr P_h, with zero cross-covariances;
     - at prior speeds below one standard deviation, the turn rate keeps its prior marginal;
     - a slow prior followed by a fast, well-determined update: ω keeps its prior marginal with zero cross-covariance, and θ and v follow the linearised conversion of c0, not variance π²/3;
     - a 100 m/s estimate is unaffected, bit-for-bit, by the rule.
-- [ ] 9.2 Add characterisation pins `current_policy_ctrv_zero_speed_birth_moments` and `current_policy_ctrv_low_speed_turn_rate` to `imm_current_policy`, with manifest edits. The second covers hovering and slow targets at 0, 0.5 and 2 m/s in `cv_ctrv(1, 5, 0.5)` with EKF leaves, and records the turn rate measured before the rule beside the pin.
+  _Two existing mapping unit tests used a CTRV covariance with heading variance 12 rad² at 100 m/s, which the rule correctly treats as not identifiable. Their CTRV cases now use heading variance 1e-3 rad² (`identifiable_ctrv_cov`), keeping what they assert. One of them compared 7-D and 5-D products bit for bit, which now differ in the last bit through summation order, so that comparison is to 1e-12 relative._
+- [x] 9.2 Add characterisation pins `current_policy_ctrv_zero_speed_birth_moments` and `current_policy_ctrv_low_speed_turn_rate` to `imm_current_policy`, with manifest edits. The second covers hovering and slow targets at 0, 0.5 and 2 m/s in `cv_ctrv(1, 5, 0.5)` with EKF leaves, and records the turn rate measured before the rule beside the pin.
   - **Verify:** the checker passes.
-- [ ] 9.3 Confirm the rule regresses nothing.
+- [x] 9.3 Confirm the rule regresses nothing.
   - **Verify:**
     - `eval_harness::tests::detector_outputs_drive_metrics_on_identical_observations` (`crates/thresh/src/eval_harness.rs:367-397`) passes unedited;
     - the zero-velocity adapter tests pass under `--features learned-imm`;
     - `cargo test -p thresh-tracker` passes.
     - If any of these fails, apply the pre-declared fallback (birth rule only, plus a documented-limitation pin) and record the outcome in design.md Decision 10. Do not adjust the threshold.
-- [ ] 9.4 Update the README "Not specified" bullet on CTRV linearisation and low speed.
+- [x] 9.4 Update the README "Not specified" bullet on CTRV linearisation and low speed.
   - **Verify:** checked by review.
 
 ## 10. T: test-gap fixes

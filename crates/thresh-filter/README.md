@@ -159,7 +159,12 @@ mathematics. In the common state `[x, vx, y, vy, z, vz]` (m, m/s):
   own and does not mix them;
 - for CTRV, the moment approximation of speed and heading (the library
   linearises at the prior mean) and how correlated components are carried
-  through it;
+  through it, including at low speed. The library treats the speed as
+  identifiable when `vx² + vy² > tr P_h`. Below that it drops the turn-rate
+  regression, whose gain scales like `1/v`, so a hovering target's turn rate
+  keeps its own marginal. When the new moments themselves are that slow,
+  including a zero-velocity birth, it converts them isotropically: heading
+  variance π²/3, speed variance `tr P_h`, uncorrelated;
 - the common-state representation of a caller-assembled mode whose state
   lacks common-state components, such as the planar `CtrvMapping` and
   `CtMapping`, which still write `z = vz = 0` with variance 100 and are valid

@@ -13,6 +13,8 @@
 //!   the elapsed time;
 //! - **shared components** — components outside the common state that two
 //!   modes share in meaning are not mixed across modes;
+//! - **low-speed CTRV** — the speed-and-heading moments at and below an
+//!   unidentifiable speed (design Decision 10's rule), including birth;
 //! - **preset maneuvering response** — the `cv_ctrv` preset's turn response,
 //!   whose maneuvering-detection performance is unspecified.
 //!
@@ -365,4 +367,99 @@ fn current_policy_cv_ctrv_turn_raises_ctrv_probability() {
         imm < worst_single * 1.5,
         "IMM RMSE ({imm:.2}) should not be much worse than the worst single model ({worst_single:.2})"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Low-speed CTRV (design Decision 10 of correct-native-imm-mode-policies)
+// ---------------------------------------------------------------------------
+
+/// Hover-scenario turn rate after 30 scans, per target speed (0, 0.5 and
+/// 2 m/s): final ω, var ω and the largest |ω| over the run, with the rule.
+const HOVER_OMEGA_WITH_RULE: [[f64; 3]; 3] = [[0.0, 8.5, 0.0], [0.0, 8.5, 0.0], [0.0, 8.5, 0.0]];
+/// The same scenario measured before the rule existed (recorded, not
+/// asserted): ω drifted to 1.4–1.5 rad/s at 0 and 0.5 m/s because the
+/// regression gain on the turn rate scales like 1/v.
+#[allow(dead_code)]
+const HOVER_OMEGA_BEFORE_RULE: [[f64; 3]; 3] = [
+    [1.441469, 1.144710, 1.485609],
+    [1.506999, 1.055108, 1.594974],
+    [0.165483, 1.218365, 0.404087],
+];
+
+#[test]
+fn current_policy_ctrv_zero_speed_birth_moments() {
+    // Policy: a CTRV mode born from a common estimate whose speed is not
+    // identifiable takes isotropic polar moments: heading 0 with variance
+    // π²/3, speed 0 with variance tr P_h, both uncorrelated, and the
+    // turn-rate birth prior (0, 1).
+    let x = DVector::from_column_slice(&[10.0, 0.0, 20.0, 0.0, 1000.0, 0.5]);
+    let p = DMatrix::from_diagonal(&DVector::from_column_slice(&[
+        100.0, 25.0, 100.0, 25.0, 100.0, 4.0,
+    ]));
+    let (ms, mc) = CtrvVerticalMapping.from_common(&x, &p);
+    let pi = std::f64::consts::PI;
+    assert_slice_close(
+        Residual::NativeVsPinned,
+        "birth mean",
+        ms.as_slice(),
+        &[10.0, 20.0, 0.0, 0.0, 0.0, 1000.0, 0.5],
+    );
+    let diag: Vec<f64> = (0..7).map(|k| mc[(k, k)]).collect();
+    assert_slice_close(
+        Residual::NativeVsPinned,
+        "birth variances",
+        &diag,
+        &[100.0, 100.0, pi * pi / 3.0, 50.0, 1.0, 100.0, 4.0],
+    );
+    for k in [2, 3, 4] {
+        assert!(
+            (0..7).filter(|&o| o != k).all(|o| mc[(k, o)] == 0.0),
+            "row {k}"
+        );
+    }
+}
+
+/// The hover scenario: `cv_ctrv(1, 5, 0.5)` with EKF leaves, born at zero
+/// velocity (velocity variance 25) at 1 km, then 30 scans of a target at
+/// `speed` along heading atan2(0.6, 0.8), with deterministic measurement
+/// offsets and R = 100 I. Returns the CTRV leaf's final ω, var ω and the
+/// largest |ω| over the run.
+fn hover_turn_rate(speed: f64) -> [f64; 3] {
+    let x0 = DVector::from_column_slice(&[0.0, 0.0, 0.0, 0.0, 1000.0, 0.0]);
+    let p0 = DMatrix::from_diagonal(&DVector::from_column_slice(&[
+        100.0, 25.0, 100.0, 25.0, 100.0, 25.0,
+    ]));
+    let mut bank = ImmFilter::new(ImmConfig::cv_ctrv(1.0, 5.0, 0.5), &x0, &p0);
+    let (h, r) = (position_observation(), DMatrix::identity(3, 3) * 100.0);
+    let mut omega_max: f64 = 0.0;
+    for k in 1..=30 {
+        let t = k as f64;
+        let z = DVector::from_column_slice(&[
+            speed * t * 0.8 + 7.0 * (1.3 * t).sin(),
+            speed * t * 0.6 - 6.0 * (0.7 * t + 0.4).cos(),
+            1000.0 + 5.0 * (2.1 * t).sin(),
+        ]);
+        bank.step(1.0, &z, &h, &r);
+        omega_max = omega_max.max(native_leaf(&bank, 1).mean[4].abs());
+    }
+    let leaf = native_leaf(&bank, 1);
+    [leaf.mean[4], leaf.cov[(4, 4)], omega_max]
+}
+
+#[test]
+fn current_policy_ctrv_low_speed_turn_rate() {
+    // Policy: below an identifiable speed the turn-rate regression is
+    // dropped, so a hovering or slow target's CTRV turn rate keeps its own
+    // marginal: mean 0, variance growing by the process noise
+    // (1 + 30 × 0.25 = 8.5). HOVER_OMEGA_BEFORE_RULE records the drift the
+    // rule removed.
+    for (speed, pinned) in [0.0, 0.5, 2.0].iter().zip(HOVER_OMEGA_WITH_RULE) {
+        let measured = hover_turn_rate(*speed);
+        assert_slice_close(
+            Residual::NativeVsPinned,
+            &format!("hover ω at {speed} m/s"),
+            &measured,
+            &pinned,
+        );
+    }
 }

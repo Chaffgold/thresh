@@ -191,6 +191,118 @@ fn reconstruct_with_prior<M: AugmentedForm>(
     mapping.from_augmented(&aug, &aug_cov)
 }
 
+/// Whether a common-state estimate's horizontal speed is identifiable: its
+/// mean speed exceeds one standard deviation from zero,
+/// `vx² + vy² > tr P_h`, with `P_h` the horizontal velocity covariance
+/// (design Decision 10 of `correct-native-imm-mode-policies`).
+fn speed_identifiable(state: &DVector<f64>, cov: &DMatrix<f64>) -> bool {
+    state[1] * state[1] + state[3] * state[3] > cov[(1, 1)] + cov[(3, 3)]
+}
+
+/// The augmented `[common; extra]` estimate with the new common moments and
+/// the prior's own marginal of the extra components, uncorrelated with the
+/// common block: the conditional rule with its gain dropped (`K = 0`).
+fn keep_extras_marginal(
+    prior_state: &DVector<f64>,
+    prior_cov: &DMatrix<f64>,
+    common_state: &DVector<f64>,
+    common_cov: &DMatrix<f64>,
+) -> (DVector<f64>, DMatrix<f64>) {
+    let n = prior_state.len();
+    let k = n - COMMON;
+    let mut state = prior_state.clone();
+    state.rows_mut(0, COMMON).copy_from(common_state);
+    let mut cov = DMatrix::zeros(n, n);
+    cov.view_mut((0, 0), (COMMON, COMMON)).copy_from(common_cov);
+    cov.view_mut((COMMON, COMMON), (k, k))
+        .copy_from(&prior_cov.view((COMMON, COMMON), (k, k)));
+    (state, cov)
+}
+
+/// Common → CTRV-layout conversion of an augmented `[common; ω]` estimate
+/// whose horizontal speed is not identifiable (design Decision 10 (ii)):
+/// isotropic polar moments, heading `atan2(vy, vx)` (0 at zero velocity)
+/// with variance π²/3, the variance of a heading uniform on a full turn,
+/// and speed `√(vx² + vy²)` with variance `tr P_h`, both uncorrelated with
+/// each other and with every other component. Position, ω and the vertical
+/// channel map by identity.
+fn ctrv_isotropic_from_augmented(
+    aug: &DVector<f64>,
+    aug_cov: &DMatrix<f64>,
+    vertical: bool,
+) -> (DVector<f64>, DMatrix<f64>) {
+    let dim = if vertical { 7 } else { 5 };
+    let mut pairs = vec![(0, 0), (1, 2), (CTRV_OMEGA_INDEX, COMMON)];
+    if vertical {
+        pairs.extend([(5, 4), (6, 5)]);
+    }
+    let mut ms = DVector::zeros(dim);
+    let mut mc = DMatrix::zeros(dim, dim);
+    for &(mi, ai) in &pairs {
+        ms[mi] = aug[ai];
+        for &(mj, aj) in &pairs {
+            mc[(mi, mj)] = aug_cov[(ai, aj)];
+        }
+    }
+    let (vx, vy) = (aug[1], aug[3]);
+    ms[2] = if vx == 0.0 && vy == 0.0 {
+        0.0
+    } else {
+        vy.atan2(vx)
+    };
+    ms[3] = (vx * vx + vy * vy).sqrt();
+    mc[(2, 2)] = std::f64::consts::PI * std::f64::consts::PI / 3.0;
+    mc[(3, 3)] = aug_cov[(1, 1)] + aug_cov[(3, 3)];
+    (ms, mc)
+}
+
+/// [`StateMapping::from_common_with_prior`] for the CTRV mappings, with the
+/// low-speed rule of design Decision 10: (i) the turn-rate regression,
+/// linearised at the prior with a gain that scales like `1/v`, is dropped
+/// when the speed of either the prior or the new common moments is not
+/// identifiable; (ii) the new moments are converted isotropically only when
+/// their own speed is not identifiable. At identifiable speeds this is
+/// exactly [`reconstruct_with_prior`].
+fn ctrv_reconstruct_with_prior<M: AugmentedForm>(
+    mapping: &M,
+    vertical: bool,
+    common_state: &DVector<f64>,
+    common_cov: &DMatrix<f64>,
+    prior_state: &DVector<f64>,
+    prior_cov: &DMatrix<f64>,
+) -> (DVector<f64>, DMatrix<f64>) {
+    let (a, a_cov) = mapping.to_augmented(prior_state, prior_cov);
+    let prior_common = a.rows(0, COMMON).clone_owned();
+    let prior_common_cov = a_cov.view((0, 0), (COMMON, COMMON)).clone_owned();
+    let new_identifiable = speed_identifiable(common_state, common_cov);
+    let regress = new_identifiable && speed_identifiable(&prior_common, &prior_common_cov);
+    let (aug, aug_cov) = if regress {
+        condition_extras_on_common(&a, &a_cov, common_state, common_cov)
+    } else {
+        keep_extras_marginal(&a, &a_cov, common_state, common_cov)
+    };
+    if new_identifiable {
+        mapping.from_augmented(&aug, &aug_cov)
+    } else {
+        ctrv_isotropic_from_augmented(&aug, &aug_cov, vertical)
+    }
+}
+
+/// CTRV birth from a common estimate whose speed is not identifiable:
+/// isotropic polar moments and the turn-rate birth prior `(0, 1)`.
+fn ctrv_isotropic_birth(
+    state: &DVector<f64>,
+    cov: &DMatrix<f64>,
+    vertical: bool,
+) -> (DVector<f64>, DMatrix<f64>) {
+    let mut aug = DVector::zeros(COMMON + 1);
+    aug.rows_mut(0, COMMON).copy_from(state);
+    let mut aug_cov = DMatrix::zeros(COMMON + 1, COMMON + 1);
+    aug_cov.view_mut((0, 0), (COMMON, COMMON)).copy_from(cov);
+    aug_cov[(COMMON, COMMON)] = TURN_RATE_RESET_VARIANCE;
+    ctrv_isotropic_from_augmented(&aug, &aug_cov, vertical)
+}
+
 /// `(J x, J P Jᵀ)` for a linear(ised) map `J`.
 fn linear_map(
     j: &DMatrix<f64>,
@@ -483,7 +595,7 @@ impl StateMapping for CtrvMapping {
         prior_state: &DVector<f64>,
         prior_cov: &DMatrix<f64>,
     ) -> (DVector<f64>, DMatrix<f64>) {
-        reconstruct_with_prior(self, state, cov, prior_state, prior_cov)
+        ctrv_reconstruct_with_prior(self, false, state, cov, prior_state, prior_cov)
     }
 
     fn to_common(&self, state: &DVector<f64>, cov: &DMatrix<f64>) -> (DVector<f64>, DMatrix<f64>) {
@@ -500,6 +612,9 @@ impl StateMapping for CtrvMapping {
         state: &DVector<f64>,
         cov: &DMatrix<f64>,
     ) -> (DVector<f64>, DMatrix<f64>) {
+        if !speed_identifiable(state, cov) {
+            return ctrv_isotropic_birth(state, cov, false);
+        }
         let (ms, j) = ctrv_horizontal_from_common(state, 5);
         let mut mc = &j * cov * j.transpose();
         // Give omega some initial covariance
@@ -692,6 +807,9 @@ impl StateMapping for CtrvVerticalMapping {
         state: &DVector<f64>,
         cov: &DMatrix<f64>,
     ) -> (DVector<f64>, DMatrix<f64>) {
+        if !speed_identifiable(state, cov) {
+            return ctrv_isotropic_birth(state, cov, true);
+        }
         let (ms, j) = ctrv_vertical_from_common(state);
         let mut mc = &j * cov * j.transpose();
         mc[(4, 4)] = TURN_RATE_RESET_VARIANCE;
@@ -705,7 +823,7 @@ impl StateMapping for CtrvVerticalMapping {
         prior_state: &DVector<f64>,
         prior_cov: &DMatrix<f64>,
     ) -> (DVector<f64>, DMatrix<f64>) {
-        reconstruct_with_prior(self, state, cov, prior_state, prior_cov)
+        ctrv_reconstruct_with_prior(self, true, state, cov, prior_state, prior_cov)
     }
 
     fn model_dim(&self) -> usize {
@@ -2063,12 +2181,22 @@ mod tests {
         p
     }
 
+    /// [`vertical_test_cov`] for a CTRV layout at 100 m/s, with heading
+    /// variance 1e-3 rad² so that the speed is identifiable
+    /// (`vx² + vy² > tr P_h`) and the mapping uses its linearised conversion
+    /// rather than the low-speed rule's isotropic one.
+    fn identifiable_ctrv_cov(dim: usize, a: usize, b: usize, cross: f64) -> DMatrix<f64> {
+        let mut p = vertical_test_cov(dim, a, b, cross);
+        p[(2, 2)] = 1e-3;
+        p
+    }
+
     #[test]
     fn ctrv_vertical_mapping_carries_z_vz_and_matches_planar_horizontally() {
         let theta = 0.5_f64;
         let x = DVector::from_column_slice(&[10.0, 20.0, theta, 100.0, 0.1, 9000.0, -3.0]);
-        // Cross-covariance between v (3) and z (5).
-        let p = vertical_test_cov(7, 3, 5, 2.0);
+        // Cross-covariance between v (3) and z (5); identifiable speed.
+        let p = identifiable_ctrv_cov(7, 3, 5, 2.0);
         let (xc, pc) = CtrvVerticalMapping.to_common(&x, &p);
         assert_eq!((xc[4], xc[5]), (9000.0, -3.0));
         assert_eq!((pc[(4, 4)], pc[(5, 5)]), (p[(5, 5)], p[(6, 6)]));
@@ -2081,7 +2209,9 @@ mod tests {
         let planar_p = p.view((0, 0), (5, 5)).clone_owned();
         let (xh, ph) = CtrvMapping.to_common(&planar_x, &planar_p);
         assert_eq!(xc.rows(0, 4), xh.rows(0, 4));
-        assert_eq!(pc.view((0, 0), (4, 4)), ph.view((0, 0), (4, 4)));
+        // Equal up to the summation order of the 7-D and 5-D products.
+        let (hv, hp) = (pc.view((0, 0), (4, 4)), ph.view((0, 0), (4, 4)));
+        assert!((hv - hp).amax() <= 1e-12 * hp.amax(), "{hv} vs {hp}");
 
         // Round trip restores every component except the re-created omega.
         let (xr, pr) = CtrvVerticalMapping.from_common(&xc, &pc);
@@ -2269,7 +2399,7 @@ mod tests {
                 &CtrvVerticalMapping,
                 (
                     DVector::from_column_slice(&ctrv),
-                    vertical_test_cov(7, 2, 4, 0.2),
+                    identifiable_ctrv_cov(7, 2, 4, 0.2),
                 ),
             ),
             (
@@ -2277,7 +2407,7 @@ mod tests {
                 &CtrvMapping,
                 (
                     DVector::from_column_slice(&ctrv[..5]),
-                    vertical_test_cov(5, 2, 4, 0.2),
+                    identifiable_ctrv_cov(5, 2, 4, 0.2),
                 ),
             ),
             (
@@ -2631,6 +2761,90 @@ mod tests {
         // The dominant-mode selection does not panic on NaN probabilities.
         let res = imm.step_result();
         assert!(res.dominant_mode < 2);
+    }
+
+    // Low-speed CTRV rule (correct-native-imm-mode-policies, Decision 10).
+    fn common_estimate(v: [f64; 2], vel_var: f64) -> (DVector<f64>, DMatrix<f64>) {
+        let x = DVector::from_column_slice(&[10.0, v[0], 20.0, v[1], 1000.0, 0.5]);
+        let p = DMatrix::from_diagonal(&DVector::from_column_slice(&[
+            100.0, vel_var, 100.0, vel_var, 100.0, 4.0,
+        ]));
+        (x, p)
+    }
+
+    #[test]
+    fn ctrv_zero_velocity_birth_is_isotropic() {
+        let (x, p) = common_estimate([0.0, 0.0], 25.0);
+        let (ms, mc) = CtrvVerticalMapping.from_common(&x, &p);
+        assert_eq!((ms[2], ms[3], ms[4]), (0.0, 0.0, 0.0));
+        let pi = std::f64::consts::PI;
+        assert!((mc[(2, 2)] - pi * pi / 3.0).abs() < 1e-15);
+        assert_eq!((mc[(3, 3)], mc[(4, 4)]), (50.0, TURN_RATE_RESET_VARIANCE));
+        for k in [2, 3] {
+            assert!(
+                (0..7).filter(|&o| o != k).all(|o| mc[(k, o)] == 0.0),
+                "row {k}"
+            );
+        }
+        // Position and the vertical channel map by identity.
+        assert_eq!((ms[0], ms[1], ms[5], ms[6]), (10.0, 20.0, 1000.0, 0.5));
+        assert_eq!((mc[(5, 5)], mc[(6, 6)]), (100.0, 4.0));
+    }
+
+    /// A vertical-CTRV prior at `speed` along heading 0.6 rad with heading
+    /// variance `theta_var` and speed variance 1, and ω = 0.1 correlated with
+    /// the heading.
+    fn ctrv_prior(speed: f64, theta_var: f64) -> (DVector<f64>, DMatrix<f64>) {
+        let x = DVector::from_column_slice(&[0.0, 0.0, 0.6, speed, 0.1, 1000.0, 0.0]);
+        let mut p = DMatrix::from_diagonal(&DVector::from_column_slice(&[
+            25.0, 25.0, theta_var, 1.0, 0.01, 25.0, 4.0,
+        ]));
+        p[(2, 4)] = 0.5 * (theta_var * 0.01).sqrt();
+        p[(4, 2)] = p[(2, 4)];
+        (x, p)
+    }
+
+    #[test]
+    fn ctrv_slow_prior_keeps_its_turn_rate_marginal() {
+        // 0.5 m/s with speed variance 1: below one standard deviation.
+        let (x, p) = ctrv_prior(0.5, 0.2);
+        let (xc, pc) = CtrvVerticalMapping.to_common(&x, &p);
+        assert!(!speed_identifiable(&xc, &pc));
+        let mut moved = xc.clone();
+        moved[1] += 0.3;
+        let (xr, pr) = CtrvVerticalMapping.from_common_with_prior(&moved, &pc, &x, &p);
+        assert_eq!((xr[4], pr[(4, 4)]), (0.1, 0.01));
+        assert!((0..7).filter(|&k| k != 4).all(|k| pr[(4, k)] == 0.0));
+    }
+
+    #[test]
+    fn ctrv_slow_prior_fast_update_keeps_turn_rate_and_converts_at_c0() {
+        let (x, p) = ctrv_prior(0.5, 0.2);
+        // A fast, well-determined update: 80 m/s with velocity variance 1.
+        let (c0, p0) = common_estimate([48.0, 64.0], 1.0);
+        assert!(speed_identifiable(&c0, &p0));
+        let (xr, pr) = CtrvVerticalMapping.from_common_with_prior(&c0, &p0, &x, &p);
+        // (i) the regression is gated off: ω keeps its prior marginal.
+        assert_eq!((xr[4], pr[(4, 4)]), (0.1, 0.01));
+        assert!((0..7).filter(|&k| k != 4).all(|k| pr[(4, k)] == 0.0));
+        // (ii) θ and v follow the linearised conversion of c0.
+        let (ms, j) = ctrv_vertical_from_common(&c0);
+        let linear = &j * &p0 * j.transpose();
+        assert!((xr[2] - ms[2]).abs() < 1e-15 && (xr[3] - ms[3]).abs() < 1e-12);
+        assert!((pr[(2, 2)] - linear[(2, 2)]).abs() < 1e-15);
+        assert!(pr[(2, 2)] < 1e-3, "not the isotropic π²/3");
+    }
+
+    #[test]
+    fn ctrv_rule_leaves_a_fast_estimate_bit_for_bit_unchanged() {
+        let (x, p) = ctrv_prior(100.0, 1e-3);
+        let (xc, pc) = CtrvVerticalMapping.to_common(&x, &p);
+        let mut moved = xc.clone();
+        moved[0] += 2.0;
+        moved[3] -= 1.0;
+        let with_rule = CtrvVerticalMapping.from_common_with_prior(&moved, &pc, &x, &p);
+        let without = reconstruct_with_prior(&CtrvVerticalMapping, &moved, &pc, &x, &p);
+        assert_eq!(with_rule, without);
     }
 
     // Task 3.9 (orbital-ballistic-filter-models): Reentry7Mapping drops and

@@ -295,6 +295,8 @@ The spec keeps rate semantics unspecified. The three `current_policy_f7_*` tests
 
 **Status.** The rule was not part of the prototype. The maintainer confirmed the rule, with its fallback, on 2026-12-05. Its effect is measured on the verifier's hover scenarios (0, 0.5 and 2 m/s in `cv_ctrv(1, 5, 0.5)`), on the stationary-target eval test (`crates/thresh/src/eval_harness.rs:367-397`, MOTA > 0.95) and on the zero-velocity adapter tests (`src/imm_adapter.rs:280-298`). It is pinned as characterisation. Low-speed behaviour stays unspecified in `imm-estimation`.
 
+**Outcome (measured on the final group-9 code).** The stationary-target eval test, the zero-velocity adapter tests and the tracker tests pass with the rule, so the fallback was not needed. In the committed hover scenario (`current_policy_ctrv_low_speed_turn_rate`: zero-velocity birth, 30 scans at 0, 0.5 and 2 m/s), the CTRV turn rate stays at 0 with variance 1 + 30 × 0.25 = 8.5. Before the rule it reached 1.44, 1.51 and 0.17 rad/s (largest |ω| 1.49, 1.59 and 0.40 rad/s). These figures differ from the verifier's 3.8–5.3 rad/s because the scenario differs.
+
 **Pre-declared fallback, applied without tuning:** if the rule makes any of those tests fail, keep only the birth rule, pin the measured low-speed ω as a documented limitation, and record the outcome here.
 
 CT has no singularity: its regression gain on ω scales with speed. It needs no rule.
