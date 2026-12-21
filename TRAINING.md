@@ -169,7 +169,7 @@ uv run --extra training python -m export.export_imm \
   --checkpoint best_imm.pt --out ../data/imm_mode_classifier.onnx
 ```
 
-`train_imm.py` uses a fixed seed and a trajectory-grouped split; `export_imm.py` exports `(batch, 10, 13) → (batch, 4)` and verifies under onnxruntime. Local candidates stay outside the tracked fixture path. **Exit criterion (task 6.8):** held-out accuracy ≥ 0.70, passing IMM tests, and downstream MOTA no worse than analytic, plus documented training/distribution rights. Until all gates pass, the stub stays and `learned-imm` ships off by default; an experimental label cannot waive a regression.
+`train_imm.py` uses a fixed seed and a trajectory-grouped split; `export_imm.py` exports `(batch, 10, 13) → (batch, 4)` and verifies under onnxruntime. Local candidates stay outside the tracked fixture path. **Exit criterion (task 6.8):** held-out accuracy ≥ 0.70, passing IMM tests, and downstream MOTA no worse than analytic, plus documented training/distribution rights. _Note (2026-12-20, `correct-native-imm-mode-policies`): "passing IMM tests" means the suite in force, and "no worse than analytic" compares against the post-change analytic baseline in `docs/eval/flight-data-training-pipeline.md`. The historical comparators (0.890 MOTA and 20.6 m MOTP) predate the F2 fix of `correct-native-imm-mode-policies` and carry its altitude bias: the re-measured analytic baseline in `docs/eval/flight-data-training-pipeline.md` has MOTA 0.904 and MOTP ≈ 7 m._ Until all gates pass, the stub stays and `learned-imm` ships off by default; an experimental label cannot waive a regression.
 
 ## Track A — detector
 

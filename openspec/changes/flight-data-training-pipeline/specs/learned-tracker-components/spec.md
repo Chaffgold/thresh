@@ -116,15 +116,15 @@ The training pipeline MUST derive analytic mode labels for each trajectory state
 
 ### Requirement: `learned-imm` feature gate in `thresh-filter`
 
-`thresh-filter` MUST expose a Cargo feature `learned-imm` that, when enabled, provides an adapter loading the ONNX mode classifier and a wrapper using its output to replace the IMM's posterior mode-probability estimate. The analytic transition matrix and interaction-step mixing MUST remain unchanged, as defined in design.md Decision 19.
+`thresh-filter` MUST expose a Cargo feature `learned-imm` that, when enabled, provides an adapter loading the ONNX mode classifier and a wrapper using its output to replace the IMM's posterior mode-probability estimate. The wrapper MUST NOT replace or alter the analytic transition matrix or the interaction-step mixing, which the `imm-estimation` capability specifies (design.md Decision 19).
 
 #### Scenario: Feature off — classical IMM unchanged
 
 **WHEN** the `learned-imm` feature is disabled
 
-**THEN** the existing IMM filter implementation behaves identically to the pre-change version
+**THEN** the IMM filter is the analytic IMM of the `imm-estimation` capability, unaffected by the learned wrapper
 
-**SHALL** pass the existing IMM test suite without modification.
+**SHALL** pass the `thresh-filter` IMM test suite in force, whether the feature is on or off.
 
 #### Scenario: Feature on — learned mode probabilities feed IMM
 
@@ -138,7 +138,7 @@ The training pipeline MUST derive analytic mode labels for each trajectory state
 The IMM mode classifier ONNX checkpoint MUST be checked into `test-data/models/imm_mode_classifier.onnx` only when all of the following hold:
 
 - Classifier accuracy ≥ 0.70 against analytic labels on a held-out trajectory split.
-- With `learned-imm` enabled, the existing `thresh-filter` IMM test suite still passes.
+- With `learned-imm` enabled, the `thresh-filter` IMM test suite in force still passes.
 - With `learned-imm` enabled, the downstream tracker MOTA on `thresh-eval`'s ADS-B scenario is no worse than with analytic mode probabilities.
 
 #### Scenario: Shipping with no MOTA regression

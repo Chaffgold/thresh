@@ -251,9 +251,9 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
 
 ## 14. Learned-IMM text (D-C)
 
-- [ ] 14.1 Edit `openspec/changes/flight-data-training-pipeline/specs/learned-tracker-components/spec.md:119` and `:121-127` as described in design Decision 15. Keep the scenario header "Feature off — classical IMM unchanged" verbatim, and keep each edited requirement within 500 characters. Also edit `:141` to "the `thresh-filter` IMM test suite in force still passes", an extension beyond D-C's list that Decision 15 records.
+- [x] 14.1 Edit `openspec/changes/flight-data-training-pipeline/specs/learned-tracker-components/spec.md:119` and `:121-127` as described in design Decision 15. Keep the scenario header "Feature off — classical IMM unchanged" verbatim, and keep each edited requirement within 500 characters. Also edit `:141` to "the `thresh-filter` IMM test suite in force still passes", an extension beyond D-C's list that Decision 15 records.
   - **Verify:** `openspec validate flight-data-training-pipeline --strict --no-interactive` passes with OpenSpec 2.4.1.
-- [ ] 14.2 Reword the pending text of `flight-data-training-pipeline` `tasks.md:70` (6.8) to "the IMM test suite in force" and "the post-Change-3 analytic baseline". Add the dated notes of design Decision 15, not rewrites:
+- [x] 14.2 Reword the pending text of `flight-data-training-pipeline` `tasks.md:70` (6.8) to "the IMM test suite in force" and "the post-Change-3 analytic baseline". Add the dated notes of design Decision 15, not rewrites:
   - at `design.md:98`, `:159` and `:224-228`, and at `TRAINING.md:172`: D-C's comparator note, plus each line's own clause from Decision 15;
   - at `design.md:444-446`, where the 0.890 MOTA and 20.6 m MOTP comparators actually appear: the comparator note, recorded as an extension beyond D-C's list.
 
