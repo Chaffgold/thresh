@@ -217,7 +217,7 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
 
 ## 12. Criterion target and verdict pins (D-A), on the final code
 
-- [ ] 12.1 Add `tests/imm_maneuvering_criterion.rs`, starting from the prototype harness, with every preregistered value unchanged. Add the dev-dependencies `rand_chacha = "=0.9.0"` and `rand_distr = "=0.5.1"`. Both are development-only and already locked, as the MODIFIED `imm-pluggable-leaf-filter` requirement "No tracker-side selector and no new dependencies" allows (design Decision 13).
+- [x] 12.1 Add `tests/imm_maneuvering_criterion.rs`, starting from the prototype harness, with every preregistered value unchanged. _The one-off check passed: `ChaCha12Rng::seed_from_u64` reproduced rand 0.9 `StdRng` bit for bit for seeds 0–9 over 120 Normal(0, 10) draws. Self-tests: `harness_noise_stream_is_pinned` and `harness_bounds_are_inclusive_at_their_preregistered_values` were added, and the prototype's five were renamed `harness_*`. The RMSE bound 17.32 has no exact float64 square, so it stays bracketed by 299 and 300 m² rather than tested at equality._ Add the dev-dependencies `rand_chacha = "=0.9.0"` and `rand_distr = "=0.5.1"`. Both are development-only and already locked, as the MODIFIED `imm-pluggable-leaf-filter` requirement "No tracker-side selector and no new dependencies" allows (design Decision 13).
   - Document the first-run choices and the disclosed sensitivity in the module header (design Decision 13).
   - Fix the harness defects: assert finite probabilities in the report test, and label the column "max mean NIS".
   - **Verify:**
@@ -226,11 +226,11 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
     - `git diff Cargo.lock` shows new dependency edges and no new package entries.
 - [x] 12.2 Obtain maintainer approval of the fixed values listed in design Decision 13 under "Fixed values not stated in the preregistration", before any pin is measured. Record the approver and the date in Decision 13 under "Maintainer approval". Approved by the maintainer on 2026-12-05 in the planning session.
   - **Verify:** Decision 13 cites the approval, and its date precedes the measurement run of 12.3.
-- [ ] 12.3 Run the criterion on the final code and record the table. Add the 12 pin tests `current_policy_maneuvering_<bank>_<altitude>m_<rate>`, each asserting the measured P1–P4 verdicts.
+- [x] 12.3 Run the criterion on the final code and record the table. _Measured 2026-12-20: 6/12. Every ω = 0.15 configuration passes; every ω = 0.05 configuration fails P2 only; verdicts are altitude-invariant. Table in design Decision 13._ Add the 12 pin tests `current_policy_maneuvering_<bank>_<altitude>m_<rate>`, each asserting the measured P1–P4 verdicts.
   - **Verify:**
     - the pins match a fresh `cargo test -p thresh-filter --test imm_maneuvering_criterion -- --nocapture` run;
     - if every configuration passes, stop and obtain a maintainer decision before continuing (design Decision 13).
-- [ ] 12.4 Add one manifest line per test in `imm_maneuvering_criterion` to `scripts/native-reference-manifest.txt`: every `harness_*` self-test, the report test under its final name, and the 12 `current_policy_maneuvering_*` pins. Add the target to `REQUIRED_TARGETS` (`scripts/check-native-reference-tests.sh:23`) and to the self-test valid manifest body (`:306-312`).
+- [x] 12.4 Add one manifest line per test in `imm_maneuvering_criterion` to `scripts/native-reference-manifest.txt`: every `harness_*` self-test, the report test under its final name, and the 12 `current_policy_maneuvering_*` pins. Add the target to `REQUIRED_TARGETS` (`scripts/check-native-reference-tests.sh:23`) and to the self-test valid manifest body (`:306-312`).
   - **Verify:**
     - the manifest's line count for the target equals the test count that libtest reports for it;
     - the self-test passes;

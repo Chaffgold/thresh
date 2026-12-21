@@ -385,6 +385,17 @@ It keeps the nalgebra-and-std independence check.
 
 **Maintainer approval.** The verifier required these fixed values to carry a recorded reason and maintainer approval. The reasons are above. D-A approved committing the harness with the preregistered values unchanged, but not these values, which the planning brief left as agent decisions. **Approved by the maintainer on 2026-12-05**, in the planning session, after the artifacts were committed and before any pin was measured (task 12.2). The approval covered every value listed above and was given with the ChaCha8 sensitivity (6/12) disclosed.
 
+**Measured on the final code (2026-12-20).** 6/12 configurations pass all of P1–P4, and the verdicts do not depend on altitude:
+
+| Bank | ω (rad/s) | P1 (nf max turn μ; seeded) | P2 (nf first scan, max μ 21–25; seeded) | P3 (seeded min fraction; max mean NIS) | P4 (seeded max RMSE; nf max \|dz\|) | All |
+|---|---|---|---|---|---|---|
+| B1 | 0.05 | PASS (0.0111; 10/10) | FAIL (none, 0.1206; 0/10) | PASS (0.943; 3.03) | PASS (13.47 m; 0.00 m) | FAIL |
+| B1 | 0.15 | PASS (0.0111; 10/10) | PASS (23, 0.8872; 10/10) | PASS (0.943; 3.16) | PASS (15.20 m; 0.00 m) | PASS |
+| B2 | 0.05 | PASS (0.0980; 9/10) | FAIL (none, 0.1653; 0/10) | PASS (0.943; 2.97) | PASS (14.03 m; 0.00 m) | FAIL |
+| B2 | 0.15 | PASS (0.0980; 9/10) | PASS (23, 0.8130; 10/10) | PASS (0.971; 3.08) | PASS (15.55 m; 0.00 m) | PASS |
+
+The prototype's 3/12 became 6/12: B2 at 0.15 now passes seeded P1 at 9/10, where stage 4b had 8/10. The remaining gap is P2 at 0.05 rad/s for both banks: neither turn mode exceeds 0.5 within five scans of a gentle turn. Not every configuration passes, so D-A's premise holds and implementation continued. The twelve `current_policy_maneuvering_*` tests pin these verdicts.
+
 **Disclosed sensitivity.** These were verifier diagnostics on copies of the stage-4b code:
 - `ChaCha8Rng` with the same seeds gave 6/12: B2/*/0.15 flipped to pass, and B1's seeded P1 reached 10/10.
 - A clockwise turn changed no verdict.
