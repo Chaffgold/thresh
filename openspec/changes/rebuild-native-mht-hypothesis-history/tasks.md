@@ -38,7 +38,7 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
   - every detection of a first scan with M = 49 detections having a kept single-birth hypothesis at k = 50 and λ_B < λ_FA;
   - `edit_track` changing the track in every leaf.
 - [x] 4.3 Add storage and cost tests with a counting model: 200 scans at fixed N and k. **Verify:** `cargo test -p thresh-association --lib mht::tree::tests::storage` and `mht::tree::tests::cost` pass. After every scan the stored records are at most k × N and the live state count (a drop counter that includes the states held by records) does not grow. Predictions per scan equal the number of distinct track states that the leaves held before the scan.
-- [ ] 4.4 Add `benches/mht.rs` with a constant-velocity model on three axes, 10 targets at 20 m spacing, about 20 detections, k = 100 and N = 3. **Verify:** `cargo bench -p thresh-association --bench mht` runs, and the median per scan and the machine are recorded in the PR. If it exceeds 10 ms, stop and report before starting PR 2b.
+- [x] 4.4 Add `benches/mht.rs` with a constant-velocity model on three axes, 10 targets at 20 m spacing, about 20 detections, k = 100 and N = 3. **Verify:** `cargo bench -p thresh-association --bench mht` runs, and the median per scan and the machine are recorded in the PR. If it exceeds 10 ms, stop and report before starting PR 2b.
 
 ## 5. PR 2a: native conformance and close-out
 
