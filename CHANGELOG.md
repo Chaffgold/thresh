@@ -17,7 +17,8 @@ JPDA and MHT data association, SafeTensors weight loading, Rust-native DETR dete
 - `thresh_association::mht::MhtTree`: a hypothesis-oriented MHT tree in which every hypothesis carries its own track states, so an assignment is scored under the history that led to it. It offers new-track and false-alarm branches, a gate on the squared Mahalanobis distance, N-scan commitment after every scan, and exact k-best pruning across all hypotheses by ranked assignment. It is generic over the track model: `TrackModel`, with `Innovation`, `MhtTreeConfig`, `TrackKey`, `TrackEvent`, `TrackRecord`, `DetectionLabel`, `ScanRecord` and `Leaf`.
 - **The tracker does not use this tree yet.** `AssociationStrategy::Mht` still runs `HypothesisTree` and keeps its limitations; see **Corrections** below. A later change moves the tracker to the new tree.
 - `crates/thresh-association/tests/mht_conformance.rs`: compares the new tree with the exhaustive MHT reference after every scan. The native reference gate protects it. The reference gains the N-scan commit rule, a five-scan fixture and a planar crossing fixture.
-- `crates/thresh-association/benches/mht.rs`: time per scan for ten closely spaced targets.
+- `crates/thresh-association/benches/mht.rs`: time per scan for ten closely spaced targets, with about 20, 50 and 100 detections per scan.
+- `MhtTree::step` handles dense scans quickly. It stores only the feasible pairs of a track and a detection, and an upper bound on the score rules out most candidate sets before they are solved. Ten targets with 100 hypotheses take a median of about 2 ms per scan at 50 detections and 4 ms at 100 on an Apple A18 Pro. The bound only skips work: the kept hypotheses, their order and their scores are the same.
 
 #### Native IMM corrections (`correct-native-imm-mode-policies`)
 - `thresh_filter::models::vertical_cv::VerticalCv<M>`: a constant-velocity vertical channel `[z, vz]` appended to any planar motion model.

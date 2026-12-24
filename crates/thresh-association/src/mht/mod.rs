@@ -6,7 +6,7 @@
 //! likelihood, update and birth.
 //!
 //! [`HypothesisTree`] is the tree that the tracker uses today. It is kept only
-//! until the next pull request of the native MHT rebuild moves the tracker to
+//! until a later pull request of the native MHT rebuild moves the tracker to
 //! [`MhtTree`].
 
 mod kbest;
