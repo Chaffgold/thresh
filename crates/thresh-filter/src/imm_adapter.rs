@@ -3,7 +3,7 @@
 //! Track B of the flight-data-training-pipeline: an ONNX classifier predicts
 //! IMM mode probabilities `(p_CV, p_CA, p_CTRV, p_coord_turn)` from a sliding
 //! window of **filter-state** projections (the 13-dim
-//! [`project_filter_state`](crate::imm::project_filter_state) output — state +
+//! [`project_filter_state`] output — state +
 //! covariance diagonal + elapsed seconds), and those probabilities replace the analytic
 //! mode-transition update in the IMM blend.
 //!
@@ -15,7 +15,9 @@
 //!
 //! The wrapper deliberately leaves the core [`ImmFilter`] untouched: it sets
 //! the public `mode_probabilities` field and re-runs the public `combine()`
-//! step, so every existing analytic-IMM test holds with the feature enabled.
+//! step, so every analytic-IMM test holds with the feature enabled. The
+//! learned probabilities then propagate like any posterior: the next
+//! [`ImmFilter::predict`] replaces them with `Πᵀμ` before mixing.
 
 use std::collections::VecDeque;
 use std::path::Path;
