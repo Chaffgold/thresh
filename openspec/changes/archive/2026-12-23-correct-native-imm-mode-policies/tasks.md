@@ -330,7 +330,7 @@ Every `openspec` command below uses OpenSpec 2.4.1, the CI pin since #175: `open
 
 ## 17. Archive handoff
 
-- [ ] 17.1 In the archive/sync PR, before running `openspec archive correct-native-imm-mode-policies`, replace the Purpose at `openspec/specs/imm-estimation/spec.md:4` with the text in design.md "Archive handoff". OpenSpec ignores a delta Purpose for an existing spec.
+- [x] 17.1 In the archive/sync PR, before running `openspec archive correct-native-imm-mode-policies`, replace the Purpose at `openspec/specs/imm-estimation/spec.md:4` with the text in design.md "Archive handoff". OpenSpec ignores a delta Purpose for an existing spec.
   - **Verify before archiving:** the Purpose no longer says "policy-independent", and `openspec validate --all --strict` passes with OpenSpec 2.4.1.
 
 **Archive-PR acceptance** (checked after `openspec archive`, with OpenSpec 2.4.1; not a tracked task):
