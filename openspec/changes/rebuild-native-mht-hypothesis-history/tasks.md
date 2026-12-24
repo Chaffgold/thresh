@@ -52,7 +52,7 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
   - the C4 birth at 5.0 present, absent and present again under the same key at N = 2.
 
   **Verify:** the same command passes, and every `mht-tracking` scenario that needs no tracker, including those of "Hypothesis tree maintenance" and "K-best pruning", is named in a test's doc comment.
-- [ ] 5.3 Protect the target: list its tests in the manifest, add it to `REQUIRED_TARGETS`, add one line to `valid_manifest_body`, and update the table in `docs/native-reference-tests.md`. State there that the generic tree is verified and the tracker does not use it yet. **Verify:** `bash scripts/check-native-reference-tests.sh --self-test` and the gate pass. Marking one test `#[ignore]` temporarily makes the gate fail; revert.
+- [x] 5.3 Protect the target: list its tests in the manifest, add it to `REQUIRED_TARGETS`, add one line to `valid_manifest_body`, and update the table in `docs/native-reference-tests.md`. State there that the generic tree is verified and the tracker does not use it yet. **Verify:** `bash scripts/check-native-reference-tests.sh --self-test` and the gate pass. Marking one test `#[ignore]` temporarily makes the gate fail; revert.
 - [ ] 5.4 Add a CHANGELOG entry under `[Unreleased]` → Added: the new tree, not yet used by the tracker. Leave the rustdoc warning on `AssociationStrategy::Mht` unchanged. **Verify:** `grep -n "not yet a working MHT" crates/thresh-tracker/src/tracker.rs` still matches.
 - [ ] 5.5 Run the full checks for PR 2a. **Verify** that each passes:
   - `cargo fmt --all -- --check`
