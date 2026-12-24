@@ -22,14 +22,14 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
 
 ## 4. PR 2a: ranked assignment and the hypothesis tree
 
-- [ ] 4.1 In `mht/kbest.rs`, implement the private assignment solver and the k-best search across parents. Commit it together with 4.2: without its caller, the library build fails under `-Dwarnings` as dead code. Unit tests:
+- [x] 4.1 In `mht/kbest.rs`, implement the private assignment solver and the k-best search across parents. Commit it together with 4.2: without its caller, the library build fails under `-Dwarnings` as dead code. Unit tests:
   - the solver equals brute force on seeded random problems of up to 5 × 7, including forbidden cells and infeasible rows;
   - the k best children across several parents equal full enumeration for every k, on seeded problems without ties;
   - zero detections, fewer than k children, and an unlimited k;
   - the solution count is at most `H + k·M`.
 
   **Verify:** `cargo test -p thresh-association --lib mht::kbest` passes.
-- [ ] 4.2 In `mht/tree.rs`, add the interface of design Decision 2: `TrackModel`, `Innovation`, `MhtTreeConfig` with `validate()`, `TrackKey`, `ScanRecord`, `Leaf`, and `MhtTree` with `new`, `step`, `leaves` and `edit_track`. `step` is the phase sequence of Decision 3. Include shared states, new-track branches, commitment before k-best, and retirement. Document every public item, including the score terms, density units, gate, tie behaviour and storage bound. If a name changes, update Decision 2 and the migration table. **Verify:** `cargo clippy -p thresh-association --all-targets -- -D warnings` passes, no `allow(dead_code)` was added under `src/mht/`, and `cargo test -p thresh-association --lib mht::tree` passes tests for:
+- [x] 4.2 In `mht/tree.rs`, add the interface of design Decision 2: `TrackModel`, `Innovation`, `MhtTreeConfig` with `validate()`, `TrackKey`, `ScanRecord`, `Leaf`, and `MhtTree` with `new`, `step`, `leaves` and `edit_track`. `step` is the phase sequence of Decision 3. Include shared states, new-track branches, commitment before k-best, and retirement. Document every public item, including the score terms, density units, gate, tie behaviour and storage bound. If a name changes, update Decision 2 and the migration table. **Verify:** `cargo clippy -p thresh-association --all-targets -- -D warnings` passes, no `allow(dead_code)` was added under `src/mht/`, and `cargo test -p thresh-association --lib mht::tree` passes tests for:
   - configuration rejection, each parameter separately, with λ_B = 0 accepted;
   - a non-finite detection scoring the same as its absence, and an innovation covariance that is not positive definite being infeasible;
   - a gated assignment that scores below a miss still being generated;
