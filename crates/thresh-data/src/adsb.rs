@@ -165,7 +165,9 @@ pub struct SbsMessage {
     pub longitude: Option<f64>,
     /// Vertical rate in ft/min, if available.
     pub vertical_rate: Option<f64>,
-    /// Timestamp as combined date+time string.
+    /// Timestamp as a combined `"YYYY/MM/DD HH:MM:SS.sss"` string: the
+    /// generation date and time, or the logged date and time when the
+    /// generation pair is incomplete. `None` when neither pair is complete.
     pub timestamp: Option<String>,
 }
 
@@ -514,22 +516,31 @@ fn parse_optional_string(fields: &[&str], idx: usize) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Combine SBS date (field 6) and time (field 7) into a timestamp string.
+/// Combine an SBS date and time into a timestamp string.
+///
+/// Prefers the generation pair (fields 6 and 7) and falls back to the logged
+/// pair (fields 8 and 9) when the generation pair is incomplete.
 fn parse_sbs_timestamp(fields: &[&str]) -> Option<String> {
-    let d = fields.get(6)?.trim();
-    let t = fields.get(7)?.trim();
-    if d.is_empty() && t.is_empty() {
-        None
-    } else {
-        Some(format!("{d} {t}"))
-    }
+    sbs_date_time_pair(fields, 6).or_else(|| sbs_date_time_pair(fields, 8))
+}
+
+/// Join the date at `date_idx` and the time after it, if both are present.
+fn sbs_date_time_pair(fields: &[&str], date_idx: usize) -> Option<String> {
+    let d = fields.get(date_idx)?.trim();
+    let t = fields.get(date_idx + 1)?.trim();
+    (!d.is_empty() && !t.is_empty()).then(|| format!("{d} {t}"))
 }
 
 /// Convert an SBS `"YYYY/MM/DD HH:MM:SS.sss"` timestamp to Unix seconds.
 ///
-/// SBS BaseStation output carries no time zone, so the value is interpreted
-/// as UTC. Returns `None` when the string is not in that form or a field is
-/// out of range.
+/// SBS BaseStation output carries no time zone, and this function reads the
+/// value as UTC. Many receivers do not write UTC: FlightAware's dump1090, for
+/// one, writes the host's local time, so its output is offset by the host's
+/// UTC offset unless that host runs in UTC. Correct for the offset before
+/// mixing such data with UTC sources.
+///
+/// Returns `None` when the string is not in that form, the year is outside
+/// 1970..=9999, or the date or time does not exist (for example 31 February).
 pub fn sbs_timestamp_to_unix(timestamp: &str) -> Option<f64> {
     let (date, time) = timestamp.trim().split_once(' ')?;
     let days = parse_sbs_date_to_days(date)?;
@@ -543,7 +554,10 @@ fn parse_sbs_date_to_days(date: &str) -> Option<i64> {
     let year: i64 = parts.next()?.parse().ok()?;
     let month: i64 = parts.next()?.parse().ok()?;
     let day: i64 = parts.next()?.parse().ok()?;
-    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    if parts.next().is_some() || !(1970..=9999).contains(&year) || !(1..=12).contains(&month) {
+        return None;
+    }
+    if !(1..=days_in_month(year, month)).contains(&day) {
         return None;
     }
     // Days-from-civil (Howard Hinnant's algorithm), with March as month 0.
@@ -554,6 +568,17 @@ fn parse_sbs_date_to_days(date: &str) -> Option<i64> {
     let day_of_year = (153 * shifted_month + 2) / 5 + day - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     Some(era * 146_097 + day_of_era - 719_468)
+}
+
+/// Number of days in a Gregorian month (`month` in 1..=12).
+fn days_in_month(year: i64, month: i64) -> i64 {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
 }
 
 /// Parse `HH:MM:SS(.sss)` into seconds since midnight.
@@ -619,14 +644,18 @@ pub fn state_to_measurement(sv: &StateVector) -> Option<Measurement> {
 /// Convert an `SbsMessage` to a `Measurement::AdsB`.
 ///
 /// Returns `None` if position data is missing.
+///
+/// The measurement time is Unix seconds from [`sbs_timestamp_to_unix`], which
+/// reads the SBS timestamp as UTC. A time of `0.0` means unknown: the message
+/// had no complete or valid date and time.
 pub fn sbs_to_measurement(msg: &SbsMessage) -> Option<Measurement> {
     let lat = msg.latitude?;
     let lon = msg.longitude?;
     // SBS altitude is in feet; convert to meters.
     let alt = msg.altitude.map(|a| a * 0.3048)?;
 
-    // SBS carries no time zone; the generation date/time is taken as UTC.
-    // A message with no parseable timestamp keeps the historical 0.0.
+    // SBS carries no time zone; the timestamp is taken as UTC.
+    // 0.0 marks a message with no complete, valid timestamp.
     let time = msg
         .timestamp
         .as_deref()
@@ -1037,9 +1066,48 @@ mod tests {
             "2024/01/01 24:00:00",
             "2024/01/01 12:60:00",
             "2024/01/01 12:00",
+            // Dates that do not exist must not roll over into the next month.
+            "2024/02/31 12:00:00",
+            "2023/02/29 12:00:00",
+            "2024/04/31 12:00:00",
+            "2024/01/00 12:00:00",
+            // Years outside 1970..=9999, including one that would overflow.
+            "1969/12/31 12:00:00",
+            "10000/01/01 12:00:00",
+            "9223372036854775807/01/01 12:00:00",
+            "-1/01/01 12:00:00",
         ] {
             assert!(sbs_timestamp_to_unix(bad).is_none(), "accepted {bad:?}");
         }
+    }
+
+    #[test]
+    fn days_in_month_follows_the_gregorian_leap_rule() {
+        assert_eq!(days_in_month(2024, 2), 29);
+        assert_eq!(days_in_month(2023, 2), 28);
+        assert_eq!(days_in_month(1900, 2), 28);
+        assert_eq!(days_in_month(2000, 2), 29);
+        assert_eq!(days_in_month(2024, 4), 30);
+        assert_eq!(days_in_month(2024, 12), 31);
+        assert!(sbs_timestamp_to_unix("9999/12/31 23:59:59").is_some());
+    }
+
+    #[test]
+    fn sbs_timestamp_falls_back_to_the_logged_time() {
+        // Generation time missing: the logged date and time are used.
+        let line = "MSG,3,111,11111,A00001,111111,2024/01/01,,2024/01/01,12:00:00.000,,35000,,,40.6413,-73.7781,,,,,,0";
+        let msg = parse_sbs_line(line).expect("should parse valid SBS line");
+        assert_eq!(msg.timestamp.as_deref(), Some("2024/01/01 12:00:00.000"));
+        assert_eq!(
+            sbs_to_measurement(&msg).map(|m| m.time()),
+            Some(1_704_110_400.0)
+        );
+
+        // Neither pair complete: no timestamp, and the measurement time is 0.
+        let line = "MSG,3,111,11111,A00001,111111,,,2024/01/01,,,35000,,,40.6413,-73.7781,,,,,,0";
+        let msg = parse_sbs_line(line).expect("should parse valid SBS line");
+        assert!(msg.timestamp.is_none());
+        assert_eq!(sbs_to_measurement(&msg).map(|m| m.time()), Some(0.0));
     }
 
     #[test]
