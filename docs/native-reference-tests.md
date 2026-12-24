@@ -17,7 +17,10 @@ exact-name gate.
 
 The references share no code with the production code they check: each oracle
 source, including every file of the MHT support module, is scanned by an
-`include_str!` test that rejects any `thresh_` path.
+`include_str!` test that rejects any `thresh_` path. For the MHT support module,
+a second test rejects inline paths to the package's other dependencies and code
+included from elsewhere, and a third compares the list of scanned files with the
+directory.
 Neither reference certifies native MHT conformance by itself; see the
 `mht-tracking` scenario "Reference evidence is not native conformance".
 

@@ -722,26 +722,43 @@ fn oracle_source_imports_only_std() {
                 "{file}: import from outside std and the support module: {import}"
             );
         }
-        assert!(!source.contains("crate::"), "{file}");
-        assert!(!source.contains("extern crate"), "{file}");
+        for needle in OUTSIDE_CODE {
+            assert!(!source.contains(needle), "{file}: contains {needle:?}");
+        }
     }
 }
 
-/// The source checks cover the whole support module only while the list
-/// names every module that `mod.rs` declares.
+/// Text that would bring in other code without a `use` line: an inline path to
+/// a crate that this package depends on, or a file from another directory.
+const OUTSIDE_CODE: [&str; 7] = [
+    "crate::",
+    "extern crate",
+    "nalgebra",
+    "rand::",
+    "criterion::",
+    "path = ",
+    "include!",
+];
+
+/// The source checks cover the whole support module only while the list names
+/// every file in its directory. Reading the directory, instead of the `mod`
+/// lines, also finds private and nested modules.
 #[test]
 fn oracle_source_checks_cover_every_support_file() {
-    let declared: BTreeSet<String> = include_str!("support/mod.rs")
-        .lines()
-        .filter_map(|line| line.strip_prefix("pub mod "))
-        .map(|module| format!("{}.rs", module.trim_end_matches(';')))
-        .chain(["mod.rs".to_string()])
+    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support");
+    let present: BTreeSet<String> = std::fs::read_dir(directory)
+        .expect("the support directory is readable")
+        .map(|entry| entry.expect("readable entry").file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        // Editors and file managers leave hidden files. They cannot be modules,
+        // because the checks reject the attribute that would name them.
+        .filter(|name| !name.starts_with('.'))
         .collect();
     let checked: BTreeSet<String> = SUPPORT_SOURCES
         .iter()
         .map(|(file, _)| file.to_string())
         .collect();
-    assert_eq!(checked, declared);
+    assert_eq!(checked, present);
 }
 
 // ---------------------------------------------------------------------------
