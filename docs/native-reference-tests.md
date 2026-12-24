@@ -22,13 +22,15 @@ source, including every file of the MHT support module, is scanned by an
 a second test rejects inline paths to the package's other dependencies and code
 included from elsewhere, and a third compares the list of scanned files with the
 directory.
-Neither reference certifies native MHT conformance by itself; see the
-`mht-tracking` scenario "Reference evidence is not native conformance".
+By itself, `mht_reference` certifies only its own enumeration; see the
+`mht-tracking` scenario "Reference evidence is not native conformance". Native
+MHT is verified by the two targets that assert native output:
 
-For native MHT, `mht_conformance` supplies that evidence for the generic tree
-`thresh_association::mht::MhtTree`. The tracker runs that tree under
-`AssociationStrategy::Mht`, with its own track model, and `mht_tracker` checks
-the result against the tracker scenarios of the specs.
+- `mht_conformance` compares the generic tree `thresh_association::mht::MhtTree`
+  with that enumeration after every scan.
+- `mht_tracker` checks the tracker, which runs that tree under
+  `AssociationStrategy::Mht` with its own track model, against the tracker
+  scenarios of the specs. No reference enumerates the tracker's scenes.
 
 ## The gate
 
@@ -152,3 +154,39 @@ Each item of the three coverage requirements maps to protected tests in
 | "Native property tests of the library's turn modes" | vertical-translation invariance and each turn mode's own vertical moments | `native_preset_turn_modes_report_own_altitude`, `native_vertical_translation_invariance_cv_ctrv`, `native_vertical_translation_invariance_cv_ca_ctrv_ct`, `native_presets_keep_parameters_and_mode_order` |
 | "Native property tests of the library's turn modes" | the clause of "Carried components of speed-and-heading modes" | `native_ctrv_uncorrelated_turn_rate_kept_by_interaction_and_update` |
 | "Native property tests of the library's turn modes" | the fixed initial values at construction, never re-created later | `native_construction_is_the_only_reset` |
+
+## Run record: `rebuild-native-mht-hypothesis-history` (2026-12-24)
+
+The native lane was run locally on macOS in CI's environment:
+`RUSTFLAGS=-Dwarnings`, `PYO3_NO_PYTHON=1` and Python discovery disabled. It is
+the first record in which the tracker runs `thresh_association::mht::MhtTree`
+under `AssociationStrategy::Mht` and the old hypothesis tree no longer exists.
+
+- The PyO3 dependency check found nothing, and `cargo build --locked
+  --workspace --exclude thresh-py --no-default-features` passed.
+- `cargo test --locked --workspace --exclude thresh-py --no-default-features`
+  passed: 1353 passed, 0 failed, 1 ignored. The ignored test is a `thresh-viz`
+  doctest, outside the protected targets.
+- The checker's self-test passed with 19 cases, and the gate passed with 186
+  required tests across 6 targets and none ignored (44 + 16 + 14 + 85 + 7 + 20,
+  equal to the manifest's counts).
+- Marking one `mht_tracker` test `#[ignore]` made the gate fail
+  (`13 passed; 0 failed; 1 ignored`). The change was reverted.
+
+Largest difference between a native cumulative score and the reference's, over
+the 23 runs of `mht_conformance` that compare every scan (seven fixtures, each
+without pruning and at its N-scan depths): 1.1e-14, on the crossing fixture.
+The tolerance is `atol = 1e-10` plus `rtol = 1e-9`. To reproduce:
+
+```sh
+cargo test -p thresh-association --test mht_conformance -- --nocapture
+```
+
+`mht_tracker` compares with no reference, so it has no residual. Its two
+`characterisation_*` tests print what they measured (`-- --nocapture`): ten
+targets 200 m apart were all confirmed at scan 14, 5 of ten targets 20 m apart
+were confirmed after 40 scans, and in the crossing scene with clutter MHT kept
+both IDs in 6 of 10 seeds and Hungarian association in none.
+
+This is local verification, not a claim that a GitHub PR or remote CI has
+completed.
