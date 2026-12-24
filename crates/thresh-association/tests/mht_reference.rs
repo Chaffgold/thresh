@@ -45,14 +45,18 @@
 //! `s` is named `N{s}z{j}`. These names are the reference's own labels for
 //! its fixture tracks, used only to key histories; they are not track IDs.
 
+// Another target may share these modules and use a different part of them.
+#[allow(dead_code)]
 mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 
-use support::mht_oracle::{
-    self, DetectionLabel, Fixture, Hypothesis, Prior, ScanRecord, TrackEvent,
+use support::mht_fixtures::{
+    c1_deferred_resolution, c2_two_target_confirmation, c3_recent_agreement,
+    c4_birth_across_a_miss, c5_empty_final_scan,
 };
+use support::mht_oracle::{self, DetectionLabel, Fixture, Hypothesis, ScanRecord, TrackEvent};
 
 /// Absolute tolerance for committed values.
 const ATOL: f64 = 1e-10;
@@ -68,81 +72,8 @@ const HYPOTHESIS_BOUND: usize = 100_000;
 const ORACLE_SOURCE: &str = include_str!("support/mht_oracle.rs");
 
 // ---------------------------------------------------------------------------
-// Fixtures (design.md Decision 6)
+// Committed values (design.md Decision 6 of the archived change)
 // ---------------------------------------------------------------------------
-
-const DETECTION_PROBABILITY: f64 = 0.9;
-const PROCESS_VARIANCE: f64 = 0.5;
-const MEASUREMENT_VARIANCE: f64 = 0.5;
-const FALSE_ALARM_DENSITY: f64 = 0.05;
-const GATE: f64 = 9.0;
-
-const TRACK_A: Prior = Prior {
-    name: "A",
-    mean: 0.0,
-    variance: 1.0,
-};
-const TRACK_B: Prior = Prior {
-    name: "B",
-    mean: 4.0,
-    variance: 1.0,
-};
-
-fn two_track_fixture(name: &'static str, scans: &[&[f64]], gate: Option<f64>) -> Fixture {
-    Fixture {
-        name,
-        priors: vec![TRACK_A, TRACK_B],
-        scans: scans.iter().map(|scan| scan.to_vec()).collect(),
-        detection_probability: DETECTION_PROBABILITY,
-        process_variance: PROCESS_VARIANCE,
-        measurement_variance: MEASUREMENT_VARIANCE,
-        false_alarm_density: FALSE_ALARM_DENSITY,
-        birth_density: 0.0,
-        gate,
-    }
-}
-
-fn c1_deferred_resolution() -> Fixture {
-    two_track_fixture("C1 deferred resolution", &[&[2.1], &[3.0], &[5.0]], None)
-}
-
-fn c2_two_target_confirmation() -> Fixture {
-    two_track_fixture(
-        "C2 two-target confirmation",
-        &[&[2.5], &[0.5], &[2.5, 5.0]],
-        Some(GATE),
-    )
-}
-
-fn c3_recent_agreement() -> Fixture {
-    two_track_fixture(
-        "C3 recent agreement",
-        &[&[2.5], &[5.0], &[-2.0]],
-        Some(GATE),
-    )
-}
-
-fn c4_birth_across_a_miss() -> Fixture {
-    Fixture {
-        name: "C4 birth across a miss",
-        priors: vec![Prior {
-            name: "A",
-            mean: 0.0,
-            variance: 0.25,
-        }],
-        scans: vec![vec![0.1, 5.0], vec![-0.1], vec![0.0, 5.2]],
-        detection_probability: DETECTION_PROBABILITY,
-        process_variance: PROCESS_VARIANCE,
-        measurement_variance: MEASUREMENT_VARIANCE,
-        false_alarm_density: 0.01,
-        birth_density: 0.02,
-        gate: Some(GATE),
-    }
-}
-
-fn c5_empty_final_scan() -> Fixture {
-    two_track_fixture("C5 empty final scan", &[&[2.1], &[3.0], &[]], None)
-}
 
 /// A committed history and its cumulative score.
 struct Ranked {
@@ -1166,4 +1097,215 @@ fn key_history_renders_tracks_then_unassigned_detections() {
         key_history(&scans),
         "A z0, z1 new / A miss, N1z1 z1, z0 FA / A miss, N1z1 miss"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Phase tests for the per-track-recursion oracle
+// ---------------------------------------------------------------------------
+
+/// These live here rather than in the oracle, because every target that
+/// declares the support module would compile them again.
+mod oracle_phases {
+    use std::f64::consts::PI;
+
+    use super::support::mht_oracle::*;
+
+    fn model(gate: Option<f64>, birth_density: f64) -> Fixture {
+        Fixture {
+            name: "unit",
+            priors: vec![
+                Prior {
+                    name: "A",
+                    mean: 0.0,
+                    variance: 1.0,
+                },
+                Prior {
+                    name: "B",
+                    mean: 4.0,
+                    variance: 1.0,
+                },
+            ],
+            scans: Vec::new(),
+            detection_probability: 0.9,
+            process_variance: 0.5,
+            measurement_variance: 0.5,
+            false_alarm_density: 0.05,
+            birth_density,
+            gate,
+        }
+    }
+
+    fn track(name: &str, mean: f64, variance: f64) -> TrackState {
+        TrackState {
+            name: name.to_string(),
+            mean,
+            variance,
+        }
+    }
+
+    fn assert_near(actual: f64, expected: f64) {
+        assert!(
+            (actual - expected).abs() <= 1e-14,
+            "actual {actual:?}, expected {expected:?}"
+        );
+    }
+
+    #[test]
+    fn predict_tracks_adds_process_variance_and_keeps_means() {
+        let predicted = predict_tracks(&[track("A", 0.0, 1.0), track("B", 4.0, 0.375)], 0.5);
+        assert_eq!(
+            predicted,
+            vec![track("A", 0.0, 1.5), track("B", 4.0, 0.875)]
+        );
+    }
+
+    #[test]
+    fn enumerate_track_events_gives_each_detection_to_at_most_one_track() {
+        use TrackEvent::{Detected, Missed};
+        let predicted = [track("A", 0.0, 1.5), track("B", 4.0, 1.5)];
+        let events = enumerate_track_events(&predicted, &[1.0, 3.0], &model(None, 0.0));
+        // Three choices per track, minus the two that share a detection.
+        let expected = vec![
+            vec![Missed, Missed],
+            vec![Missed, Detected(0)],
+            vec![Missed, Detected(1)],
+            vec![Detected(0), Missed],
+            vec![Detected(0), Detected(1)],
+            vec![Detected(1), Missed],
+            vec![Detected(1), Detected(0)],
+        ];
+        assert_eq!(events, expected);
+    }
+
+    #[test]
+    fn enumerate_track_events_excludes_detections_outside_the_gate() {
+        use TrackEvent::{Detected, Missed};
+        // S = 2 for both tracks. z = 5: A gives 12.5 > 9, B gives 0.5 <= 9.
+        // z = 0: A gives 0 <= 9, B gives 8 <= 9.
+        let predicted = [track("A", 0.0, 1.5), track("B", 4.0, 1.5)];
+        let events = enumerate_track_events(&predicted, &[5.0, 0.0], &model(Some(9.0), 0.0));
+        let expected = vec![
+            vec![Missed, Missed],
+            vec![Missed, Detected(0)],
+            vec![Missed, Detected(1)],
+            vec![Detected(1), Missed],
+            vec![Detected(1), Detected(0)],
+        ];
+        assert_eq!(events, expected);
+    }
+
+    #[test]
+    fn label_remaining_detections_offers_new_track_only_with_births() {
+        use DetectionLabel::{FalseAlarm, NewTrack};
+        let taken = [TrackEvent::Missed, TrackEvent::Detected(1)];
+        assert_eq!(
+            label_remaining_detections(&taken, 3, false),
+            vec![vec![(0, FalseAlarm), (2, FalseAlarm)]]
+        );
+        assert_eq!(
+            label_remaining_detections(&taken, 3, true),
+            vec![
+                vec![(0, FalseAlarm), (2, FalseAlarm)],
+                vec![(0, FalseAlarm), (2, NewTrack)],
+                vec![(0, NewTrack), (2, FalseAlarm)],
+                vec![(0, NewTrack), (2, NewTrack)],
+            ]
+        );
+        assert_eq!(
+            label_remaining_detections(&[TrackEvent::Missed], 0, true),
+            vec![Vec::new()]
+        );
+    }
+
+    #[test]
+    fn score_event_sums_textbook_terms() {
+        let fixture = model(None, 0.02);
+        let predicted = [track("A", 0.0, 1.5), track("B", 4.0, 1.5)];
+        let event = ScanEvent {
+            track_events: vec![TrackEvent::Detected(0), TrackEvent::Missed],
+            labels: vec![
+                (1, DetectionLabel::NewTrack),
+                (2, DetectionLabel::FalseAlarm),
+            ],
+        };
+        // A takes z = 2.1 with S = 2: ln(0.9 N(2.1; 0, 2) / 0.05).
+        let density = (-2.1_f64 * 2.1 / 4.0).exp() / (4.0 * PI).sqrt();
+        let expected = (0.9 * density / 0.05).ln() + 0.1_f64.ln() + (0.02_f64 / 0.05).ln() + 0.0;
+        assert_near(
+            score_event(&predicted, &event, &[2.1, 7.0, -3.0], &fixture),
+            expected,
+        );
+    }
+
+    #[test]
+    fn extend_history_updates_tracks_appends_births_and_accumulates_score() {
+        let fixture = model(None, 0.02);
+        let parent = Hypothesis {
+            tracks: vec![track("A", 0.0, 1.0), track("B", 4.0, 1.0)],
+            scans: Vec::new(),
+            scan_scores: vec![-1.0],
+            score: -1.0,
+        };
+        let predicted = predict_tracks(&parent.tracks, 0.5);
+        let event = ScanEvent {
+            track_events: vec![TrackEvent::Detected(1), TrackEvent::Missed],
+            labels: vec![(0, DetectionLabel::NewTrack)],
+        };
+        let scan = Scan {
+            number: 2,
+            detections: &[7.0, 2.1],
+        };
+        let child = extend_history(&parent, &predicted, event, -0.25, &scan, &fixture);
+        // A: K = 1.5 / 2 = 0.75, m = 0.75 * 2.1, P = 0.25 * 1.5.
+        assert_eq!(child.tracks[0].name, "A");
+        assert_near(child.tracks[0].mean, 1.575);
+        assert_near(child.tracks[0].variance, 0.375);
+        assert_eq!(child.tracks[1], track("B", 4.0, 1.5));
+        assert_eq!(child.tracks[2], track("N2z0", 7.0, 0.5));
+        assert_eq!(child.scan_scores, vec![-1.0, -0.25]);
+        assert_near(child.score, -1.25);
+        assert_eq!(child.history_key(), "A z1, B miss, z0 new");
+    }
+
+    #[test]
+    fn history_key_renders_tracks_then_unassigned_detections() {
+        let hypothesis = Hypothesis {
+            tracks: Vec::new(),
+            scans: vec![
+                ScanRecord {
+                    detections: 2,
+                    track_events: vec![("A".to_string(), TrackEvent::Detected(0))],
+                    unassigned: vec![(1, DetectionLabel::NewTrack)],
+                },
+                ScanRecord {
+                    detections: 1,
+                    track_events: vec![
+                        ("A".to_string(), TrackEvent::Missed),
+                        ("N1z1".to_string(), TrackEvent::Missed),
+                    ],
+                    unassigned: vec![(0, DetectionLabel::FalseAlarm)],
+                },
+            ],
+            scan_scores: Vec::new(),
+            score: 0.0,
+        };
+        assert_eq!(
+            hypothesis.history_key(),
+            "A z0, z1 new / A miss, N1z1 miss, z0 FA"
+        );
+    }
+
+    #[test]
+    fn enumerate_expands_every_scan_without_pruning() {
+        let mut fixture = model(None, 0.0);
+        fixture.scans = vec![vec![2.1], vec![3.0]];
+        // Per scan: both miss (z0 false alarm), A takes z0, or B takes z0.
+        let leaves = enumerate(&fixture);
+        assert_eq!(leaves.len(), 9);
+        assert!(leaves.iter().all(|leaf| leaf.scans.len() == 2));
+        assert_eq!(
+            leaves[0].history_key(),
+            "A miss, B miss, z0 FA / A miss, B miss, z0 FA"
+        );
+    }
 }
