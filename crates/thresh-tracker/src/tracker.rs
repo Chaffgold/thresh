@@ -44,8 +44,9 @@ const IMM_COMMON_DIM: usize = 6;
 /// Fed by hard-assigned Kalman updates on the single-model path
 /// (Hungarian and MHT association), excluding each track's first
 /// `NIS_WARMUP_UPDATES` (= 2) updates (birth transient) and non-finite
-/// samples; read via [`MultiObjectTracker::nis_stats`]. The average NIS
-/// (ANIS) is
+/// samples; read via [`MultiObjectTracker::nis_stats`]. Under MHT the
+/// samples are those of the best hypothesis, so the snapshot can lose
+/// samples from one scan to the next. The average NIS (ANIS) is
 /// `sum / count`, chi-squared distributed with `count · dof` degrees of
 /// freedom for a consistent filter (Bar-Shalom time-average test) — the
 /// two-sided bound machinery lives in `thresh-eval`, which the tracker
@@ -84,42 +85,228 @@ pub enum AssociationStrategy {
         /// Spatial density of false alarms (per unit volume).
         clutter_density: f64,
     },
-    /// Multi-Hypothesis Tracking: deferred decision via hypothesis tree.
+    /// Multi-hypothesis tracking: association decisions are deferred for
+    /// `n_scan` scans.
     ///
-    /// # Warning: not yet a working MHT
+    /// The tracker keeps up to `k_best` hypotheses. Each one explains every
+    /// detection so far as belonging to a track, starting a track or being a
+    /// false alarm, and has its own track states. The tracker reports the
+    /// tracks of the best one. The tree behind it is
+    /// [`thresh_association::mht::MhtTree`].
     ///
-    /// This native path does not yet behave as a multi-hypothesis tracker:
+    /// ```
+    /// use nalgebra::DVector;
+    /// use thresh_core::track::TrackState;
+    /// use thresh_tracker::tracker::{AssociationStrategy, MultiObjectTracker};
     ///
-    /// - hypothesis expansion applies one shared likelihood matrix to every
-    ///   parent hypothesis, so it ignores per-hypothesis history;
-    /// - N-scan pruning is not invoked: `n_scan` reaches the hypothesis tree,
-    ///   but each scan runs only expansion and k-best pruning;
-    /// - a miss adds no score term, so an assignment whose log-likelihood
-    ///   `ln(P_D · N(z))` is negative scores below a miss even when it passes
-    ///   the gate;
-    /// - under heads with broad position priors, such as `Unknown`,
-    ///   `Ballistic` and `Orbital`, a newly born track also scores every
-    ///   detection below the `ln(clutter_density)` gate (for example
-    ///   `ln(1e-6) ≈ −13.8`).
+    /// let strategy = AssociationStrategy::Mht {
+    ///     n_scan: 3,
+    ///     k_best: 50,
+    ///     detection_prob: 0.9,
+    ///     clutter_density: 1e-6, // per m³
+    ///     birth_density: 1e-7,   // per m³
+    /// };
+    /// // 5 m of measurement noise per axis, gate 50.
+    /// let mut tracker = MultiObjectTracker::new_cv_position_with_strategy(5.0, 50.0, strategy);
     ///
-    /// Tracks are then not updated by their detections, and each scan starts
-    /// new tracks instead.
+    /// // One target at (5, 3, 0) m/s, seen once per second.
+    /// for scan in 1..=3 {
+    ///     let t = f64::from(scan);
+    ///     let position = DVector::from_column_slice(&[100.0 + 5.0 * t, 200.0 + 3.0 * t, 50.0]);
+    ///     tracker.step(&[position], 1.0);
+    ///     // "False alarm" explains the first two detections best.
+    ///     assert_eq!(tracker.tracks.len(), usize::from(scan == 3));
+    /// }
+    /// let track = &tracker.tracks[0];
+    /// assert_eq!((track.total_hits, track.lifecycle), (3, TrackState::Confirmed));
+    /// ```
     ///
-    /// The rebuild is planned in the OpenSpec change
-    /// `rebuild-native-mht-hypothesis-history`. Until it lands, prefer
-    /// [`AssociationStrategy::Hungarian`] or [`AssociationStrategy::Jpda`].
+    /// # Scores
+    ///
+    /// Each scan adds to the score of a hypothesis:
+    ///
+    /// | Event | Term |
+    /// |---|---|
+    /// | detection assigned to a track | `ln(P_D · N(z) / λ_FA)` |
+    /// | track not detected | `ln(1 − P_D)` |
+    /// | false alarm | `0` |
+    /// | new track | `ln(λ_B / λ_FA)` |
+    ///
+    /// `P_D` is `detection_prob`, `λ_FA` is `clutter_density` and `λ_B` is
+    /// `birth_density`. `N(z)` is the density that the track's prediction
+    /// gives the detection. A detection can be assigned to a track only
+    /// inside the tracker's gate. After each scan, the decisions older than
+    /// `n_scan` scans are fixed to those of the best hypothesis, and the
+    /// hypotheses that decided otherwise are dropped.
+    ///
+    /// # Densities
+    ///
+    /// Both densities are expected counts per scan and per unit volume of the
+    /// measurement space: per m³ for positions in metres. There are no
+    /// defaults, because workable values differ by more than four orders of
+    /// magnitude between classes (see the table below).
+    ///
+    /// Start with the real clutter density and a birth density of 0.01 to 0.1
+    /// of it. In the clutter scene of the tests, with 10 false alarms per scan
+    /// in 10⁸ m³ (1e-7 per m³), both ratios confirmed the target at its third
+    /// scan and kept its ID for 40 scans, in 10 of 10 seeds. Any positive
+    /// birth density is accepted. In that scene a birth density equal to the
+    /// clutter density confirmed the target at scans 4 to 26, and in one
+    /// seed not at all.
+    ///
+    /// A value in another unit is not reported as an error. It shows up as
+    /// tracks that never start: with its densities given per km³ (1e2 and
+    /// 1e1), that scene reported no track at all.
+    ///
+    /// # When a track starts
+    ///
+    /// A detection starts a lasting track only if the best hypothesis labels
+    /// it a new track when its scan is fixed, `n_scan` scans later. A
+    /// detection fixed as a false alarm never starts a track. For a target
+    /// that is detected in each of those scans, the condition is
+    ///
+    /// `ln(λ_B / λ_FA) + Σ ln(P_D · N(zᵢ) / λ_FA) > 0`,
+    ///
+    /// summed over the `n_scan` detections that follow the first.
+    ///
+    /// `N(zᵢ)` depends on the measurement noise and on the class: a new track
+    /// starts at rest, with the velocity variance of its class head. Largest
+    /// `λ_FA` per m³ that meets the condition, for `P_D = 0.9`,
+    /// `λ_B = 0.1 λ_FA`, one second between scans and detections without
+    /// error:
+    ///
+    /// | Class, noise per axis, speed | `n_scan` = 1 | 2 | 3 | 5 |
+    /// |---|---|---|---|---|
+    /// | `Unknown`, 5 m, 30 m/s | 1.1e-7 | 1.5e-6 | 3.8e-6 | 8.1e-6 |
+    /// | `Aircraft`, 5 m, 30 m/s | 1.6e-7 | 1.8e-6 | 5.4e-6 | 1.4e-5 |
+    /// | `Car`, 0.5 m, 15 m/s | 9.7e-6 | 2.9e-4 | 9.1e-4 | 2.2e-3 |
+    /// | `Ballistic`, 5 m, 3 km/s | 1.2e-13 | 1.7e-9 | 5.3e-8 | 8.5e-7 |
+    /// | `Orbital`, 5 m, 7.5 km/s | 1.5e-14 | 6.9e-10 | 3.3e-8 | 9.1e-7 |
+    ///
+    /// Noisy and missed detections lower these values.
+    ///
+    /// **A configuration that never starts a track:** `n_scan = 1` in the
+    /// example above. The detection is fixed one scan later, when its track
+    /// has one update, and for that target the limit is `λ_FA` = 1.6e-7 per
+    /// m³. With 1e-6, every detection is fixed as a false alarm and no track
+    /// is ever reported, although the target is detected without error in
+    /// every scan.
+    ///
+    /// # `k_best`
+    ///
+    /// When `λ_B < λ_FA`, `k_best` must be at least the number of detections
+    /// in a scan plus one, and should be larger. In a first scan, "all false
+    /// alarms" ranks first, followed by one hypothesis per detection that
+    /// starts only that track, all with the same score. A smaller limit
+    /// leaves some detections without a hypothesis that starts their track.
+    /// Their position in the scan decides which, so the same target can lose
+    /// at every scan. With `k_best = 50`, a target listed first among 41
+    /// detections was confirmed at its third scan. Among 50 to 61 detections
+    /// it was confirmed between scans 4 and 36, or not within 40 scans.
+    ///
+    /// # Limits
+    ///
+    /// **Simultaneous targets.** One list of hypotheses covers the whole
+    /// scene. Targets that appear in the same scan compete for it and are
+    /// confirmed one after another. Scans at which all targets were
+    /// confirmed, with 5 m noise, no clutter, `λ_FA` = 1e-6 and `λ_B` = 1e-7
+    /// per m³, `n_scan = 3` and `k_best = 50`, over four seeds:
+    ///
+    /// | Targets | Class | Spacing | All confirmed |
+    /// |---|---|---|---|
+    /// | 5 | `Unknown` | 200 m | at scans 6 to 7 |
+    /// | 10 | `Unknown` | 200 m | at scans 14 to 17 |
+    /// | 20 | `Unknown` | 200 m | at scans 29 to 33 |
+    /// | 10 | `Aircraft` | 200 m | at scans 11 to 13 |
+    /// | 10 | `Unknown` | 20 m | never: 3 to 6 of 10 after 40 scans |
+    /// | 10 | `Aircraft` | 20 m | 7 to 9 of 10 after 40 scans |
+    ///
+    /// Hungarian association confirmed all ten at scan 3 with 200 m spacing,
+    /// and 6 to 9 of ten after 40 scans with 20 m spacing. Use this strategy
+    /// for about ten well-separated targets at most, and for fewer when they
+    /// are close together and of a class with a wide velocity prior, such as
+    /// `Unknown`. The scene is not split into independent groups of targets.
+    ///
+    /// **Measurement noise.** `measurement_noise_sigma` must be the real
+    /// noise of the detections. A new track takes it as its position
+    /// covariance, where the other strategies take the wider value of the
+    /// class head, and every score depends on it. Detections with 50 m of
+    /// noise, given to the tracker of the example above, which was told 5 m,
+    /// started no track in 5 of 5 seeds.
+    ///
+    /// The noise also limits the clutter density. `N(z)` is at most
+    /// `(2π)^(-3/2) / σ³`, about `0.063 / σ³` for a noise of σ per axis, and
+    /// an assignment outscores a miss plus a false alarm only if
+    /// `P_D · N(z) / λ_FA > 1 − P_D`. For σ = 100 m and `P_D = 0.9`, that
+    /// requires `λ_FA` below 5.7e-7 per m³. With 1e-6, no track is ever
+    /// updated. Starting a track needs much less: about 1e-8 for that noise
+    /// with detections without error, and 1e-9 with noisy ones.
+    ///
+    /// **Time per scan.** It grows with the number of detections in a scan,
+    /// false alarms included, and with `k_best`, which has to grow with
+    /// them. One target among 10, 40, 100 and 200 false alarms per scan,
+    /// with `k_best = 250`, took a median of about 1, 2, 6 and 13 ms per scan
+    /// in a release build on an Apple A18 Pro that was also running other
+    /// work. The bench `tracker_step` measures ten targets among ten false
+    /// alarms.
+    ///
+    /// **Ballistic and orbital heads.** No settings have been tuned for
+    /// them. Their velocity priors are 1e7 and about 2e7 m²/s² per axis, so
+    /// they need far lower densities than the other classes, as the table
+    /// above shows for detections without error. One test holds a ballistic
+    /// track through the reentry model, with 50 m noise, `λ_FA` = 1e-12 and
+    /// `λ_B` = 1e-13 per m³. No test tracks an orbital target.
+    ///
+    /// **No IMM.** Tracks are single-model. No constructor combines this
+    /// strategy with IMM tracks: an IMM tracker
+    /// ([`MultiObjectTracker::new_imm_position`]) uses Hungarian association.
+    ///
+    /// # Reported tracks
+    ///
+    /// - [`MultiObjectTracker::tracks`] holds the tracks of the best
+    ///   hypothesis, sorted by ID, and is rebuilt after every scan.
+    /// - **Withdrawn and restored tracks.** When another hypothesis becomes
+    ///   the best one, a track that started within the last `n_scan` scans
+    ///   can disappear, and can come back later with its ID. A track that the
+    ///   best hypothesis deleted comes back in the same way if a hypothesis
+    ///   that kept it becomes the best one. The hit count, the age and the
+    ///   lifecycle are always those of the reported hypothesis.
+    /// - **Empty scans count.** A scan without detections is a full scan:
+    ///   every track is missed, and the oldest decision in the window is
+    ///   fixed. `StreamingTracker` sends empty scans when it lags, so lag
+    ///   uses up the window. In the example above, two detections followed
+    ///   by two empty scans are fixed as false alarms, and the track that
+    ///   starts afterwards does not count them.
+    /// - **Track IDs are not consecutive.** Every detection takes a new ID in
+    ///   every scan, whether or not a track that starts from it is ever
+    ///   reported.
+    ///
+    /// # Checks
+    ///
+    /// [`MultiObjectTracker::new_cv_position_with_strategy`] checks these
+    /// parameters, the gate and the measurement noise, and panics on an
+    /// invalid value. [`MultiObjectTracker::gate_threshold`] and
+    /// [`MultiObjectTracker::measurement_noise`] are public fields and are not
+    /// checked again. A NaN or negative gate, or a NaN noise, that is set
+    /// later makes every assignment infeasible without an error: the tracks
+    /// coast until they are deleted, and none starts.
     Mht {
-        /// N-scan pruning depth.
+        /// Number of scans for which a decision stays open. At least 1.
+        /// With 1, a track starts only at a far lower clutter density: see
+        /// "When a track starts".
         n_scan: usize,
-        /// Maximum number of hypotheses (k-best pruning).
+        /// Number of hypotheses kept after a scan. At least 1, and in
+        /// practice more than the detections in a scan: see "`k_best`".
         k_best: usize,
-        /// Probability that a true target generates a detection.
+        /// Probability `P_D` that a target is detected in a scan. Greater
+        /// than 0 and less than 1.
         detection_prob: f64,
-        /// Spatial density of false alarms (per unit volume).
-        clutter_density: f64,
-        /// Spatial density of new targets per scan, in the same unit as
-        /// `clutter_density`: per m³ for positions in metres. There is no
+        /// Density of false alarms `λ_FA` per scan and unit volume: per m³
+        /// for positions in metres. Finite and positive. There is no
         /// default.
+        clutter_density: f64,
+        /// Density of new targets `λ_B` per scan, in the same unit as
+        /// `clutter_density`. Finite and positive. There is no default.
         birth_density: f64,
     },
 }
@@ -172,17 +359,25 @@ use crate::track::Track;
 /// Main multi-object tracker.
 pub struct MultiObjectTracker {
     /// Active tracks.
+    ///
+    /// Under [`AssociationStrategy::Mht`] this is a view: the tracks of the
+    /// best hypothesis, sorted by ID, rebuilt after every scan. An edit made
+    /// here is lost at the next scan. [`Self::reclassify`] is the supported
+    /// edit: it reaches the track in every hypothesis.
     pub tracks: Vec<Track>,
     /// Class-specific head registry.
     pub heads: HeadRegistry,
     /// Observation matrix H (maps state to measurement).
     pub observation_matrix: DMatrix<f64>,
-    /// Measurement noise R.
+    /// Measurement noise R. Under [`AssociationStrategy::Mht`] it is checked
+    /// at construction only, and it is also the covariance of the measured
+    /// components of a new track.
     pub measurement_noise: DMatrix<f64>,
-    /// Gating threshold (chi-squared).
+    /// Gating threshold (chi-squared). Under [`AssociationStrategy::Mht`] it
+    /// is checked at construction only.
     pub gate_threshold: f64,
     /// Association strategy (Hungarian, JPDA, or MHT). Private so that it
-    /// cannot change once tracks exist: read via
+    /// cannot change after construction: read via
     /// [`Self::association_strategy`].
     association_strategy: AssociationStrategy,
     /// Factory function that produces a fresh `ImmConfig` for new tracks.
@@ -458,6 +653,11 @@ impl MultiObjectTracker {
     }
 
     /// Run one tracking cycle: predict all tracks, associate with detections, update.
+    ///
+    /// Under [`AssociationStrategy::Mht`] every hypothesis does this for its
+    /// own tracks, and [`Self::tracks`] becomes the tracks of the best one.
+    /// A detection with a component that is not finite can then only be a
+    /// false alarm.
     pub fn step(&mut self, detections: &[DVector<f64>], dt: f64) {
         if self.hypotheses.is_some() {
             // The tree's detections name the class of the track they start.
