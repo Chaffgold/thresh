@@ -245,8 +245,11 @@ impl MultiObjectTracker {
     /// A head component beyond the common state, such as the ballistic
     /// head's β, is therefore not carried by the track. A ballistic track
     /// keeps the head's wide position and velocity prior and is followed by
-    /// the bank's modes; no stock bank models drag or gravity. To run
-    /// reentry dynamics, give the bank a reentry mode through
+    /// the bank's modes; no stock bank models drag or gravity. Through
+    /// reentry a stock bank therefore lags the target by hundreds of metres,
+    /// and its reported covariance does not cover that error, so gating or
+    /// fusion that trusts the covariance is misled there. To run reentry
+    /// dynamics, give the bank a reentry mode through
     /// [`Reentry7Mapping`](thresh_filter::imm::Reentry7Mapping), which
     /// starts β from the mapping's own prior.
     ///

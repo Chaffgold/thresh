@@ -497,6 +497,87 @@ fn reclassified_imm_track_follows_the_new_class_deletion_policy() {
     assert_eq!(tracker.alive_count(), 0, "deleted at the fifth miss");
 }
 
+/// Birth one stationary target tagged `born`, reclassify the one-hit track to
+/// `then`, and feed it `more` further scans. Returns the track's lifecycle
+/// state and hit count.
+fn reclassify_after_first_hit(
+    born: TargetClass,
+    then: TargetClass,
+    more: usize,
+) -> (TrackState, usize) {
+    let mut tracker = MultiObjectTracker::new_imm_position(cv_ca, 2.0, 50.0);
+    let detection = DVector::from_column_slice(&[100.0, 200.0, 50.0]);
+    tracker.step_classed(&[(detection.clone(), born)], 1.0);
+    let id = tracker.tracks[0].id;
+    assert!(tracker.reclassify(id, then));
+    for _ in 0..more {
+        tracker.step_classed(&[(detection.clone(), born)], 1.0);
+    }
+    assert_eq!(tracker.tracks.len(), 1, "{born:?} to {then:?}: one track");
+    let track = &tracker.tracks[0];
+    (track.lifecycle, track.total_hits)
+}
+
+#[test]
+fn reclassified_imm_track_follows_the_new_class_confirmation_policy() {
+    use TargetClass::{Aircraft, Ballistic};
+    // Aircraft confirms at 3 of 5, ballistic at 2 of 3. Each track is
+    // reclassified while tentative, so the scan at which it confirms shows
+    // which policy is in force.
+    assert_eq!(
+        reclassify_after_first_hit(Aircraft, Ballistic, 1),
+        (TrackState::Confirmed, 2),
+        "born aircraft, now ballistic: confirmed at the second hit"
+    );
+    assert_eq!(
+        reclassify_after_first_hit(Ballistic, Aircraft, 1),
+        (TrackState::Tentative, 2),
+        "born ballistic, now aircraft: two hits no longer confirm"
+    );
+    assert_eq!(
+        reclassify_after_first_hit(Ballistic, Aircraft, 2),
+        (TrackState::Confirmed, 3),
+        "born ballistic, now aircraft: confirmed at the third hit"
+    );
+}
+
+// --- Head motion model -----------------------------------------------------
+
+/// Birth a track of `class` at rest 7000 km from the Earth's centre, coast
+/// it for ten seconds without a detection, and return its state.
+fn coast_from_rest(mut tracker: MultiObjectTracker, class: TargetClass) -> DVector<f64> {
+    let detection = DVector::from_column_slice(&[7_000_000.0, 0.0, 0.0]);
+    tracker.step_classed(&[(detection, class)], 1.0);
+    tracker.step_classed(&[], 10.0);
+    assert_eq!(tracker.tracks.len(), 1, "{class:?}: the track coasts");
+    tracker.tracks[0].state.clone()
+}
+
+#[test]
+fn imm_track_is_propagated_by_the_bank_not_by_the_head_model() {
+    // The reentry and Kepler+J2 heads pull a body at rest some 400 m towards
+    // the Earth in ten seconds. No stock mode has gravity, so a track the
+    // bank propagates stays where it was born.
+    for class in [TargetClass::Ballistic, TargetClass::Orbital] {
+        let single = coast_from_rest(MultiObjectTracker::new_cv_position(10.0, 100.0), class);
+        assert!(
+            7_000_000.0 - single[0] > 300.0,
+            "{class:?}: the single-model head must fall, got x = {}",
+            single[0]
+        );
+        for bank in &STOCK_BANKS {
+            let tracker = MultiObjectTracker::new_imm_position(bank.config, 10.0, 100.0);
+            let state = coast_from_rest(tracker, class);
+            assert_eq!(
+                state.as_slice(),
+                &[7_000_000.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                "{} bank, {class:?}: propagated by the bank's modes only",
+                bank.name
+            );
+        }
+    }
+}
+
 // --- Custom head registries ------------------------------------------------
 
 /// The default registry with the aircraft head resized to `dim` components,

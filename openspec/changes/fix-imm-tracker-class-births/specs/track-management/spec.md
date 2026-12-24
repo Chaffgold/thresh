@@ -22,9 +22,27 @@ A tracker built with an IMM filter bank SHALL give a track of any class the bank
 
 #### Scenario: Reclassification of an IMM track
 - **WHEN** a live track of an IMM tracker is reclassified to or from the ballistic class
-- **THEN** its state remains the 6D common state and its identity is kept
+- **THEN** its state remains the 6D common state, with no state vector adaptation, and its identity is kept
 - **AND** the confirmation and deletion policies of the new class apply
+
+#### Scenario: Head motion model in an IMM tracker
+- **WHEN** an IMM tracker with a stock bank predicts a ballistic- or orbital-classified track across a scan without a detection
+- **THEN** the bank's modes propagate the track
+- **AND** the head's reentry or Kepler+J2 motion model is not run, so the prediction carries no gravity or drag
 
 #### Scenario: Head shorter than the common state
 - **WHEN** an IMM tracker receives an unassigned detection of a class whose head has fewer than six state components
 - **THEN** the birth panics, and the message names the class and the head's dimensions
+
+## MODIFIED Requirements
+
+### Requirement: Ballistic and orbital track heads
+The ballistic head SHALL use the physics-based 7D ballistic reentry model (position, velocity, ballistic coefficient) rather than a generic constant-acceleration model, and a dedicated orbital head SHALL exist that uses the Kepler+J2 orbital motion model on a 6D ECI Cartesian state. A tracker built with an IMM filter bank SHALL NOT run a head's motion model; "IMM tracker class births" governs its tracks.
+
+#### Scenario: Ballistic head uses the reentry model
+- **WHEN** a tracker without an IMM filter bank creates a track for a target classified as ballistic
+- **THEN** its filter SHALL run the 7D ballistic reentry motion model, and the track's state SHALL expose the estimated ballistic coefficient alongside position and velocity
+
+#### Scenario: Orbital head tracks a satellite
+- **WHEN** a tracker without an IMM filter bank creates a track for a target classified as orbital
+- **THEN** its filter SHALL run the Kepler+J2 orbital motion model, and prediction between measurement gaps SHALL follow the orbit (curving with gravity) rather than a straight-line or constant-acceleration extrapolation

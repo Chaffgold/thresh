@@ -56,11 +56,16 @@ The check is at birth, not at construction, because `MultiObjectTracker::heads` 
 
 On the baseline the default UAV head is such a head (5D). It is malformed for the single-model tracker too, which panics on a UAV track's first prediction, and correcting it is a head change outside this fix. Once that head is 6D, UAV births work in an IMM tracker with no further change; this was checked by running the new tests against a 6D UAV head.
 
-### 3. Spec delta: one ADDED requirement
+### 3. Spec delta: one ADDED requirement, one MODIFIED
 
-`track-management` gains "IMM tracker class births". Nothing is MODIFIED: two pending changes modify existing `track-management` requirements, and a second edit to the same requirement would collide at archive time.
+`track-management` gains "IMM tracker class births". It states the birth rule and, as scenarios, two rules that already held in the code: reclassification leaves an IMM track in the common state, and the bank's modes, not the head's motion model, propagate it.
 
-One tension is left visible on purpose. The live requirement "Ballistic and orbital track heads" says a ballistic track runs the 7D reentry model and exposes β, and an orbital track runs Kepler+J2, with no exception for IMM trackers. The code never did that for orbital tracks in an IMM tracker, and after this change does not for ballistic ones. The new requirement states the IMM rule; rewording the older requirement to scope it to single-model trackers is left to a later change, once the pending ones have landed.
+Two live requirements say otherwise, with no exception for IMM trackers, so adding the new one alone would leave the capability contradicting itself:
+
+- **"Ballistic and orbital track heads"** says a ballistic track runs the 7D reentry model and exposes β, and an orbital track runs Kepler+J2. The code never did that for orbital tracks in an IMM tracker, and after this change does not for ballistic ones. This requirement is MODIFIED: its body says a tracker with an IMM bank does not run a head's motion model, and its two scenarios apply to "a tracker without an IMM filter bank". Nothing it says about such trackers changes. No pending work touches this requirement, and a trial archive of this change and `rebuild-native-mht-hypothesis-history` in either order gives the same specs.
+- **"Class-specific track heads"**, scenario "Class reclassification", says a reclassified track switches motion model "with state vector adaptation". This one is left alone. A MODIFIED requirement replaces the live text in full at archive time, and other pending work rewrites the scenario "Heterogeneous target class tracking" of the same requirement directly in the live spec; a delta written from today's text would undo that edit. The new scenario "Reclassification of an IMM track" states the IMM rule and says in so many words that no state vector adaptation takes place. Scoping the older scenario is left to a later change.
+
+**Alternative considered.** *Only add the new requirement.* It keeps the delta to one block, but after archive the capability would state both "a ballistic track exposes the ballistic coefficient" and "the ballistic coefficient is not part of the track's state".
 
 ### 4. Tests live apart from the tracker's main test module
 
@@ -90,10 +95,21 @@ Reentry arc (60 km up, descending at ≈ 3 km/s, drag rising to several g):
 | IMM `cv_ca_ctrv_ct` | scan 2 | 40 | 1 | 346 m | 343 m/s |
 | IMM custom CA + reentry bank | scan 2 | 40 | 1 | 49 m | 21 m/s |
 
+Covariance consistency on the same two runs: position NEES (the squared position error in units of the reported 3×3 position covariance; about 3 when the covariance is honest), scans 11–40:
+
+| Tracker | Exo-atmospheric, mean / max | Reentry, mean / max |
+|---|---|---|
+| single-model 7D head (reference) | 2.5 / 12 | 1.9 / 13 |
+| IMM `cv_ca` | 2.4 / 13 | 119 / 514 |
+| IMM `cv_ctrv` | 3.8 / 13 | 72 / 644 |
+| IMM `cv_ca_ctrv_ct` | 2.4 / 12 | 111 / 494 |
+| IMM custom CA + reentry bank | 2.4 / 12 | 2.0 / 12 |
+
 Reading:
 - The wide velocity prior behaves well in the bank. The track confirms at the second scan, and the prior is forgotten within two updates: the covariance stays positive definite with a condition number below 200, lower than the reference's because there is no β.
 - Above the atmosphere the stock banks follow the target about as well as the reentry head. They have no gravity model and absorb the 8.7 m/s² fall in the acceleration mode and process noise.
 - During reentry the stock banks keep the track but lag badly: at scan 24 the `cv_ca` error is 0.7 km and 400 m/s while the reported position sigma is 33 m. No stock mode models drag. This is a property of the banks, not of the birth, and a bank with a reentry mode removes it.
+- The stock banks' reported covariance is honest above the atmosphere and not through reentry, where the worst scan of `cv_ca` is 738 m off with a reported 3D position sigma of 56 m. A consumer that gates or fuses on that covariance is misled. The lag belongs to the banks whatever the class tag; it is stated in the rustdoc of `new_imm_position` and in the CHANGELOG, and not corrected here.
 - With the same data classified `Unknown` (tight velocity prior) no track ever confirms on the exo-atmospheric arc: 40 scans start 40 tracks. The head's prior is what makes the birth work.
 - With a gate of 16 instead of 500 the IMM `cv_ca` tracker and the single-model reference each lose and restart the track once on the exo-atmospheric arc. The gate, not the bank, causes that.
 
@@ -106,5 +122,5 @@ Reading:
 
 ## Risks / Trade-offs
 
-- A caller who tags detections ballistic in an IMM tracker with a stock bank now gets a track without drag modelling, where there was a panic. The rustdoc of `new_imm_position` says so and points to `Reentry7Mapping`.
+- A caller who tags detections ballistic in an IMM tracker with a stock bank now gets a track without drag modelling, where there was a panic. Through reentry that track lags, and its covariance understates the error by a wide margin ("Measured behaviour"). The rustdoc of `new_imm_position` says so and points to `Reentry7Mapping`.
 - The new requirement fixes a panic as the outcome for a short head. Turning it into an error would change the signature of `step` and its siblings.
