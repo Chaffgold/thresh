@@ -120,7 +120,7 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
 
 ## 9. PR 2b: documentation
 
-- [ ] 9.1 Replace the "Warning: not yet a working MHT" rustdoc on `AssociationStrategy::Mht` with usage documentation that covers every item of this list:
+- [x] 9.1 Replace the "Warning: not yet a working MHT" rustdoc on `AssociationStrategy::Mht` with usage documentation that covers every item of this list:
   - density units, and suggested starting values: the real clutter density, and a birth density of 0.01 to 0.1 of it;
   - the score condition for starting a track, and the N = 1 example that never starts one;
   - the smallest `k_best` for a given number of detections per scan;
@@ -132,15 +132,17 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
   - `gate_threshold` and `measurement_noise` not being checked again after construction.
 
   Document `tracks` as a view under MHT: edits to it are lost at the next scan, and `reclassify` is the supported edit. Update the NIS and strategy docs that mention MHT. **Verify:** `grep -rn "not yet a working\|rebuild is planned" crates` prints nothing, `RUSTDOCFLAGS=-Dwarnings cargo doc --workspace --no-deps` passes, and the PR description quotes the rustdoc sentence for each list item.
-- [ ] 9.2 Update `CHANGELOG.md` under `[Unreleased]`: the breaking changes with the migration table of `design.md`, the old and new test, and the *Amended* and *Corrections* notes about native MHT, which now say that the rebuild resolved them. Also correct the migration text of the bridge-wrapper bullet under *Removed* ("no working replacement yet") and the bullet under *Migration* ("the interim MHT gap"). Do not edit released sections. **Verify:** `git diff develop -- CHANGELOG.md` touches only `[Unreleased]`, every row of the migration table appears, and `grep -n "interim MHT gap\|no working replacement\|not yet a working MHT" CHANGELOG.md` prints nothing.
-- [ ] 9.3 Remove the statements that native MHT has an interim gap. Keep the IMM's remaining gap, the deferred maneuvering-detection requirement, wherever it is mentioned.
+- [x] 9.2 Update `CHANGELOG.md` under `[Unreleased]`: the breaking changes with the migration table of `design.md`, the old and new test, and the *Amended* and *Corrections* notes about native MHT, which now say that the rebuild resolved them. Also correct the migration text of the bridge-wrapper bullet under *Removed* ("no working replacement yet") and the bullet under *Migration* ("the interim MHT gap"). Do not edit released sections. **Verify:** `git diff develop -- CHANGELOG.md` touches only `[Unreleased]`, every row of the migration table appears, and `grep -n "interim MHT gap\|no working replacement\|not yet a working MHT" CHANGELOG.md` prints nothing.
+- [x] 9.3 Remove the statements that native MHT has an interim gap. Keep the IMM's remaining gap, the deferred maneuvering-detection requirement, wherever it is mentioned.
   - **Docs:** `docs/bridge-runtime.md`, `docs/bridge-testing.md` (two places), `docs/bridge-references.md` and `docs/bridge-detections.md`.
   - **Code and CI text:** the crate rustdoc of `crates/thresh-bridge/src/lib.rs`, the message printed by `crates/thresh-bridge/tests/run_boundary_tests.py`, and the comment on the Stone Soup boundary job in `.github/workflows/ci.yml`.
   - **Dated analysis:** append a dated resolution to the correction in `docs/analysis/advanced-methods-integration.md`, item "JPDA/MHT"; do not rewrite it. If #176 has merged, mark the `mht-tracking` entry of `docs/analysis/spec-code-audit-2026-12.md` as resolved.
   - **Reference docs:** update `docs/native-reference-tests.md`, including its sentence that neither reference certifies native MHT, and add a dated run record.
 
   **Verify:** `grep -rn "interim gap\|interim MHT\|not yet a working MHT\|no working replacement\|rebuild-native-mht-hypothesis-history" docs crates .github CHANGELOG.md` prints only lines about the IMM gap, dated history that is followed by its resolution, and past-tense references. List the remaining matches in the PR.
-- [ ] 9.4 Add a dated note to `docs/analysis/advanced-methods-integration.md` at its three mentions of `murty-k-best-assignment` (the summary table, the P1 table and the proposed-changes list). It says that the MHT part is done, that a public reusable k-best API remains, for example for PMBM, and why `hungarian.rs` was not used (design Decision 3). **Verify:** `grep -n "murty-k-best-assignment" docs/analysis/advanced-methods-integration.md` shows the note at each mention.
+
+  Note: #176 had not merged when this was done (2026-12-24), so `docs/analysis/spec-code-audit-2026-12.md` does not exist on this branch. Its `mht-tracking` entry is still to be marked as resolved, in whichever of the two pull requests merges second.
+- [x] 9.4 Add a dated note to `docs/analysis/advanced-methods-integration.md` at its three mentions of `murty-k-best-assignment` (the summary table, the P1 table and the proposed-changes list). It says that the MHT part is done, that a public reusable k-best API remains, for example for PMBM, and why `hungarian.rs` was not used (design Decision 3). **Verify:** `grep -n "murty-k-best-assignment" docs/analysis/advanced-methods-integration.md` shows the note at each mention.
 
 ## 10. PR 2b: integrated verification
 

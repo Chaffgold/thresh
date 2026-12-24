@@ -192,6 +192,11 @@ Largest λ_FA per m³ that satisfies it for P_D = 0.9 and λ_B = 0.1 λ_FA, with
 | Ballistic, 5 m, constant-velocity stand-in, 3 km/s [P-tree] | not recorded | not recorded | 5e-8 | not recorded |
 | Orbital, 5 m, constant-velocity stand-in, 7.6 km/s [P-tree] | not recorded | not recorded | 3e-8 | not recorded |
 
+**Measured on the 2b implementation (2026-12-24),** through the tracker's public API, by bisection on λ_FA with detections without error:
+- The first three rows are reproduced to the digits shown. The condition, evaluated with a separate Kalman recursion, agrees with the tracker to six digits.
+- With the real reentry and Kepler models in place of the stand-ins, the ballistic row (3 km/s) is 1.2e-13, 1.7e-9, 5.3e-8 and 8.5e-7 for N = 1, 2, 3 and 5, and the orbital row (7.5 km/s) is 1.5e-14, 6.9e-10, 3.3e-8 and 9.1e-7.
+- The rustdoc of `AssociationStrategy::Mht` gives these five rows.
+
 **Condition 2: the hypothesis limit.** When λ_B < λ_FA, `k_best` must be at least the number of detections in a scan plus one, with a margin.
 
 - In the first scan, "all false alarms" ranks first, followed by one hypothesis per detection that contains only that birth. Those hypotheses have exactly equal scores.
@@ -280,6 +285,10 @@ Largest λ_FA per m³ that satisfies it for P_D = 0.9 and λ_B = 0.1 λ_FA, with
 | about 100 | 97 ms | 158 ms |
 
 The original budget covers the first row only. The other rows led to the speed-up pull request, which extends the budget to 50 detections and records its own measurements in Decision 13. The tracker's dynamic matrices will add to these times (task 8.4).
+
+**Measured on the 2b tracker (2026-12-24),** same machine, load average 11 to 19:
+- The bench of task 8.4 (10 targets 20 m apart, 10 false alarms per scan, k = 100, N = 3): a median of 1.0 to 1.6 ms per scan in three runs.
+- One target among 40 false alarms per scan, k = 100: a median of 0.9 to 1.3 ms and a longest scan of 7 ms in two runs. With k = 250 and 10, 40, 100 and 200 false alarms: medians of 0.8 to 1.0, 1.7 to 2.5, 5.0 to 7.6 and 11 to 15 ms. The rustdoc gives the k = 250 values.
 
 - The time budget is measured by a Criterion bench and recorded. It is not a CI gate, because shared runners are too noisy.
 - Two counts are checked in CI: predictions per scan equal the number of distinct track states that the leaves held before the scan (states kept only in records do not count), and assignment solutions per scan are at most `H + k·M`.
@@ -372,6 +381,7 @@ One list of hypotheses covers the whole scene. If ten targets appear together, t
 | Unknown | 20 m | not within 30 scans: 6 to 9 of 10 |
 
 - Hungarian confirmed ten aircraft after 4.3 scans on average [P-tree].
+- *Measured on the 2b implementation (2026-12-24), four seeds, 40 scans, k = 50, with k = 100 in brackets.* Scan at which all ten were confirmed: Aircraft 200 m 11 to 13 (8 to 9), Unknown 200 m 14 to 17 (13 to 14). Confirmed after 40 scans at 20 m: Aircraft 7 to 9 of 10 (7 to 9), Unknown 3 to 6 (5 to 8). Hungarian confirmed all ten at scan 3 at 200 m, and 6 to 9 of 10 after 40 scans at 20 m. Twenty Unknown targets 200 m apart were all confirmed at scans 29 to 33 (28 to 29). The rustdoc gives the k = 50 values.
 - Five Unknown targets 20 m apart, with k = 50, were all confirmed by scans 10 to 12 [R].
 - With births at a tenth of the clutter density, 20 targets were tracked 75 to 84% of the time and 50 targets 23 to 31%, while Hungarian tracked them all. k = 1000 only reached 88% at 20 [P-tracker].
 - Clutter uses the same list. `k_best` must also exceed the number of detections per scan (Decision 6).
