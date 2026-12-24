@@ -1220,7 +1220,7 @@ fn birth_state(detection: &DVector<f64>, head: &TrackHead, h: &DMatrix<f64>) -> 
     for i in 0..m_dim.min(head.state_dim) {
         // Map measurement indices to state indices via H
         for j in 0..head.state_dim {
-            if h[(i, j)].abs() > 0.5 {
+            if observes(h, i, j) {
                 state[j] = detection[i];
             }
         }
@@ -1231,6 +1231,12 @@ fn birth_state(detection: &DVector<f64>, head: &TrackHead, h: &DMatrix<f64>) -> 
         state[6] = beta_init;
     }
     state
+}
+
+/// Whether a birth takes state component `component` from measurement row
+/// `row` of the observation matrix `h`.
+pub(crate) fn observes(h: &DMatrix<f64>, row: usize, component: usize) -> bool {
+    h[(row, component)].abs() > 0.5
 }
 
 /// Initial covariance for a newborn track: the head's diagonal prior, with
