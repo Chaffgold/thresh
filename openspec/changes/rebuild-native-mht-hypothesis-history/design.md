@@ -271,6 +271,16 @@ Largest λ_FA per m³ that satisfies it for P_D = 0.9 and λ_B = 0.1 λ_FA, with
 | 10 targets, about 20 detections, 20 m spacing | 6.2 ms mean, 13.9 ms maximum | 10 ms median per scan on the maintainer's machine |
 | 1 target, 40 clutter detections | 20 ms mean, 80 ms maximum | none; documented |
 
+**Measured on the 2a implementation (2026-12-24).** `benches/mht.rs` with only its clutter count changed, 10 targets, k = 100 and N = 3, on an Apple A18 Pro that was also running other work (load average about 20):
+
+| Detections per scan | Median per scan | Longest |
+|---|---|---|
+| about 20 | 3.0 ms | 16 ms |
+| about 50 | 18 ms | 53 ms |
+| about 100 | 97 ms | 158 ms |
+
+The budget covers the first row only. The other rows are a known limit: cost grows faster than the square of the detection count, and clutter far from every track counts too. The tracker's dynamic matrices will add to these times (task 8.4).
+
 - The time budget is measured by a Criterion bench and recorded. It is not a CI gate, because shared runners are too noisy.
 - Two counts are checked in CI: predictions per scan equal the number of distinct track states that the leaves held before the scan (states kept only in records do not count), and assignment solutions per scan are at most `H + k·M`.
 - Debug builds were about 25 times slower, so tracker tests use k ≤ 50 and few targets. The whole `mht_tracker` target must finish within 30 s in a debug build.
