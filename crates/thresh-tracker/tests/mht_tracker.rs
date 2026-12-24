@@ -128,10 +128,6 @@ fn clutter_scene() -> Vec<Vec<DVector<f64>>> {
 /// appears with the 3 hits and the age of that history, not with those of a
 /// track started now.
 #[test]
-// The tracker still runs the old hypothesis tree, which starts a track from
-// every detection and so fails at scan 1. Remove the attribute when the MHT
-// path moves to `MhtTree`: from then on the test must pass as written.
-#[should_panic(expected = "scan 1: expected no reported track")]
 fn clean_target_is_reported_at_scan_three_under_one_id() {
     let scans: Vec<_> = (1..=20)
         .map(|scan| vec![detection(target_position(scan))])
@@ -165,9 +161,6 @@ fn clean_target_is_reported_at_scan_three_under_one_id() {
 /// A live track near the target at the end is not enough: the last detection
 /// alone could have started it.
 #[test]
-// The old hypothesis tree never updates a track, so none is ever confirmed.
-// Remove the attribute together with the one above.
-#[should_panic(expected = "no confirmed track followed the target at any scan")]
 fn clutter_target_keeps_one_confirmed_id() {
     let scans = clutter_scene();
     let mut tracker = mht_tracker(clean_target_strategy());

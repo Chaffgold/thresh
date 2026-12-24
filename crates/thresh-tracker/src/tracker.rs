@@ -6,7 +6,6 @@ use nalgebra::{DMatrix, DVector};
 use thresh_association::gating::mahalanobis_squared;
 use thresh_association::hungarian::hungarian_assignment;
 use thresh_association::jpda::{JpdaTrack, jpda_associate_and_update};
-use thresh_association::mht::HypothesisTree;
 use thresh_core::detection::Detection3D;
 use thresh_core::ego::EgoMotion;
 use thresh_core::orbital::GravityModel;
@@ -167,7 +166,7 @@ use crate::cost_matrix::{build_track_cost_matrix_parallel, predict_all_parallel}
 
 use crate::heads::{HeadModel, HeadRegistry, TrackHead};
 use crate::lifecycle::update_lifecycle;
-use crate::mht::{validate_gate_and_noise, validate_parameters};
+use crate::mht::{Hypotheses, ScanModel, validate_gate_and_noise, validate_parameters};
 use crate::track::Track;
 
 /// Main multi-object tracker.
@@ -193,8 +192,9 @@ pub struct MultiObjectTracker {
     imm_filters: HashMap<usize, ImmFilter>,
     /// Next track key for the IMM filter map.
     next_imm_key: usize,
-    /// MHT hypothesis tree (only used when strategy is `Mht`).
-    mht_tree: Option<HypothesisTree>,
+    /// The hypothesis tree of an MHT tracker, from which `tracks` is
+    /// rebuilt after every scan. `None` under the other strategies.
+    hypotheses: Option<Hypotheses>,
     /// Accumulated NIS diagnostics from the single-model KF update path
     /// (`eval-consistency-metrics` design Decision 5). Private: read via
     /// [`Self::nis_stats`], cleared via [`Self::reset_nis_stats`].
@@ -244,7 +244,7 @@ impl MultiObjectTracker {
         gate_threshold: f64,
         strategy: AssociationStrategy,
     ) -> Self {
-        assert_valid_mht_construction(&strategy, measurement_noise_sigma, gate_threshold);
+        let hypotheses = checked_hypotheses(&strategy, measurement_noise_sigma, gate_threshold);
         let h = DMatrix::from_row_slice(
             3,
             6,
@@ -254,13 +254,6 @@ impl MultiObjectTracker {
             ],
         );
         let r = DMatrix::identity(3, 3) * (measurement_noise_sigma * measurement_noise_sigma);
-
-        let mht_tree = match &strategy {
-            AssociationStrategy::Mht { n_scan, k_best, .. } => {
-                Some(HypothesisTree::new(*k_best, *n_scan))
-            }
-            _ => None,
-        };
 
         Self {
             tracks: Vec::new(),
@@ -272,7 +265,7 @@ impl MultiObjectTracker {
             imm_config_factory: None,
             imm_filters: HashMap::new(),
             next_imm_key: 0,
-            mht_tree,
+            hypotheses,
             nis_stats: NisStats::default(),
             #[cfg(feature = "learned-imm")]
             learned_classifier_path: None,
@@ -350,7 +343,7 @@ impl MultiObjectTracker {
             imm_config_factory: Some(Box::new(config_factory)),
             imm_filters: HashMap::new(),
             next_imm_key: 0,
-            mht_tree: None,
+            hypotheses: None,
             nis_stats: NisStats::default(),
             #[cfg(feature = "learned-imm")]
             learned_classifier_path: None,
@@ -457,8 +450,24 @@ impl MultiObjectTracker {
         &self.association_strategy
     }
 
+    /// The hypothesis tree of an MHT tracker, for the tests of [`crate::mht`]
+    /// that look inside it.
+    #[cfg(test)]
+    pub(crate) fn hypotheses(&self) -> Option<&Hypotheses> {
+        self.hypotheses.as_ref()
+    }
+
     /// Run one tracking cycle: predict all tracks, associate with detections, update.
     pub fn step(&mut self, detections: &[DVector<f64>], dt: f64) {
+        if self.hypotheses.is_some() {
+            // The tree's detections name the class of the track they start.
+            let unclassed: Vec<(DVector<f64>, TargetClass)> = detections
+                .iter()
+                .map(|position| (position.clone(), TargetClass::Unknown))
+                .collect();
+            self.step_hypotheses(&unclassed, dt);
+            return;
+        }
         self.predict_all_tracks(dt);
         let (associated_tracks, associated_dets) = self.associate_and_update(detections);
         self.apply_lifecycle(&associated_tracks);
@@ -484,6 +493,9 @@ impl MultiObjectTracker {
             .filter(|(d, _)| d.len() >= 3)
             .map(|(d, class)| (DVector::from_column_slice(&[d[0], d[1], d[2]]), *class))
             .collect();
+        if self.step_hypotheses(&classed, dt) {
+            return;
+        }
         let positions: Vec<DVector<f64>> = classed.iter().map(|(d, _)| d.clone()).collect();
         self.predict_all_tracks(dt);
         let (associated_tracks, associated_dets) = self.associate_and_update(&positions);
@@ -526,6 +538,27 @@ impl MultiObjectTracker {
             })
             .collect();
         self.step_classed(&world, dt);
+    }
+
+    /// Runs one scan of an MHT tracker and returns `true`. Returns `false`,
+    /// having done nothing, under the other strategies.
+    ///
+    /// The scan goes to the hypothesis tree before any prediction: every
+    /// hypothesis predicts, updates and starts its own tracks, which the
+    /// shared track list of the other strategies cannot hold. `tracks`
+    /// becomes the tracks of the best hypothesis.
+    fn step_hypotheses(&mut self, detections: &[(DVector<f64>, TargetClass)], dt: f64) -> bool {
+        let Some(hypotheses) = &mut self.hypotheses else {
+            return false;
+        };
+        let model = ScanModel::new(
+            &self.heads,
+            &self.observation_matrix,
+            &self.measurement_noise,
+            dt,
+        );
+        self.tracks = hypotheses.step(&model, detections, self.gate_threshold);
+        true
     }
 
     /// Predict all alive tracks forward by `dt`.
@@ -640,21 +673,8 @@ impl MultiObjectTracker {
                     &mut associated_dets,
                 );
             }
-            AssociationStrategy::Mht {
-                detection_prob,
-                clutter_density,
-                ..
-            } => {
-                let p_d = *detection_prob;
-                let clutter = *clutter_density;
-                self.step_mht(
-                    detections,
-                    &alive,
-                    p_d,
-                    clutter,
-                    &mut associated_tracks,
-                    &mut associated_dets,
-                );
+            AssociationStrategy::Mht { .. } => {
+                unreachable!("an MHT tracker hands its scans to the hypothesis tree")
             }
             AssociationStrategy::Hungarian => {
                 self.step_hungarian(
@@ -689,7 +709,7 @@ impl MultiObjectTracker {
 
         // Per-track padded H (see [`observation_for_dim`]) so 7D
         // reentry tracks associate and update alongside 6D ones, matching
-        // the Hungarian and MHT paths.
+        // the Hungarian path.
         let observation_matrices: Vec<DMatrix<f64>> = alive
             .iter()
             .map(|&ti| self.observation_for_track(ti))
@@ -767,76 +787,6 @@ impl MultiObjectTracker {
                 }
             }
         }
-    }
-
-    /// MHT association and update path.
-    fn step_mht(
-        &mut self,
-        detections: &[DVector<f64>],
-        alive: &[usize],
-        p_d: f64,
-        clutter: f64,
-        associated_tracks: &mut [bool],
-        associated_dets: &mut [bool],
-    ) {
-        let is_imm = self.imm_config_factory.is_some();
-        let n_tracks = alive.len();
-        let n_dets = detections.len();
-
-        let likelihoods = self.build_mht_likelihoods(alive, detections, p_d);
-
-        let gate = clutter.ln();
-        let tree = self
-            .mht_tree
-            .get_or_insert_with(|| HypothesisTree::new(100, 3));
-        tree.expand(n_tracks, n_dets, &likelihoods, gate);
-        tree.prune_k_best();
-
-        let assignments = tree.consistent_track_assignments();
-
-        for (track_idx, det_idx) in &assignments {
-            if let Some(dj) = det_idx
-                && *track_idx < n_tracks
-                && *dj < n_dets
-            {
-                associated_tracks[*track_idx] = true;
-                associated_dets[*dj] = true;
-                let ti = alive[*track_idx];
-                self.apply_measurement_update(ti, &detections[*dj], is_imm);
-            }
-        }
-    }
-
-    /// Build MHT log-likelihood matrix from Mahalanobis distances.
-    fn build_mht_likelihoods(
-        &self,
-        alive: &[usize],
-        detections: &[DVector<f64>],
-        p_d: f64,
-    ) -> Vec<Vec<f64>> {
-        let r = &self.measurement_noise;
-        let n_dets = detections.len();
-        let n_tracks = alive.len();
-
-        let mut likelihoods = vec![vec![f64::NEG_INFINITY; n_dets]; n_tracks];
-        for (ai, &ti) in alive.iter().enumerate() {
-            let h = self.observation_for_track(ti);
-            let pred_z = &h * &self.tracks[ti].state;
-            let s = &h * &self.tracks[ti].covariance * h.transpose() + r;
-            for (dj, det) in detections.iter().enumerate() {
-                let d2 = mahalanobis_squared(det, &pred_z, &s);
-                if d2 <= self.gate_threshold {
-                    let m = det.nrows() as f64;
-                    let det_s = s.determinant();
-                    if det_s > 0.0 {
-                        let log_norm = -0.5 * (m * (2.0 * std::f64::consts::PI).ln() + det_s.ln());
-                        let log_exp = -0.5 * d2;
-                        likelihoods[ai][dj] = p_d.ln() + log_norm + log_exp;
-                    }
-                }
-            }
-        }
-        likelihoods
     }
 
     /// Hungarian association and update path.
@@ -989,14 +939,28 @@ impl MultiObjectTracker {
     /// therefore reports zero samples, which the benchmark gate treats as
     /// "statistic absent" (fail-loud when a bound is asserted), never as a
     /// silent pass.
+    ///
+    /// Under MHT the statistics follow the best hypothesis: they hold the
+    /// updates on its association history since the last reset. They can
+    /// therefore change by more than the newest scan's updates, and the
+    /// count can fall, when another hypothesis becomes the best one.
     pub fn nis_stats(&self) -> NisStats {
-        self.nis_stats
+        match &self.hypotheses {
+            Some(hypotheses) => hypotheses.nis_stats(self.observation_matrix.nrows()),
+            None => self.nis_stats,
+        }
     }
 
     /// Reset the accumulated NIS statistics to empty (e.g. between
     /// benchmark runs sharing one tracker instance).
+    ///
+    /// Under MHT, only updates of later scans count from here on, whichever
+    /// hypothesis becomes the best one.
     pub fn reset_nis_stats(&mut self) {
         self.nis_stats = NisStats::default();
+        if let Some(hypotheses) = &mut self.hypotheses {
+            hypotheses.reset_nis_stats();
+        }
     }
 
     /// Apply lifecycle updates to all alive tracks based on association results.
@@ -1111,16 +1075,24 @@ impl MultiObjectTracker {
     /// which takes the common state whatever the class (see
     /// [`Self::new_imm_position`], "Class heads"). Returns `false` when no
     /// live track has this `id`.
+    ///
+    /// Under MHT the change applies to the track in every hypothesis that
+    /// holds it, so it survives a change of the best hypothesis. A track
+    /// that is held but not reported at the moment is changed too, and
+    /// `false` means that no hypothesis holds the track.
     pub fn reclassify(&mut self, id: TrackId, new_class: TargetClass) -> bool {
         let head = self.heads.get(new_class).clone();
-        let Some(track) = self.tracks.iter_mut().find(|t| t.id == id && t.is_alive()) else {
-            return false;
-        };
-        track.class = new_class;
-        if track.imm_key.is_none() {
-            adapt_track_dimension(track, &head);
+        let reported = self.tracks.iter_mut().find(|t| t.id == id && t.is_alive());
+        let is_reported = reported.is_some();
+        if let Some(track) = reported {
+            set_class(track, new_class, &head);
         }
-        true
+        match &mut self.hypotheses {
+            // `tracks` is a copy of the best hypothesis and was changed
+            // above, so that it shows the new class before the next scan.
+            Some(hypotheses) => hypotheses.edit_track(id, |t| set_class(t, new_class, &head)),
+            None => is_reported,
+        }
     }
 
     /// Create a new track from a detection.
@@ -1177,25 +1149,45 @@ impl MultiObjectTracker {
     }
 }
 
-/// Refuses an invalid MHT configuration before any scan is processed.
-/// Hungarian and JPDA trackers are built from any arguments, as before.
+/// The empty hypothesis tree of a new MHT tracker, or `None` for the other
+/// strategies, whose trackers are built from any arguments, as before.
+///
+/// An invalid MHT configuration is refused here, before any scan is
+/// processed.
 ///
 /// # Panics
 ///
 /// Panics with the message of the failed check.
-fn assert_valid_mht_construction(
+fn checked_hypotheses(
     strategy: &AssociationStrategy,
     measurement_noise_sigma: f64,
     gate_threshold: f64,
-) {
-    if !matches!(strategy, AssociationStrategy::Mht { .. }) {
-        return;
-    }
-    let checked = strategy
-        .validate()
-        .and_then(|()| validate_gate_and_noise(gate_threshold, measurement_noise_sigma));
-    if let Err(message) = checked {
-        panic!("invalid MHT configuration: {message}");
+) -> Option<Hypotheses> {
+    let AssociationStrategy::Mht {
+        n_scan,
+        k_best,
+        detection_prob,
+        clutter_density,
+        birth_density,
+    } = *strategy
+    else {
+        return None;
+    };
+    // The strategy's own parameters are reported before the gate and the
+    // noise, whichever is invalid.
+    let gate_and_noise = validate_gate_and_noise(gate_threshold, measurement_noise_sigma);
+    let built = strategy.validate().and(gate_and_noise).and_then(|()| {
+        Hypotheses::new(
+            n_scan,
+            k_best,
+            detection_prob,
+            clutter_density,
+            birth_density,
+        )
+    });
+    match built {
+        Ok(hypotheses) => Some(hypotheses),
+        Err(message) => panic!("invalid MHT configuration: {message}"),
     }
 }
 
@@ -1407,6 +1399,15 @@ fn restrict_to_imm_common(
         cov.view((0, 0), (IMM_COMMON_DIM, IMM_COMMON_DIM))
             .into_owned(),
     )
+}
+
+/// Gives a track the class of `head`. A single-model track takes the head's
+/// state dimension as well; an IMM track keeps its bank's.
+fn set_class(track: &mut Track, class: TargetClass, head: &TrackHead) {
+    track.class = class;
+    if track.imm_key.is_none() {
+        adapt_track_dimension(track, head);
+    }
 }
 
 /// Resize a track's state/covariance to a new head's `state_dim` after
@@ -1732,77 +1733,6 @@ mod tests {
             tracker.association_strategy(),
             AssociationStrategy::Jpda { .. }
         ));
-    }
-
-    /// 7.9 Integration test: MHT on a dense clutter scenario maintains track
-    /// continuity through high false alarm rates.
-    ///
-    /// A single target moves linearly while 10 false alarms are injected per
-    /// frame. MHT should maintain at least one confirmed track near the true
-    /// target position.
-    #[test]
-    fn mht_dense_clutter_maintains_track() {
-        use rand::rngs::StdRng;
-        use rand::{Rng, SeedableRng};
-
-        // Use a tighter measurement noise and generous gate so the true
-        // target consistently gates while clutter (spread over a large
-        // volume) mostly falls outside.
-        let mut tracker = MultiObjectTracker::new_cv_position_with_strategy(
-            5.0,
-            50.0,
-            AssociationStrategy::Mht {
-                n_scan: 3,
-                k_best: 50,
-                detection_prob: 0.9,
-                clutter_density: 1e-6,
-                birth_density: 1e-7,
-            },
-        );
-
-        let mut rng = StdRng::seed_from_u64(42);
-
-        // Target moves linearly: starts at (100, 200, 50), velocity (5, 3, 0)
-        let mut target_x = 100.0_f64;
-        let mut target_y = 200.0_f64;
-        let target_z = 50.0_f64;
-
-        for _step in 0..40 {
-            target_x += 5.0;
-            target_y += 3.0;
-
-            let mut dets = vec![DVector::from_column_slice(&[target_x, target_y, target_z])];
-
-            // Add 10 clutter detections uniformly spread over a large surveillance volume.
-            // Because the volume is large (1000x1000x100 = 1e8 m^3), most clutter
-            // detections will be far from the target and will not gate.
-            for _ in 0..10 {
-                let cx: f64 = rng.random::<f64>() * 1000.0;
-                let cy: f64 = rng.random::<f64>() * 1000.0;
-                let cz: f64 = rng.random::<f64>() * 100.0;
-                dets.push(DVector::from_column_slice(&[cx, cy, cz]));
-            }
-
-            tracker.step(&dets, 1.0);
-        }
-
-        // MHT should maintain at least one confirmed track near the true target.
-        // We also accept alive (tentative or coasting) tracks as evidence of
-        // track maintenance, since the M-of-N confirmation window may be
-        // disrupted by occasional clutter-induced mis-associations.
-        let final_target = DVector::from_column_slice(&[target_x, target_y, target_z]);
-        let has_close_track = tracker.tracks.iter().filter(|t| t.is_alive()).any(|t| {
-            let pos = DVector::from_column_slice(&[t.state[0], t.state[2], t.state[4]]);
-            (pos - &final_target).norm() < 150.0
-        });
-        assert!(
-            has_close_track,
-            "MHT should maintain at least one alive track near the true target; \
-             alive={}, confirmed={}, total={}",
-            tracker.alive_count(),
-            tracker.confirmed_count(),
-            tracker.tracks.len()
-        );
     }
 
     /// 7.8 Integration test: JPDA on crossing tracks handles the crossing
