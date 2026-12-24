@@ -537,7 +537,7 @@ impl ConsistencyAccumulator {
     /// The averaged statistic (ANEES/ANIS); `None` while no samples have
     /// been pushed.
     pub fn mean(&self) -> Option<f64> {
-        (self.n > 0).then(|| self.sum / self.n as f64)
+        (self.n > 0).then_some(self.sum / self.n as f64)
     }
 
     /// Two-sided acceptance interval for [`mean`](Self::mean) at

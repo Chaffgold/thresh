@@ -7,6 +7,7 @@ selectable leaf-filter construction (`ImmLeafKind`), and the parity and scope
 guarantees for EKF/UKF/CKF-backed IMM banks.
 
 ## Requirements
+
 ### Requirement: LeafFilter trait
 
 `thresh-filter` MUST expose a `LeafFilter` trait capturing the predict/update contract plus state accessors **and mutators** — `x()`, `p()`, `set_x()`, `set_p()` — the IMM bank needs (the interaction step writes mixed state back into each leaf, so setters are mandatory, not optional). It MUST implement the trait for `ExtendedKalmanFilter`, `UnscentedKalmanFilter`, and `CubatureKalmanFilter`.
@@ -18,18 +19,6 @@ guarantees for EKF/UKF/CKF-backed IMM banks.
 **THEN** an EKF, a UKF, and a CKF instance each behave correctly through the trait object with no behavioural change versus calling their inherent methods directly
 
 **SHALL** be covered by a unit test exercising each concrete filter through `&dyn LeafFilter`.
-
-### Requirement: Selectable IMM leaf kind with EKF default
-
-The IMM bank MUST expose an `ImmLeafKind` (`Ekf` / `Ukf` / `Ckf`) that selects the leaf filter for every mode, chosen at construction via `ImmFilter::with_leaf_kind` and owned by the `ImmFilter` instance. `ImmFilter::new` MUST default to `Ekf`. `ImmConfig` and its `cv_ca` / `cv_ctrv` / `cv_ca_ctrv_ct` constructors MUST remain unchanged (see design.md Decision 3).
-
-#### Scenario: Existing callers are byte-for-byte unchanged
-
-**WHEN** an `ImmFilter` is built via `ImmFilter::new` from a config produced by `cv_ca`, `cv_ctrv`, or `cv_ca_ctrv_ct`
-
-**THEN** the leaf kind is `Ekf` and the bank produces results identical to the pre-refactor implementation, with `ImmConfig` and `ImmFilter::new` source-compatible (so `thresh-tracker` is untouched)
-
-**SHALL** be enforced by the existing `imm::tests` module passing with no behavioural or assertion edits — only the single mechanical `f.ekf.x/p` → `f.leaf.x()/p()` access update of design.md Decision 3 is permitted, which changes no assertion, input, or expected value.
 
 ### Requirement: CKF-leaf IMM behavioural parity
 
@@ -45,13 +34,36 @@ An IMM bank configured with CKF leaves MUST track a synthetic trajectory within 
 
 ### Requirement: No tracker-side selector and no new dependencies
 
-This change MUST NOT add a `thresh-tracker` filter-kind selector (none exists; out of scope) and MUST NOT add any new external crate to `thresh-filter`.
+`thresh-tracker` MUST NOT expose a selector for the IMM leaf-filter kind: the kind is chosen only through `ImmFilter::with_leaf_kind`. The leaf-filter kinds MUST be provided by `thresh-filter`'s existing runtime dependencies, so that supporting or selecting them adds no package to `Cargo.lock` and no runtime (non-dev) dependency to `thresh-filter`. A development-only dependency of `thresh-filter` on a package already in `Cargo.lock` is outside this requirement.
 
 #### Scenario: Dependency and scope boundary held
 
-**WHEN** the change is built and its diff reviewed
+**WHEN** a change to the IMM leaf filters or their selection is built and its diff reviewed
 
-**THEN** `Cargo.lock` gains no new third-party entries and `crates/thresh-tracker/` is untouched
+**THEN** `Cargo.lock` gains no new third-party entries, `thresh-filter` gains no runtime (non-dev) dependency, and `crates/thresh-tracker/` gains no leaf-kind selector
 
 **SHALL** be verified by inspecting the PR diff before merge.
 
+### Requirement: Selectable IMM leaf kind with source-compatible constructors
+
+The IMM bank MUST expose an `ImmLeafKind` (`Ekf` / `Ukf` / `Ckf`) that selects the leaf filter for every mode. The kind is chosen at construction via `ImmFilter::with_leaf_kind` and owned by the `ImmFilter` instance. `ImmFilter::new` MUST default to `Ekf`, and MUST produce results bit-identical to `ImmFilter::with_leaf_kind` with `ImmLeafKind::Ekf` on the same inputs.
+
+#### Scenario: Default leaf kind equals an explicit EKF leaf
+
+**WHEN** two banks are built from the same `cv_ca`, `cv_ctrv` or `cv_ca_ctrv_ct` configuration and initial estimate, one via `ImmFilter::new` and one via `ImmFilter::with_leaf_kind(.., ImmLeafKind::Ekf, ..)`, and run the same fixed sequence of predictions and measurement updates
+
+**THEN** both leaf kinds are `Ekf`, and every combined state, combined covariance and mode probability is bit-identical between the two banks
+
+**SHALL** be enforced by a unit test for each of the three presets.
+
+### Requirement: Source-compatible IMM configuration
+
+`ImmConfig`, its public fields, and its `cv_ca` / `cv_ctrv` / `cv_ca_ctrv_ct` constructors MUST keep their names, field types and parameter lists, so that existing call sites compile without source edits. The filtering behaviour of the bank and of its presets is specified by the `imm-estimation` capability, not by this requirement. The leaf-kind selector is not a field on `ImmConfig`; the reason is recorded in `openspec/changes/archive/2026-06-09-imm-pluggable-leaf-filter/design.md` Decision 3.
+
+#### Scenario: Existing call sites compile unchanged
+
+**WHEN** the workspace's existing call sites are compiled against the change: `ImmConfig` (including struct literals of its four fields), its preset constructors, `ImmFilter::new` and `ImmFilter::with_leaf_kind`
+
+**THEN** they compile without source edits
+
+**SHALL** be verified by building every workspace crate and test target with those call sites unmodified.
