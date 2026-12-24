@@ -4,10 +4,15 @@
 //! Each test names the scenario it covers in the `mht-tracking` or
 //! `track-management` spec. Scenes are deterministic: detections are either
 //! exact or drawn from a generator with a fixed seed.
+//!
+//! The two tests named `characterisation_*` are not requirements. They record
+//! how the tracker behaves in scenes at the edge of what one list of
+//! hypotheses can hold, and assert only what the documentation claims.
 
 use nalgebra::{DMatrix, DVector};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
+use rand_distr::{Distribution, Normal};
 use thresh_core::ego::{EgoMotion, EgoPose};
 use thresh_core::track::{TargetClass, TrackId, TrackState};
 use thresh_tracker::heads::TrackHead;
@@ -694,5 +699,161 @@ fn empty_first_scan_then_several_births_in_one_scan() {
     assert!(
         last.windows(2).all(|pair| pair[0].id.0 < pair[1].id.0),
         "the report is sorted by ID"
+    );
+}
+
+/// Number of targets in [`ten_targets_run`].
+const TEN: usize = 10;
+
+/// Ten targets of unknown class that appear together, `spacing` metres apart
+/// in a line, and fly at a common velocity for 40 scans. Detections have 5 m
+/// of noise from a fixed seed, every target is detected at every scan, and
+/// there is no clutter.
+///
+/// Returns, for each scan, how many targets have a confirmed track within
+/// half the spacing (at most [`FOLLOW_RADIUS_M`]).
+fn ten_targets_run(spacing: f64) -> Vec<usize> {
+    let mut rng = StdRng::seed_from_u64(42);
+    let noise = Normal::new(0.0, NOISE_SIGMA_M).expect("a valid deviation");
+    let truth = |target: usize, scan: usize| {
+        let t = scan as f64;
+        [spacing * target as f64 + 5.0 * t, 3.0 * t, 50.0]
+    };
+    let radius = (spacing / 2.0).min(FOLLOW_RADIUS_M);
+    let mut tracker = mht_tracker(clean_target_strategy());
+    (1..=40)
+        .map(|scan| {
+            let detections: Vec<_> = (0..TEN)
+                .map(|target| detection(truth(target, scan).map(|c| c + noise.sample(&mut rng))))
+                .collect();
+            tracker.step(&detections, 1.0);
+            let tracked = |target: &usize| {
+                tracker.tracks.iter().any(|track| {
+                    track.lifecycle == TrackState::Confirmed
+                        && position_error(track, truth(*target, scan)) < radius
+                })
+            };
+            (0..TEN).filter(tracked).count()
+        })
+        .collect()
+}
+
+/// Characterisation, not a requirement: ten targets that appear in the same
+/// scan.
+///
+/// One list of 50 hypotheses covers the whole scene, and ten uncertain
+/// births compete for it. The targets are therefore confirmed one after
+/// another over many scans, not all at scan 3 as a single target is. At
+/// 200 m they are all tracked in the end, which is all this test asserts.
+///
+/// At 20 m each detection also fits its neighbours' tracks, and the list is
+/// too short for the scene: only some of the ten are tracked after 40 scans.
+/// That result is printed and not asserted. `cargo test -- --nocapture`
+/// shows both.
+#[test]
+fn characterisation_ten_simultaneous_targets() {
+    let apart = ten_targets_run(200.0);
+    let all_confirmed = apart.iter().position(|&tracked| tracked == TEN);
+    println!(
+        "ten targets 200 m apart: all confirmed at scan {:?}; confirmed after each scan: {apart:?}",
+        all_confirmed.map(|index| index + 1)
+    );
+    assert_eq!(apart[39], TEN, "targets tracked after scan 40");
+
+    let close = ten_targets_run(20.0);
+    println!(
+        "ten targets 20 m apart: {} of {TEN} confirmed after scan 40; after each scan: {close:?}",
+        close[39]
+    );
+}
+
+/// Positions of the two crossing targets at a scan. They start 120 m apart
+/// and close at 8 m/s, so they meet at scan 15.
+fn crossing_positions(scan: usize) -> [[f64; 3]; 2] {
+    let t = scan as f64;
+    [[10.0 * t, 4.0 * t, 50.0], [10.0 * t, 120.0 - 4.0 * t, 50.0]]
+}
+
+/// 30 scans of the crossing targets, each detected with 5 m of noise at
+/// every scan, followed in each scan by 9 false alarms that are uniform over
+/// [-50, 350] × [-50, 170] × [0, 100] m. That box has 8.8e6 m³, so the false
+/// alarms have the density of the clean-target configuration, 1e-6 per m³.
+fn crossing_scene(seed: u64) -> Vec<Vec<DVector<f64>>> {
+    let mut rng = StdRng::seed_from_u64(seed);
+    let noise = Normal::new(0.0, NOISE_SIGMA_M).expect("a valid deviation");
+    (1..=30)
+        .map(|scan| {
+            let mut detections: Vec<_> = crossing_positions(scan)
+                .iter()
+                .map(|truth| detection(truth.map(|c| c + noise.sample(&mut rng))))
+                .collect();
+            for _ in 0..9 {
+                let x = -50.0 + 400.0 * rng.random::<f64>();
+                let y = -50.0 + 220.0 * rng.random::<f64>();
+                let z = 100.0 * rng.random::<f64>();
+                detections.push(detection([x, y, z]));
+            }
+            detections
+        })
+        .collect()
+}
+
+/// The IDs of the confirmed tracks nearest the two crossing targets, each
+/// within 25 m of its target.
+fn crossing_followers(report: &[Track], scan: usize) -> [Option<TrackId>; 2] {
+    crossing_positions(scan).map(|truth| {
+        report
+            .iter()
+            .filter(|track| track.lifecycle == TrackState::Confirmed)
+            .filter(|track| position_error(track, truth) < 25.0)
+            .min_by(|a, b| position_error(a, truth).total_cmp(&position_error(b, truth)))
+            .map(|track| track.id)
+    })
+}
+
+/// Whether the tracker follows both targets at scan 8, well before they
+/// meet, and follows each under the same ID at scan 30, well after.
+fn keeps_both_ids(mut tracker: MultiObjectTracker, scene: &[Vec<DVector<f64>>]) -> bool {
+    let reports = reports(&mut tracker, scene);
+    let before = crossing_followers(&reports[7], 8);
+    let after = crossing_followers(&reports[29], 30);
+    before.iter().all(Option::is_some) && before == after
+}
+
+/// Characterisation, not a requirement: two targets that cross in clutter,
+/// under multi-hypothesis tracking and under Hungarian association, on the
+/// same detections for 10 seeds.
+///
+/// Asserted is only that multi-hypothesis tracking keeps both IDs through the
+/// crossing in at least as many runs as Hungarian association. Both counts
+/// are printed (`cargo test -- --nocapture`). Multi-hypothesis tracking does
+/// not keep them in every run: while the targets are closer than the noise,
+/// the detections do not say which is which.
+#[test]
+fn characterisation_crossing_targets_in_clutter() {
+    let seeds = 1..=10_u64;
+    let mut mht_kept = Vec::new();
+    let mut hungarian_kept = Vec::new();
+    for seed in seeds {
+        let scene = crossing_scene(seed);
+        if keeps_both_ids(mht_tracker(clean_target_strategy()), &scene) {
+            mht_kept.push(seed);
+        }
+        let hungarian = MultiObjectTracker::new_cv_position(NOISE_SIGMA_M, GATE);
+        if keeps_both_ids(hungarian, &scene) {
+            hungarian_kept.push(seed);
+        }
+    }
+    println!(
+        "crossing in clutter, seeds 1 to 10: both IDs kept under MHT in {} runs (seeds \
+         {mht_kept:?}), under Hungarian in {} runs (seeds {hungarian_kept:?})",
+        mht_kept.len(),
+        hungarian_kept.len()
+    );
+    assert!(
+        mht_kept.len() >= hungarian_kept.len(),
+        "MHT kept both IDs in {} of 10 runs, Hungarian in {}",
+        mht_kept.len(),
+        hungarian_kept.len()
     );
 }
