@@ -41,8 +41,9 @@ pub(super) struct AssignmentProblem {
     /// Number of tracks the parent holds.
     pub(super) track_count: usize,
     /// For each detection, its feasible choices and what each adds to
-    /// `base_score`. Values must be finite. A false alarm must always be
-    /// among them, which makes every problem feasible.
+    /// `base_score`. Values must be finite, although their sum can overflow.
+    /// A false alarm must always be among them, which makes every problem
+    /// feasible.
     pub(super) options: Vec<Vec<(Choice, f64)>>,
 }
 
@@ -121,7 +122,9 @@ pub(super) fn best_children(
 ///
 /// `seeds` holds the best child of each parent that may have children, as
 /// [`best_children`] returns them. Without a limit, every child is returned.
-/// Solves at most one assignment per detection for each child returned.
+/// Solves at most one assignment per detection for each child returned. What
+/// that costs for a scan is described under "Limits" of
+/// [`MhtTree`](super::MhtTree).
 pub(super) fn k_best_children(
     problems: &[AssignmentProblem],
     seeds: Vec<Child>,
@@ -193,7 +196,8 @@ fn partition(
 }
 
 /// Best child that starts with the choices `prefix` and gives the detection
-/// after them none of `excluded`. `None` if there is no such child.
+/// after them none of `excluded`. `None` if there is no such child, or if its
+/// score is not finite.
 fn best_in_subset(
     problem: &AssignmentProblem,
     parent: usize,
@@ -205,8 +209,11 @@ fn best_in_subset(
     let columns = solver.solve(&open.costs)?;
     let mut choices = prefix.to_vec();
     choices.extend(open.choices(&columns));
-    Some(Child {
-        score: problem.score(&choices),
+    let score = problem.score(&choices);
+    // When the best sum overflows to minus infinity, no other child of the
+    // subset scores better, so the whole subset goes.
+    score.is_finite().then_some(Child {
+        score,
         parent,
         choices,
     })

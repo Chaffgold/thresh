@@ -85,13 +85,20 @@ pub trait TrackModel {
 
 /// Comparison of one detection with one predicted track.
 ///
-/// An assignment with a value that is not finite is infeasible.
+/// An assignment with a value that is not finite is infeasible. So is a set of
+/// assignments whose log densities add up to minus infinity.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Innovation {
     /// Squared Mahalanobis distance.
     pub d2: f64,
     /// Natural logarithm of the predicted measurement density at the
     /// detection, per unit volume of the measurement space.
+    ///
+    /// It must be the logarithm of an actual density. That can be a very large
+    /// negative number but never a very large positive one: densities up to
+    /// `f64::MAX` have logarithms below 710. The tree relies on this. With
+    /// values so large that their sum overflows to plus infinity, it loses
+    /// valid hypotheses and can be left with none.
     pub log_density: f64,
 }
 
@@ -145,6 +152,9 @@ pub struct MhtTreeConfig {
     /// followed by one hypothesis per detection that starts only that track,
     /// all with the same score. A smaller limit leaves some detections without
     /// a hypothesis that starts their track.
+    ///
+    /// The time per scan grows with this limit and steeply with the number of
+    /// detections, see [`MhtTree`].
     pub k_best: Option<NonZeroUsize>,
 }
 
@@ -295,12 +305,20 @@ impl<S> Leaf<S> {
 ///
 /// One list of hypotheses covers the whole scene. The ambiguities of unrelated
 /// tracks multiply and compete for the same `k_best` places.
+///
+/// The time per scan grows faster than the square of the number of detections
+/// M. Up to `k_best * M` assignment problems are solved, and each covers up to
+/// M detections with a cost for every track and every detection. The memory
+/// used during a scan grows with `k_best * M²`. Every detection counts, also
+/// clutter far from all tracks. When `λ_B < λ_FA`, the limit itself has to grow
+/// with M, see [`k_best`](MhtTreeConfig::k_best).
 #[derive(Debug)]
 pub struct MhtTree<S> {
     config: MhtTreeConfig,
     /// Number of scans processed.
     scan: usize,
-    /// Never empty, and ranked best first.
+    /// Ranked best first. Never empty, because the child that misses every
+    /// track and starts none always has a finite score.
     leaves: Vec<Leaf<S>>,
     solver: AssignmentSolver,
 }
@@ -363,8 +381,9 @@ impl<S> MhtTree<S> {
         committed
     }
 
-    /// Hypotheses kept after the last scan, best first. Never empty: before the
-    /// first scan it holds the initial hypothesis.
+    /// Hypotheses kept after the last scan, best first. Before the first scan
+    /// it holds the initial hypothesis. Never empty, provided the model keeps to
+    /// the range of [`Innovation::log_density`].
     pub fn leaves(&self) -> &[Leaf<S>] {
         &self.leaves
     }
@@ -683,6 +702,7 @@ mod tests {
         predictions: Cell<usize>,
         updates: Cell<usize>,
         misses: Cell<usize>,
+        births: Cell<usize>,
     }
 
     impl Default for Walk {
@@ -696,6 +716,7 @@ mod tests {
                 predictions: Cell::new(0),
                 updates: Cell::new(0),
                 misses: Cell::new(0),
+                births: Cell::new(0),
             }
         }
     }
@@ -754,12 +775,36 @@ mod tests {
         }
 
         fn birth(&self, z: &f64) -> Option<Scalar> {
+            increment(&self.births);
             let usable = z.is_finite() && self.unusable != Some(*z);
             usable.then(|| self.state(*z, self.measurement_variance, 0))
         }
 
         fn is_retired(&self, state: &Scalar) -> bool {
             state.coasted >= self.max_coasted
+        }
+    }
+
+    /// Gives every pair of a track and a detection the same comparison.
+    struct Constant(Innovation);
+
+    impl TrackModel for Constant {
+        type State = ();
+        type Prediction = ();
+        type Detection = ();
+
+        fn predict(&self, _: &()) {}
+
+        fn innovation(&self, _: &(), _: &()) -> Option<Innovation> {
+            Some(self.0)
+        }
+
+        fn update(&self, _: &(), _: &()) {}
+
+        fn miss(&self, _: &()) {}
+
+        fn birth(&self, _: &()) -> Option<()> {
+            Some(())
         }
     }
 
@@ -784,11 +829,11 @@ mod tests {
         }
     }
 
-    fn tree(config: MhtTreeConfig, initial: Vec<Scalar>) -> MhtTree<Scalar> {
+    fn tree<S>(config: MhtTreeConfig, initial: Vec<S>) -> MhtTree<S> {
         MhtTree::new(config, initial).expect("valid configuration")
     }
 
-    fn scores(tree: &MhtTree<Scalar>) -> Vec<f64> {
+    fn scores<S>(tree: &MhtTree<S>) -> Vec<f64> {
         tree.leaves().iter().map(Leaf::score).collect()
     }
 
@@ -899,6 +944,59 @@ mod tests {
     }
 
     #[test]
+    fn an_assignment_with_a_value_that_is_not_finite_is_infeasible() {
+        for (d2, log_density) in [
+            (f64::INFINITY, 0.0),
+            (f64::NAN, 0.0),
+            (1.0, f64::INFINITY),
+            (1.0, f64::NAN),
+            (1.0, f64::NEG_INFINITY),
+        ] {
+            for gate in [None, Some(f64::INFINITY)] {
+                let mut tree = tree(BASE, vec![()]);
+                tree.step(&Constant(Innovation { d2, log_density }), &[()], gate);
+                let scores = scores(&tree);
+                assert_eq!(scores.len(), 1, "{d2} {log_density}: {scores:?}");
+                assert_near(scores[0], 0.1_f64.ln());
+            }
+        }
+    }
+
+    #[test]
+    fn assignments_whose_sum_overflows_are_infeasible_together() {
+        // Each squared distance is about 1.7e308, so that two of the three
+        // assignments have a finite sum and all three do not. Of the 34
+        // children, 6 assign all three.
+        for gate in [None, Some(f64::INFINITY)] {
+            for k_best in [0, 50] {
+                let model = Walk::default();
+                let mut tree = tree(pruned(3, k_best, BASE), model.priors(&[(0.0, 0.0); 3]));
+                tree.step(&model, &[1.3e154; 3], gate);
+                let scores = scores(&tree);
+                assert_eq!(scores.len(), 28, "{scores:?}");
+                assert!(scores.iter().all(|score| score.is_finite()), "{scores:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn scores_that_overflow_over_several_scans_are_discarded() {
+        let model = Constant(Innovation {
+            d2: 1.0,
+            log_density: -8.45e307,
+        });
+        let mut tree = tree(BASE, vec![(); 3]);
+        // Histories with at most two assignments over all scans. In each scan
+        // there are 9 ways to make one assignment and 18 to make two.
+        for expected in [1 + 9 + 18, 1 + 2 * (9 + 18) + 81, 1 + 3 * (9 + 18) + 3 * 81] {
+            tree.step(&model, &[(); 3], None);
+            let scores = scores(&tree);
+            assert_eq!(scores.len(), expected);
+            assert!(scores.iter().all(|score| score.is_finite()), "{scores:?}");
+        }
+    }
+
+    #[test]
     fn an_innovation_covariance_that_is_not_positive_definite_is_infeasible() {
         let model = Walk::default();
         // The first track has S = -2.0 + 0.5 + 0.5.
@@ -935,7 +1033,14 @@ mod tests {
                 false_alarm_density,
                 ..BASE
             };
-            for (gate, hypotheses) in [(4.4, 1), (4.5, 2), (12.4, 2), (12.5, 3)] {
+            for (gate, hypotheses) in [
+                (4.4, 1),
+                (4.5, 2),
+                (12.4, 2),
+                (12.5, 3),
+                (f64::NAN, 1),
+                (-9.0, 1),
+            ] {
                 let model = Walk::default();
                 let mut tree = tree(config, model.priors(&[(0.0, 1.0), (8.0, 1.0)]));
                 tree.step(&model, &[3.0], Some(gate));
@@ -1024,6 +1129,49 @@ mod tests {
                 assert_near(tree.leaves()[0].score(), misses * miss);
             }
             assert_eq!(tree.leaves()[0].tracks().is_empty(), max_coasted == 2);
+        }
+    }
+
+    #[test]
+    fn a_track_that_is_retired_at_birth_never_enters_a_hypothesis() {
+        let model = Walk {
+            max_coasted: 0,
+            ..Walk::default()
+        };
+        let config = MhtTreeConfig {
+            birth_density: 0.02,
+            ..BASE
+        };
+        let mut tree = tree(config, vec![]);
+        tree.step(&model, &[1.0], None);
+        let key = TrackKey::Born {
+            scan: 1,
+            detection: 0,
+        };
+        let labels = tree.leaves().iter().map(|leaf| {
+            assert!(leaf.tracks().is_empty());
+            leaf.window()[0].unassigned[0].1
+        });
+        assert_eq!(
+            labels.collect::<Vec<_>>(),
+            [DetectionLabel::FalseAlarm, DetectionLabel::NewTrack(key)]
+        );
+    }
+
+    #[test]
+    fn hypotheses_share_the_state_of_a_birth() {
+        let config = MhtTreeConfig {
+            birth_density: 0.02,
+            ..BASE
+        };
+        let mut tree = tree(config, vec![]);
+        tree.step(&Walk::default(), &[0.0, 50.0], None);
+        for detection in 0..2 {
+            let key = TrackKey::Born { scan: 1, detection };
+            let tracks = tree.leaves().iter().flat_map(Leaf::tracks);
+            let states: Vec<_> = tracks.filter(|(k, _)| *k == key).collect();
+            assert_eq!(states.len(), 2, "with and without the other birth");
+            assert!(Rc::ptr_eq(&states[0].1, &states[1].1), "{key:?}");
         }
     }
 
@@ -1272,7 +1420,12 @@ mod tests {
             let states = current_states(&tree).len();
             let hypotheses = tree.leaves().len();
             let solved = tree.solver.solutions();
-            for counter in [&model.predictions, &model.updates, &model.misses] {
+            for counter in [
+                &model.predictions,
+                &model.updates,
+                &model.misses,
+                &model.births,
+            ] {
                 counter.set(0);
             }
 
@@ -1281,6 +1434,7 @@ mod tests {
             assert_eq!(model.predictions.get(), states);
             assert!(model.updates.get() <= states * detections.len());
             assert!(model.misses.get() <= states);
+            assert_eq!(model.births.get(), detections.len());
             let solved = tree.solver.solutions() - solved;
             assert!(solved <= hypotheses + K * detections.len(), "{solved}");
         }
