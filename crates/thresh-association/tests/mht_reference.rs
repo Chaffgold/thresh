@@ -1,9 +1,9 @@
-//! Exhaustive MHT reference for the committed C1–C6 fixtures.
+//! Exhaustive MHT reference for the committed C1–C6 and crossing fixtures.
 //!
 //! C1–C5, their declared models and their unpruned expected values come from
-//! design.md Decision 6 of the `resolve-stonesoup-mht-imm-claims` change. C6
-//! and the results of the N-scan rule come from Decision 10 of
-//! `rebuild-native-mht-hypothesis-history`. The declared models define only
+//! design.md Decision 6 of the `resolve-stonesoup-mht-imm-claims` change. C6,
+//! the crossing fixture and the results of the N-scan rule come from Decision
+//! 10 of `rebuild-native-mht-hypothesis-history`. The declared models define only
 //! these fixtures' expected values; they do not specify the production
 //! tracker's scoring, birth initialisation or gating, and nothing here
 //! exercises or asserts native output.
@@ -19,7 +19,12 @@
 //!   space, so it shares neither enumeration order nor arithmetic with the
 //!   oracle.
 //!
-//! `support/mht_n_scan.rs` replays the N-scan commit rule over either one.
+//! The crossing fixture has vector states, which the scalar oracle cannot
+//! represent. It has its own pair: the recursion in `support/mht_crossing.rs`
+//! with a gain-form filter per axis, and the label product with matrix
+//! prediction and an information-form update.
+//!
+//! `support/mht_n_scan.rs` replays the N-scan commit rule over any of them.
 //!
 //! # Provenance
 //!
@@ -37,8 +42,9 @@
 //! The N-scan results and C6 were produced for the design of the rebuild. A
 //! separate Python enumeration (2026-12-24) that prunes its live set after
 //! every scan, instead of replaying complete enumerations, matched every
-//! count, commitment and final score. It also supplied the C6 commitments at
-//! N = 1 and N = 2, which the design does not list.
+//! count, commitment and final score of C1–C6. It also supplied the C6
+//! commitments at N = 1 and N = 2, which the design does not list. The
+//! crossing fixture's first scan is checked in closed form.
 //!
 //! # What is asserted
 //!
@@ -66,9 +72,10 @@ mod support;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 
+use support::mht_crossing::{self, AxisState, PlanarFixture};
 use support::mht_fixtures::{
     c1_deferred_resolution, c2_two_target_confirmation, c3_recent_agreement,
-    c4_birth_across_a_miss, c5_empty_final_scan, c6_five_scans,
+    c4_birth_across_a_miss, c5_empty_final_scan, c6_five_scans, crossing,
 };
 use support::mht_n_scan::{Leaf, Retained, oracle_leaves, replay_n_scan, truncated_enumerations};
 use support::mht_oracle::{self, DetectionLabel, Fixture, Hypothesis, ScanRecord, TrackEvent};
@@ -85,8 +92,9 @@ const TIE_TOLERANCE: f64 = 1e-9;
 const HYPOTHESIS_BOUND: usize = 100_000;
 
 /// Every file of the support module, by name.
-const SUPPORT_SOURCES: [(&str, &str); 4] = [
+const SUPPORT_SOURCES: [(&str, &str); 5] = [
     ("mod.rs", include_str!("support/mod.rs")),
+    ("mht_crossing.rs", include_str!("support/mht_crossing.rs")),
     ("mht_fixtures.rs", include_str!("support/mht_fixtures.rs")),
     ("mht_n_scan.rs", include_str!("support/mht_n_scan.rs")),
     ("mht_oracle.rs", include_str!("support/mht_oracle.rs")),
@@ -1379,6 +1387,315 @@ fn n_scan_rule_replay_follows_a_hand_worked_case() {
     assert_eq!(steps[2].best.key, "b / q / x");
     let margins: Vec<Option<f64>> = steps.iter().map(|step| step.margin).collect();
     assert_eq!(margins, [None, Some(1.0), Some(3.0)]);
+}
+
+// ---------------------------------------------------------------------------
+// Crossing fixture: vector states
+// ---------------------------------------------------------------------------
+
+type Matrix = [[f64; 2]; 2];
+
+/// One axis of a track in the second enumeration, as a plain mean vector and
+/// covariance matrix over `(position, velocity)`.
+#[derive(Clone, Copy, Debug)]
+struct MatrixAxis {
+    mean: [f64; 2],
+    covariance: Matrix,
+}
+
+fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
+    let entry = |i: usize, j: usize| a[i][0] * b[0][j] + a[i][1] * b[1][j];
+    [[entry(0, 0), entry(0, 1)], [entry(1, 0), entry(1, 1)]]
+}
+
+fn apply(a: &Matrix, x: &[f64; 2]) -> [f64; 2] {
+    a.map(|row| row[0] * x[0] + row[1] * x[1])
+}
+
+fn inverse(a: &Matrix) -> Matrix {
+    let determinant = a[0][0] * a[1][1] - a[0][1] * a[1][0];
+    [
+        [a[1][1] / determinant, -a[0][1] / determinant],
+        [-a[1][0] / determinant, a[0][0] / determinant],
+    ]
+}
+
+/// `F m` and `F P Fᵀ + q [[1/3, 1/2], [1/2, 1]]`.
+fn matrix_predict(axis: &MatrixAxis, q: f64) -> MatrixAxis {
+    const F: Matrix = [[1.0, 1.0], [0.0, 1.0]];
+    const F_TRANSPOSED: Matrix = [[1.0, 0.0], [1.0, 1.0]];
+    let mut covariance = multiply(&multiply(&F, &axis.covariance), &F_TRANSPOSED);
+    covariance[0][0] += q / 3.0;
+    covariance[0][1] += q / 2.0;
+    covariance[1][0] += q / 2.0;
+    covariance[1][1] += q;
+    MatrixAxis {
+        mean: apply(&F, &axis.mean),
+        covariance,
+    }
+}
+
+/// The update in information form: the measurement adds `1/r` to the
+/// position entry of `P⁻¹` and `z/r` to the information vector.
+fn matrix_update(axis: &MatrixAxis, z: f64, r: f64) -> MatrixAxis {
+    let mut information = inverse(&axis.covariance);
+    let mut vector = apply(&information, &axis.mean);
+    information[0][0] += 1.0 / r;
+    vector[0] += z / r;
+    let covariance = inverse(&information);
+    MatrixAxis {
+        mean: apply(&covariance, &vector),
+        covariance,
+    }
+}
+
+/// A partial history of the planar label-product enumeration.
+#[derive(Clone, Debug)]
+struct PlanarBranch {
+    tracks: Vec<[MatrixAxis; 2]>,
+    scans: Vec<ScanLabels>,
+    scan_scores: Vec<f64>,
+}
+
+fn planar_root(fixture: &PlanarFixture) -> PlanarBranch {
+    let covariance = [
+        [fixture.prior_position_variance, 0.0],
+        [0.0, fixture.prior_velocity_variance],
+    ];
+    let tracks = fixture.priors.iter().map(|prior| {
+        [0, 1].map(|axis| MatrixAxis {
+            mean: [prior.position[axis], prior.velocity[axis]],
+            covariance,
+        })
+    });
+    PlanarBranch {
+        tracks: tracks.collect(),
+        scans: Vec::new(),
+        scan_scores: Vec::new(),
+    }
+}
+
+/// Every history of a planar fixture, from the per-detection label product.
+fn enumerate_planar_by_detection_labels(fixture: &PlanarFixture) -> Vec<Leaf> {
+    let mut branches = vec![planar_root(fixture)];
+    for detections in &fixture.scans {
+        branches = branches
+            .iter()
+            .flat_map(|branch| advance_planar_branch(branch, detections, fixture))
+            .collect();
+    }
+    let finish = |branch: &PlanarBranch| Leaf {
+        key: key_history(&branch.scans),
+        scan_scores: branch.scan_scores.clone(),
+        // Summed last scan first, as in `finish_branch`.
+        score: branch.scan_scores.iter().rev().sum(),
+    };
+    branches.iter().map(finish).collect()
+}
+
+fn advance_planar_branch(
+    branch: &PlanarBranch,
+    detections: &[[f64; 2]],
+    fixture: &PlanarFixture,
+) -> Vec<PlanarBranch> {
+    let predicted: Vec<[MatrixAxis; 2]> = branch
+        .tracks
+        .iter()
+        .map(|axes| axes.map(|axis| matrix_predict(&axis, fixture.process_intensity)))
+        .collect();
+    label_product(predicted.len(), detections.len(), false)
+        .into_iter()
+        .filter(|labels| tracks_are_exclusive(labels))
+        .map(|labels| planar_child(branch, &predicted, labels, detections, fixture))
+        .collect()
+}
+
+fn planar_child(
+    parent: &PlanarBranch,
+    predicted: &[[MatrixAxis; 2]],
+    labels: Vec<Label>,
+    detections: &[[f64; 2]],
+    fixture: &PlanarFixture,
+) -> PlanarBranch {
+    let r = fixture.measurement_variance;
+    let gain = fixture.detection_probability.ln() - fixture.false_alarm_density.ln();
+    let mut child = parent.clone();
+    child.tracks = predicted.to_vec();
+    let mut score = 0.0;
+    let mut missed = predicted.len();
+    for (label, z) in labels.iter().zip(detections) {
+        let Label::Track(track) = *label else {
+            continue;
+        };
+        missed -= 1;
+        score += gain;
+        for (axis, &component) in child.tracks[track].iter_mut().zip(z) {
+            score += log_gaussian(component - axis.mean[0], axis.covariance[0][0] + r);
+            *axis = matrix_update(axis, component, r);
+        }
+    }
+    score += missed as f64 * (1.0 - fixture.detection_probability).ln();
+    child.scan_scores.push(score);
+    child.scans.push(ScanLabels {
+        names: fixture.priors.iter().map(|p| p.name.to_string()).collect(),
+        labels,
+    });
+    child
+}
+
+const CROSSING_LEAVES: usize = 15_379;
+const CROSSING_BEST: f64 = 21.266217728563273;
+const CROSSING_GAP: f64 = 0.45454594295229356;
+
+/// Both enumerations of the first scans of the crossing fixture, labelled.
+fn both_crossing_enumerations() -> [(&'static str, Vec<Vec<Leaf>>); 2] {
+    let fixture = crossing();
+    let scans = fixture.scans.len();
+    [
+        (
+            "per-track recursion",
+            truncated_enumerations(scans, |n| mht_crossing::enumerate(&fixture.truncated(n))),
+        ),
+        (
+            "per-detection label product",
+            truncated_enumerations(scans, |n| {
+                enumerate_planar_by_detection_labels(&fixture.truncated(n))
+            }),
+        ),
+    ]
+}
+
+#[test]
+fn crossing_enumeration_orders_agree_on_histories_and_scores() {
+    let [(_, recursion), (_, labels)] = both_crossing_enumerations();
+    let mut worst: f64 = 0.0;
+    for (scan, (a, b)) in recursion.iter().zip(&labels).enumerate() {
+        worst = worst.max(order_residual(
+            a,
+            b,
+            &format!("crossing, scan {}", scan + 1),
+        ));
+    }
+    assert!(worst <= ORDER_TOLERANCE, "orders differ by {worst:e}");
+    println!("maximum residual between crossing enumeration orders: {worst:e}");
+}
+
+#[test]
+fn crossing_counts_best_score_and_gap_match_committed_values() {
+    for (order, truncated) in both_crossing_enumerations() {
+        let counts: Vec<usize> = truncated.iter().map(Vec::len).collect();
+        assert_eq!(counts, [13, 169, 1183, CROSSING_LEAVES], "{order}");
+        let leaves = ranked(truncated.into_iter().next_back().unwrap_or_default());
+        assert_close(leaves[0].score, CROSSING_BEST, order);
+        assert_close(leaves[0].score - leaves[1].score, CROSSING_GAP, order);
+    }
+    const { assert!(CROSSING_LEAVES <= HYPOTHESIS_BOUND) };
+}
+
+#[test]
+fn crossing_n_scan_rule_keeps_committed_counts_and_the_unpruned_best_history() {
+    let cases: [(Option<usize>, [usize; 4]); 4] = [
+        (None, [13, 169, 1183, 15_379]),
+        (Some(3), [13, 169, 1183, 1183]),
+        (Some(2), [13, 169, 91, 91]),
+        (Some(1), [13, 13, 7, 13]),
+    ];
+    for (order, truncated) in both_crossing_enumerations() {
+        let unpruned = best_key(&truncated[3]);
+        for (depth, counts) in cases {
+            let steps = replay_n_scan(&truncated, depth);
+            assert_eq!(kept_counts(&steps), counts, "{order} at N = {depth:?}");
+            let last = &steps[3];
+            assert_eq!(last.best.key, unpruned, "{order} at N = {depth:?}");
+            assert_close(last.best.score, CROSSING_BEST, order);
+            // As for the scalar fixtures, no commitment may rest on a tie.
+            for step in &steps {
+                assert!(step.margin.is_none_or(|margin| margin > 1e-3), "{order}");
+            }
+        }
+    }
+}
+
+fn best_key(leaves: &[Leaf]) -> String {
+    ranked(leaves.to_vec()).remove(0).key
+}
+
+/// The first scan by hand. Each axis predicts to `P⁻_pp = 1 + 1/4 + 1/60`,
+/// so `S = 91/60`. A predicts to (1, 1) and B to (1, 3), and they take
+/// (1.2, 0.9) and (0.9, 3.1).
+#[test]
+fn crossing_first_scan_score_matches_closed_form() {
+    let s = 91.0 / 60.0;
+    let squared_residuals = 0.2_f64.powi(2) + 3.0 * 0.1_f64.powi(2);
+    let expected =
+        2.0 * (0.9_f64 / 0.01).ln() - squared_residuals / (2.0 * s) - 2.0 * (2.0 * PI * s).ln();
+    for (order, truncated) in both_crossing_enumerations() {
+        let direct = truncated[0]
+            .iter()
+            .find(|leaf| leaf.key == "A z0, B z1, z2 FA")
+            .expect("both tracks can be detected");
+        assert_close(direct.score, expected, order);
+    }
+}
+
+#[test]
+fn crossing_axis_filters_match_a_hand_worked_cycle() {
+    let prior = AxisState {
+        position: 0.0,
+        velocity: 1.0,
+        position_variance: 1.0,
+        covariance: 0.0,
+        velocity_variance: 0.25,
+    };
+    // With q = 3/4: P⁻ = [[1.5, 0.625], [0.625, 1]]. With r = 1: S = 2.5 and
+    // K = (0.6, 0.25), so z = 2 moves the mean from (1, 1) to (1.6, 1.25).
+    let expected = AxisState {
+        position: 1.6,
+        velocity: 1.25,
+        position_variance: 0.6,
+        covariance: 0.25,
+        velocity_variance: 0.84375,
+    };
+    let gain_form = prior.predict(0.75).update(2.0, 1.0);
+    let matrix = MatrixAxis {
+        mean: [0.0, 1.0],
+        covariance: [[1.0, 0.0], [0.0, 0.25]],
+    };
+    let information_form = matrix_update(&matrix_predict(&matrix, 0.75), 2.0, 1.0);
+    let pairs = [
+        (
+            gain_form.position,
+            information_form.mean[0],
+            expected.position,
+        ),
+        (
+            gain_form.velocity,
+            information_form.mean[1],
+            expected.velocity,
+        ),
+        (
+            gain_form.position_variance,
+            information_form.covariance[0][0],
+            expected.position_variance,
+        ),
+        (
+            gain_form.covariance,
+            information_form.covariance[0][1],
+            expected.covariance,
+        ),
+        (
+            gain_form.velocity_variance,
+            information_form.covariance[1][1],
+            expected.velocity_variance,
+        ),
+    ];
+    for (gain, information, value) in pairs {
+        assert!((gain - value).abs() <= 1e-14, "{gain} against {value}");
+        assert!(
+            (information - value).abs() <= 1e-14,
+            "{information} against {value}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -1,9 +1,10 @@
 //! The committed fixtures of the exhaustive MHT reference.
 //!
 //! C1–C5 come from design.md Decision 6 of the
-//! `resolve-stonesoup-mht-imm-claims` change. C6 comes from
-//! Decision 10 of `rebuild-native-mht-hypothesis-history`.
+//! `resolve-stonesoup-mht-imm-claims` change. C6 and the crossing fixture
+//! come from Decision 10 of `rebuild-native-mht-hypothesis-history`.
 
+use super::mht_crossing::{PlanarFixture, PlanarPrior};
 use super::mht_oracle::{Fixture, Prior};
 
 const DETECTION_PROBABILITY: f64 = 0.9;
@@ -87,4 +88,36 @@ pub fn c6_five_scans() -> Fixture {
         &[&[2.1], &[3.0], &[5.0], &[4.4], &[0.3]],
         None,
     )
+}
+
+/// Two tracks whose paths cross at scan 2, with one detection
+/// more than there are tracks in three of the four scans.
+pub fn crossing() -> PlanarFixture {
+    PlanarFixture {
+        name: "crossing",
+        priors: vec![
+            PlanarPrior {
+                name: "A",
+                position: [0.0, 0.0],
+                velocity: [1.0, 1.0],
+            },
+            PlanarPrior {
+                name: "B",
+                position: [0.0, 4.0],
+                velocity: [1.0, -1.0],
+            },
+        ],
+        prior_position_variance: 1.0,
+        prior_velocity_variance: 0.25,
+        process_intensity: 0.05,
+        measurement_variance: 0.25,
+        detection_probability: 0.9,
+        false_alarm_density: 0.01,
+        scans: vec![
+            vec![[1.2, 0.9], [0.9, 3.1], [2.5, 2.2]],
+            vec![[2.3, 1.9], [1.8, 2.2], [2.6, 2.8]],
+            vec![[3.1, 2.7], [3.4, 1.5]],
+            vec![[4.2, 3.9], [3.9, 0.3], [6.0, 6.0]],
+        ],
+    }
 }

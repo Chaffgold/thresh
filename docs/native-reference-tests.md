@@ -8,14 +8,15 @@ exact-name gate.
 
 | Package | Test target | Required tests | What it verifies |
 |---|---|---|---|
-| `thresh-association` | `mht_reference` | 39 | `mht-tracking` "Exhaustive reference verification": a std-only exhaustive enumerator of global association hypotheses (C1–C6 fixtures), checked against a second enumeration order and hand-derived anchors. It also replays the N-scan commit rule over both enumerations and pins the kept counts, committed decisions and final best scores. |
+| `thresh-association` | `mht_reference` | 44 | `mht-tracking` "Exhaustive reference verification": a std-only exhaustive enumerator of global association hypotheses (scalar fixtures C1–C6 and a planar crossing fixture with constant-velocity states), checked against a second enumeration order and hand-derived anchors. It also replays the "N-scan pruning" rule over both enumerations and pins the kept counts and final best scores, and for C1–C6 the committed decisions. It asserts no native output. |
 | `thresh-filter` | `imm_reference` | 85 | `imm-estimation`: exact-rational and given-likelihood cases, an independent nalgebra-only oracle (mixing, carried components, exclusion, posterior, floor, prediction and coasting, numerical failures), native conformance on configurations that depend on no unspecified policy, native property tests of the preset turn modes, and configuration validation. |
 | `thresh-filter` | `imm_current_policy` | 7 | Current-policy characterisation (`current_policy_*`) of policies `imm-estimation` leaves unspecified: the transition matrix's elapsed-time dependence, shared components, low-speed CTRV and the `cv_ctrv` turn response. Not cited as verification. |
 | `thresh-filter` | `imm_maneuvering_criterion` | 20 | Current-policy characterisation: the preregistered maneuvering criterion, run with its values unchanged, with its measured verdicts pinned (`current_policy_maneuvering_*`) and its harness self-tested (`harness_*`). Not a requirement. |
-| **Total** | | **151** | |
+| **Total** | | **156** | |
 
 The references share no code with the production code they check: each oracle
-source is scanned by an `include_str!` test that rejects any `thresh_` path.
+source, including every file of the MHT support module, is scanned by an
+`include_str!` test that rejects any `thresh_` path.
 Neither reference certifies native MHT conformance; see the `mht-tracking`
 scenario "Reference evidence is not native conformance".
 
