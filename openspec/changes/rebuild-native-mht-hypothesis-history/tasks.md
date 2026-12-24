@@ -73,11 +73,11 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
 
 ## 7. PR 2b: switch MHT to the new tree
 
-- [ ] 7.1 Add the private module `crates/thresh-tracker/src/mht.rs` with the tracker's `TrackModel`: Cholesky-based innovation, births with measurement-noise covariance on measured components, lifecycle through `update_lifecycle`, retirement on Deleted, `history` cleared in tree states, and the NIS value of the last counted update in the state. The module has no caller until 7.3, so declare it with a commented `#[allow(dead_code)]`. **Verify:** `cargo clippy -p thresh-tracker --all-targets -- -D warnings` passes, and `cargo test -p thresh-tracker --lib mht::` passes unit tests for:
+- [x] 7.1 Add the private module `crates/thresh-tracker/src/mht.rs` with the tracker's `TrackModel`: Cholesky-based innovation, births with measurement-noise covariance on measured components, lifecycle through `update_lifecycle`, retirement on Deleted, `history` cleared in tree states, and the NIS value of the last counted update in the state. The module has no caller until 7.3, so declare it with a commented `#[allow(dead_code)]`. **Verify:** `cargo clippy -p thresh-tracker --all-targets -- -D warnings` passes, and `cargo test -p thresh-tracker --lib mht::` passes unit tests for:
   - birth covariance under MHT for the Unknown, Ballistic (7-D) and Orbital heads, and unchanged Hungarian births;
   - a non-finite detection giving no birth and no assignment;
   - an innovation covariance that is not positive definite being infeasible, without a panic.
-- [ ] 7.2 Change the public API:
+- [x] 7.2 Change the public API:
   - add `birth_density` to `AssociationStrategy::Mht`;
   - add `AssociationStrategy::validate()` and the documented panic in `new_cv_position_with_strategy`;
   - in that constructor, check the gate and the measurement noise when the strategy is MHT (design Decision 9). Hungarian and JPDA construction does not change;
