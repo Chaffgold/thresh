@@ -359,8 +359,9 @@ impl<'a> OpenProblem<'a> {
 /// that the absolute values in one that reaches its bound add up to at most five
 /// times as much; a lower child has more room below the bound than it can gain
 /// by rounding. Together the errors stay below
-/// `4 * terms * EPSILON * magnitude`, and the margin is twice that. If the sums
-/// overflow, the bound is infinite or NaN and excludes nothing.
+/// `4 * terms * EPSILON * magnitude`, and the margin is twice that. Sums that
+/// overflow say nothing about a part, so a bound that is not finite is given as
+/// plus infinity and excludes nothing.
 struct ScoreBounds<'a> {
     prices: &'a [f64],
     /// Surplus of each detection from the first undecided one on.
@@ -398,7 +399,13 @@ impl<'a> ScoreBounds<'a> {
         let surplus = part.surplus(part.decided, self.prices)?;
         let bound = self.total - self.surplus[part.decided - self.first] + surplus;
         let margin = 8.0 * self.terms * f64::EPSILON * (self.magnitude + surplus.abs());
-        Some(bound + margin)
+        // An infinite margin usually turns an overflowed bound into a NaN,
+        // which the queue admits. This does not rely on it.
+        Some(if bound.is_finite() {
+            bound + margin
+        } else {
+            f64::INFINITY
+        })
     }
 }
 
@@ -999,6 +1006,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A bound whose sums overflowed must keep its part, whatever the margin.
+    #[test]
+    fn a_bound_that_is_not_finite_excludes_nothing() {
+        let scan = Scan {
+            births: vec![Some(1.0)],
+            parents: vec![Parent {
+                base_score: 0.0,
+                track_count: 0,
+                tracks: vec![Vec::new()],
+            }],
+        };
+        let problems = scan.problems();
+        let part = OpenProblem::new(&problems[0]);
+        let bound = |total: f64| {
+            let bounds = ScoreBounds {
+                prices: &[],
+                surplus: vec![1.0],
+                first: 0,
+                total,
+                terms: 3.0,
+                magnitude: 1.0,
+            };
+            bounds.highest_score(&part).expect("the part has a child")
+        };
+        for total in [f64::NEG_INFINITY, f64::INFINITY, f64::NAN] {
+            assert_eq!(bound(total), f64::INFINITY, "total {total}");
+        }
+        assert!((bound(1.0) - 1.0).abs() < 1e-12, "{}", bound(1.0));
     }
 
     /// The bound must not only be valid but also do its work.
