@@ -20,3 +20,7 @@ harness = false
 [[bench]]
 name = "mahalanobis"
 harness = false
+
+[[bench]]
+name = "mht"
+harness = false
