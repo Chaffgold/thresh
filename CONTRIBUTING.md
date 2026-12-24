@@ -44,13 +44,13 @@ cargo clippy -p thresh-synth --features rcs-compute --all-targets -- -D warnings
 
 ### OpenSpec
 
-Design specs live in `openspec/`. CI uses **OpenSpec 2.4.1** on Node 22.
+Design specs live in `openspec/`. CI uses **OpenSpec 2.4.2** on Node 22.
 Install the matching version (Node >=22.20.0 is required) and verify it before
 validating; do not use a floating `@latest` for reproducibility:
 
 ```sh
-npm install -g @fission-ai/openspec@2.4.1
-openspec --version # must report 2.4.1
+npm install -g @fission-ai/openspec@2.4.2
+openspec --version # must report 2.4.2
 ```
 
 Run all three checks from the repository root before committing. `--all` does
