@@ -33,6 +33,11 @@ use thresh_filter::traits::{LinearModel, MotionModel};
 /// gate can get away with.
 const NIS_WARMUP_UPDATES: usize = 2;
 
+/// Dimension of the IMM bank's common state `[x, vx, y, vy, z, vz]`: the
+/// space every [`ImmFilter`] is seeded, mixed and read in, whatever the
+/// native dimensions of its modes.
+const IMM_COMMON_DIM: usize = 6;
+
 /// Snapshot of the tracker's accumulated single-model KF NIS (normalized
 /// innovation squared) statistics.
 ///
@@ -228,6 +233,26 @@ impl MultiObjectTracker {
     /// `ImmConfig`. Each track maintains its own `ImmFilter` bank.
     /// Association and lifecycle logic are shared with the single-model path.
     ///
+    /// # Class heads
+    ///
+    /// The bank is seeded, mixed and read in the common state
+    /// `[x, vx, y, vy, z, vz]`, so every track carries that 6D state,
+    /// whatever its class. A new track takes its class head's birth state
+    /// and covariance restricted to those six components. The head also
+    /// supplies the confirmation and deletion policies, but its motion model
+    /// is not run: the bank's models are.
+    ///
+    /// A head component beyond the common state, such as the ballistic
+    /// head's β, is therefore not carried by the track. A ballistic track
+    /// keeps the head's wide position and velocity prior and is followed by
+    /// the bank's modes; no stock bank models drag or gravity. Through
+    /// reentry a stock bank therefore lags the target by hundreds of metres,
+    /// and its reported covariance does not cover that error, so gating or
+    /// fusion that trusts the covariance is misled there. To run reentry
+    /// dynamics, give the bank a reentry mode through
+    /// [`Reentry7Mapping`](thresh_filter::imm::Reentry7Mapping), which
+    /// starts β from the mapping's own prior.
+    ///
     /// # Panics
     ///
     /// Panics if a configuration returned by `config_factory` fails
@@ -236,6 +261,10 @@ impl MultiObjectTracker {
     /// is born. The panic message carries the validation error. Callers must
     /// ensure that every factory result is valid; a factory that builds each
     /// configuration from the same validated parameters is one way to do so.
+    ///
+    /// A step panics when it births a track of a class whose head has fewer
+    /// than six state components: such a head cannot seed the bank. The
+    /// message names the class.
     pub fn new_imm_position(
         config_factory: impl Fn() -> ImmConfig + 'static,
         measurement_noise_sigma: f64,
@@ -285,6 +314,9 @@ impl MultiObjectTracker {
     /// before that (and on any classifier error) it falls back to the analytic
     /// update. The classifier is trained for the 4-model `cv_ca_ctrv_ct` bank,
     /// so `config_factory` MUST produce a 4-model config.
+    ///
+    /// Tracks are born as in [`Self::new_imm_position`] ("Class heads"): in
+    /// the bank's common 6D state, whatever their class.
     ///
     /// Note: each track loads its own classifier session from `onnx_path`
     /// (the adapter is not shared), which is fine for the small target counts in
@@ -353,7 +385,9 @@ impl MultiObjectTracker {
     /// Identical to [`Self::step`], except unassigned detections birth tracks
     /// with their own [`TargetClass`] instead of [`TargetClass::Unknown`], so
     /// the class-specific head (motion priors, confirmation/deletion policy)
-    /// applies from birth. Detections are world-frame positions `[x, y, z]`:
+    /// applies from birth. In an IMM tracker the head supplies the birth
+    /// prior and the policies only (see [`Self::new_imm_position`], "Class
+    /// heads"). Detections are world-frame positions `[x, y, z]`:
     /// longer vectors (e.g. a 6D LiDAR position+velocity from
     /// `Measurement::to_vector`) are truncated to their leading position, and
     /// sub-3D entries (no Cartesian position) are skipped — both would
@@ -1016,8 +1050,11 @@ impl MultiObjectTracker {
     /// design Decisions 4/6, `orbital-ballistic-filter-models`).
     ///
     /// IMM-mode tracks keep their bank's state shape (the bank owns the
-    /// common 6D space); only the class tag changes for them. Returns
-    /// `false` when no live track has this `id`.
+    /// common 6D space); only the class tag changes for them, and with it
+    /// the confirmation and deletion policies. This matches their birth,
+    /// which takes the common state whatever the class (see
+    /// [`Self::new_imm_position`], "Class heads"). Returns `false` when no
+    /// live track has this `id`.
     pub fn reclassify(&mut self, id: TrackId, new_class: TargetClass) -> bool {
         let head = self.heads.get(new_class).clone();
         let Some(track) = self.tracks.iter_mut().find(|t| t.id == id && t.is_alive()) else {
@@ -1034,8 +1071,13 @@ impl MultiObjectTracker {
     fn birth_track(&mut self, detection: &DVector<f64>, class: TargetClass) {
         let head = self.heads.get(class).clone();
         let h = self.observation_for_dim(head.state_dim);
-        let state = birth_state(detection, &head, &h);
-        let cov = birth_covariance(detection, &head);
+        let mut state = birth_state(detection, &head, &h);
+        let mut cov = birth_covariance(detection, &head);
+        // The bank accepts common-space moments only, and the track must
+        // report the same state at birth as after its first prediction.
+        if self.imm_config_factory.is_some() {
+            (state, cov) = restrict_to_imm_common(&state, &cov, class);
+        }
         let mut track = Track::new(state.clone(), cov.clone(), class);
 
         // If in IMM mode, create a filter for this track. Build the bank while
@@ -1135,6 +1177,45 @@ fn birth_covariance(detection: &DVector<f64>, head: &TrackHead) -> DMatrix<f64> 
         }
     }
     DMatrix::from_diagonal(&DVector::from_column_slice(&diag))
+}
+
+/// Restrict a head's birth moments to the IMM bank's common state: the
+/// leading [`IMM_COMMON_DIM`] components and their covariance block.
+///
+/// Every head lays out its state with this kinematic prefix first (see
+/// [`MultiObjectTracker::reclassify`]), so the restriction is a truncation.
+/// [`ImmFilter::new`] accepts common-space moments only, and the bank
+/// reports in that space, so a head component beyond it (the reentry
+/// head's β) is dropped here; a bank mode that has such a component starts
+/// it from its own mapping. Moments already in the common space are
+/// returned unchanged.
+///
+/// # Panics
+///
+/// Panics if the birth state or covariance is smaller than the common
+/// state: such a head leaves part of the kinematic state without a prior,
+/// and nothing here could supply one.
+fn restrict_to_imm_common(
+    state: &DVector<f64>,
+    cov: &DMatrix<f64>,
+    class: TargetClass,
+) -> (DVector<f64>, DMatrix<f64>) {
+    assert!(
+        state.len() >= IMM_COMMON_DIM
+            && cov.nrows() >= IMM_COMMON_DIM
+            && cov.ncols() >= IMM_COMMON_DIM,
+        "IMM tracker cannot birth a track of class {class:?}: its head gives a {}-D state with \
+         a {}x{} covariance, but the bank needs the {IMM_COMMON_DIM}-D common state \
+         [x, vx, y, vy, z, vz]",
+        state.len(),
+        cov.nrows(),
+        cov.ncols(),
+    );
+    (
+        state.rows(0, IMM_COMMON_DIM).into_owned(),
+        cov.view((0, 0), (IMM_COMMON_DIM, IMM_COMMON_DIM))
+            .into_owned(),
+    )
 }
 
 /// Resize a track's state/covariance to a new head's `state_dim` after
@@ -2305,5 +2386,59 @@ mod tests {
         );
         let static_prior = TrackHead::orbital().initial_covariance[1];
         assert_eq!(local.tracks[0].covariance[(1, 1)], static_prior);
+    }
+}
+
+/// Tests of the IMM birth helpers. The tracker-level behaviour is covered by
+/// `tests/imm_class_births.rs`.
+#[cfg(test)]
+mod imm_birth_tests {
+    use super::*;
+
+    /// Moments of dimension `dim` with distinct entries: state `[1, 2, …]`
+    /// and a symmetric covariance whose `(i, j)` entry identifies the pair.
+    fn moments(dim: usize) -> (DVector<f64>, DMatrix<f64>) {
+        let state = DVector::from_fn(dim, |i, _| (i + 1) as f64);
+        let cov = DMatrix::from_fn(dim, dim, |i, j| {
+            let (lo, hi) = (i.min(j), i.max(j));
+            if lo == hi {
+                100.0 + lo as f64
+            } else {
+                0.01 * (10 * lo + hi) as f64
+            }
+        });
+        (state, cov)
+    }
+
+    #[test]
+    fn common_space_moments_are_returned_unchanged() {
+        let (state, cov) = moments(IMM_COMMON_DIM);
+        let (s, p) = restrict_to_imm_common(&state, &cov, TargetClass::Aircraft);
+        assert_eq!(s, state);
+        assert_eq!(p, cov);
+    }
+
+    #[test]
+    fn longer_moments_keep_their_leading_block() {
+        let (state, cov) = moments(7);
+        let (s, p) = restrict_to_imm_common(&state, &cov, TargetClass::Ballistic);
+        let (want_state, want_cov) = moments(IMM_COMMON_DIM);
+        assert_eq!(s, want_state, "leading six components");
+        assert_eq!(p, want_cov, "leading 6x6 block, cross terms included");
+    }
+
+    #[test]
+    #[should_panic(expected = "track of class Uav: its head gives a 5-D state with a 5x5")]
+    fn shorter_state_is_rejected() {
+        let (state, cov) = moments(5);
+        restrict_to_imm_common(&state, &cov, TargetClass::Uav);
+    }
+
+    #[test]
+    #[should_panic(expected = "track of class Car: its head gives a 6-D state with a 4x4")]
+    fn shorter_covariance_is_rejected() {
+        let (state, _) = moments(IMM_COMMON_DIM);
+        let (_, cov) = moments(4);
+        restrict_to_imm_common(&state, &cov, TargetClass::Car);
     }
 }
