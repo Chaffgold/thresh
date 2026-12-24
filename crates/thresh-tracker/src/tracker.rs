@@ -11,6 +11,7 @@ use thresh_core::detection::Detection3D;
 use thresh_core::ego::EgoMotion;
 use thresh_core::orbital::GravityModel;
 use thresh_core::track::{TargetClass, TrackId, TrackState};
+use thresh_filter::UpdateOutcome;
 use thresh_filter::imm::{ImmConfig, ImmFilter};
 #[cfg(feature = "learned-imm")]
 use thresh_filter::imm_adapter::{ImmModeAdapter, LearnedImmFilter, NUM_MODES};
@@ -509,32 +510,24 @@ impl MultiObjectTracker {
                 Some(_) => return None,
             }
         }
-        let model = ConstantVelocity::new(sigma?);
-        Some((model.transition_matrix(dt), model.process_noise(dt)))
+        Some(cv_transition(sigma?, dt))
     }
 
-    /// Per-head predict for mixed-head track sets: `Cv` heads reuse a
-    /// per-class cached `(F, Q)` linear step; nonlinear heads run an
-    /// EKF-style propagation through the head's motion model.
+    /// Per-head predict for mixed-head track sets: each alive track goes
+    /// through [`predict_through_head`], with one `(F, Q)` cache for the
+    /// whole pass.
     fn predict_per_head(&mut self, dt: f64) {
         let heads = self.heads.clone();
-        let mut cv_cache: HashMap<TargetClass, (DMatrix<f64>, DMatrix<f64>)> = HashMap::new();
+        let mut cv_cache = CvTransitionCache::new();
         for track in &mut self.tracks {
             if !track.is_alive() {
                 continue;
             }
             let head = heads.get(track.class);
-            if head.model == HeadModel::Cv {
-                let (f, q) = cv_cache.entry(track.class).or_insert_with(|| {
-                    let model = ConstantVelocity::new(head.process_noise_sigma);
-                    (model.transition_matrix(dt), model.process_noise(dt))
-                });
-                let (state, cov) = predict_linear(&track.state, &track.covariance, f, q);
-                track.state = state;
-                track.covariance = cov;
-            } else {
-                ekf_predict_track(track, head.build_model().as_ref(), dt);
-            }
+            let (state, cov) =
+                predict_through_head(&track.state, &track.covariance, head, dt, &mut cv_cache);
+            track.state = state;
+            track.covariance = cov;
         }
     }
 
@@ -609,12 +602,12 @@ impl MultiObjectTracker {
     ) {
         let r = &self.measurement_noise;
 
-        // Per-track padded H (see [`Self::observation_for_dim`]) so 7D
+        // Per-track padded H (see [`observation_for_dim`]) so 7D
         // reentry tracks associate and update alongside 6D ones, matching
         // the Hungarian and MHT paths.
         let observation_matrices: Vec<DMatrix<f64>> = alive
             .iter()
-            .map(|&ti| self.observation_for_dim(self.tracks[ti].state.len()))
+            .map(|&ti| self.observation_for_track(ti))
             .collect();
         let jpda_tracks: Vec<JpdaTrack> = alive
             .iter()
@@ -742,7 +735,7 @@ impl MultiObjectTracker {
 
         let mut likelihoods = vec![vec![f64::NEG_INFINITY; n_dets]; n_tracks];
         for (ai, &ti) in alive.iter().enumerate() {
-            let h = self.observation_for_dim(self.tracks[ti].state.len());
+            let h = self.observation_for_track(ti);
             let pred_z = &h * &self.tracks[ti].state;
             let s = &h * &self.tracks[ti].covariance * h.transpose() + r;
             for (dj, det) in detections.iter().enumerate() {
@@ -815,19 +808,10 @@ impl MultiObjectTracker {
         alive.iter().all(|&ti| self.tracks[ti].state.len() == cols)
     }
 
-    /// Observation matrix for a track state of dimension `dim`: the
-    /// tracker's H, zero-padded on the right when the state carries
-    /// components beyond the observed kinematic prefix — e.g. the 7D reentry
-    /// state's β column (design Decision 4 of `orbital-ballistic-filter-models`).
-    /// Returned unchanged when `dim` already matches H's columns.
-    fn observation_for_dim(&self, dim: usize) -> DMatrix<f64> {
-        let h = &self.observation_matrix;
-        if dim <= h.ncols() {
-            return h.clone();
-        }
-        let mut padded = DMatrix::zeros(h.nrows(), dim);
-        padded.view_mut((0, 0), h.shape()).copy_from(h);
-        padded
+    /// The tracker's H padded to the state dimension of track `ti` (see
+    /// [`observation_for_dim`]).
+    fn observation_for_track(&self, ti: usize) -> DMatrix<f64> {
+        observation_for_dim(&self.observation_matrix, self.tracks[ti].state.len())
     }
 
     /// Mahalanobis cost matrix for mixed state dimensions: per-track padded
@@ -842,7 +826,7 @@ impl MultiObjectTracker {
         let mut predicted = Vec::with_capacity(alive.len());
         let mut innovations = Vec::with_capacity(alive.len());
         for &ti in alive {
-            let h = self.observation_for_dim(self.tracks[ti].state.len());
+            let h = self.observation_for_track(ti);
             predicted.push(&h * &self.tracks[ti].state);
             innovations.push(&h * &self.tracks[ti].covariance * h.transpose() + r);
         }
@@ -852,10 +836,10 @@ impl MultiObjectTracker {
     /// Apply a single measurement update to a track (IMM or KF).
     ///
     /// The observation matrix is padded per track dimension (see
-    /// [`Self::observation_for_dim`]) so 7D reentry tracks update alongside
+    /// [`observation_for_dim`]) so 7D reentry tracks update alongside
     /// 6D ones.
     fn apply_measurement_update(&mut self, ti: usize, detection: &DVector<f64>, is_imm: bool) {
-        let h = self.observation_for_dim(self.tracks[ti].state.len());
+        let h = self.observation_for_track(ti);
         let r = self.measurement_noise.clone();
         if is_imm {
             // NIS is NOT accumulated on the IMM path: the moment-matched
@@ -886,33 +870,20 @@ impl MultiObjectTracker {
                 }
             }
         } else {
-            let track = &self.tracks[ti];
-            let mut kf = KalmanFilter::new(track.state.clone(), track.covariance.clone());
-            let outcome = kf.update(detection, &h, &r);
-            self.tracks[ti].state = kf.x;
-            self.tracks[ti].covariance = kf.p;
+            let outcome = kalman_update_track(&mut self.tracks[ti], detection, &h, &r);
             self.record_kf_nis(ti, &outcome);
         }
     }
 
     /// Accumulate one single-model KF update's NIS sample into
-    /// [`Self::nis_stats`]. Non-finite samples (a numerically degenerate S)
-    /// are skipped rather than poisoning the running sum, matching the
-    /// eval crate's "never NaN" contract.
-    ///
-    /// Each track's first [`NIS_WARMUP_UPDATES`] updates are also skipped:
-    /// tracks birth with a zero-velocity state and a configured prior, so
-    /// the first innovation contains the target's whole per-step motion —
-    /// an initialization transient, not evidence about R/Q honesty
-    /// (resolves the birth-covariance-warmup open question of the
-    /// `eval-consistency-metrics` design). Lifecycle hits are recorded
-    /// after association, so `total_hits` here still counts only prior
-    /// scans: the first post-birth update sees `total_hits == 1`.
-    fn record_kf_nis(&mut self, ti: usize, outcome: &thresh_filter::UpdateOutcome) {
-        if self.tracks[ti].total_hits <= NIS_WARMUP_UPDATES || !outcome.nis.is_finite() {
+    /// [`Self::nis_stats`], if [`counted_nis`] counts it. Lifecycle hits
+    /// are recorded after association, so the track's `total_hits` here
+    /// still counts only prior scans.
+    fn record_kf_nis(&mut self, ti: usize, outcome: &UpdateOutcome) {
+        let Some(nis) = counted_nis(self.tracks[ti].total_hits, outcome) else {
             return;
-        }
-        self.nis_stats.sum += outcome.nis;
+        };
+        self.nis_stats.sum += nis;
         self.nis_stats.count += 1;
         self.nis_stats.dof = outcome.innovation.len();
     }
@@ -1069,10 +1040,8 @@ impl MultiObjectTracker {
 
     /// Create a new track from a detection.
     fn birth_track(&mut self, detection: &DVector<f64>, class: TargetClass) {
-        let head = self.heads.get(class).clone();
-        let h = self.observation_for_dim(head.state_dim);
-        let mut state = birth_state(detection, &head, &h);
-        let mut cov = birth_covariance(detection, &head);
+        let head = self.heads.get(class);
+        let (mut state, mut cov) = birth_moments(detection, head, &self.observation_matrix);
         // The bank accepts common-space moments only, and the track must
         // report the same state at birth as after its first prediction.
         if self.imm_config_factory.is_some() {
@@ -1123,13 +1092,122 @@ impl MultiObjectTracker {
     }
 }
 
-/// EKF-style predict for one track through a nonlinear head model (design
-/// Decision 6 of `orbital-ballistic-filter-models`): `F = ∂f/∂x` evaluated
-/// at the prior mean, then `x ← f(x, dt)`, `P ← F·P·Fᵀ + Q`.
-fn ekf_predict_track(track: &mut Track, model: &dyn MotionModel, dt: f64) {
-    let f = model.jacobian(&track.state, dt);
-    track.state = model.predict(&track.state, dt);
-    track.covariance = &f * &track.covariance * f.transpose() + model.process_noise(dt);
+/// `(F, Q)` of the constant-velocity heads met during one prediction pass,
+/// by head class, so that tracks of one class share the matrices.
+///
+/// A cache is valid for one [`HeadRegistry`] and one time step: start a new
+/// one whenever either changes.
+pub(crate) type CvTransitionCache = HashMap<TargetClass, (DMatrix<f64>, DMatrix<f64>)>;
+
+/// `(F, Q)` of a constant-velocity head with this process noise over `dt`.
+fn cv_transition(process_noise_sigma: f64, dt: f64) -> (DMatrix<f64>, DMatrix<f64>) {
+    let model = ConstantVelocity::new(process_noise_sigma);
+    (model.transition_matrix(dt), model.process_noise(dt))
+}
+
+/// Single-model prediction of one track's moments over `dt` through its
+/// class head (design Decision 6 of `orbital-ballistic-filter-models`):
+/// the linear step for a `Cv` head, whose `(F, Q)` is taken from
+/// `cv_cache` and added to it on first use, and [`ekf_predict`] through the
+/// head's motion model for the nonlinear orbital and reentry heads.
+///
+/// The state must have the head's dimension. The lifecycle counters of the
+/// track are not touched: prediction changes the moments only.
+pub(crate) fn predict_through_head(
+    state: &DVector<f64>,
+    covariance: &DMatrix<f64>,
+    head: &TrackHead,
+    dt: f64,
+    cv_cache: &mut CvTransitionCache,
+) -> (DVector<f64>, DMatrix<f64>) {
+    if head.model != HeadModel::Cv {
+        return ekf_predict(state, covariance, head.build_model().as_ref(), dt);
+    }
+    let (f, q) = cv_cache
+        .entry(head.class)
+        .or_insert_with(|| cv_transition(head.process_noise_sigma, dt));
+    predict_linear(state, covariance, f, q)
+}
+
+/// EKF-style prediction through a nonlinear motion model: `F = ∂f/∂x`
+/// evaluated at the prior mean, then `x ← f(x, dt)`, `P ← F·P·Fᵀ + Q`.
+fn ekf_predict(
+    state: &DVector<f64>,
+    covariance: &DMatrix<f64>,
+    model: &dyn MotionModel,
+    dt: f64,
+) -> (DVector<f64>, DMatrix<f64>) {
+    let f = model.jacobian(state, dt);
+    let predicted = model.predict(state, dt);
+    let predicted_cov = &f * covariance * f.transpose() + model.process_noise(dt);
+    (predicted, predicted_cov)
+}
+
+/// Observation matrix for a track state of dimension `dim`: `h`,
+/// zero-padded on the right when the state carries components beyond the
+/// observed kinematic prefix — e.g. the 7D reentry state's β column (design
+/// Decision 4 of `orbital-ballistic-filter-models`). Returned unchanged
+/// when `dim` already matches `h`'s columns.
+pub(crate) fn observation_for_dim(h: &DMatrix<f64>, dim: usize) -> DMatrix<f64> {
+    if dim <= h.ncols() {
+        return h.clone();
+    }
+    let mut padded = DMatrix::zeros(h.nrows(), dim);
+    padded.view_mut((0, 0), h.shape()).copy_from(h);
+    padded
+}
+
+/// Kalman measurement update of one single-model track, in place. `h` must
+/// already be padded to the track's state dimension (see
+/// [`observation_for_dim`]).
+///
+/// Only the moments change. The returned outcome carries the innovation and
+/// its NIS, which [`counted_nis`] turns into a consistency sample; the
+/// caller records the hit in the track's lifecycle afterwards.
+pub(crate) fn kalman_update_track(
+    track: &mut Track,
+    detection: &DVector<f64>,
+    h: &DMatrix<f64>,
+    r: &DMatrix<f64>,
+) -> UpdateOutcome {
+    let mut kf = KalmanFilter::new(track.state.clone(), track.covariance.clone());
+    let outcome = kf.update(detection, h, r);
+    track.state = kf.x;
+    track.covariance = kf.p;
+    outcome
+}
+
+/// The NIS sample a single-model Kalman update contributes to
+/// [`NisStats`], or `None` when the update does not count.
+///
+/// `hits_before_update` is the track's `total_hits` before the lifecycle
+/// records this update: the first update after birth sees 1.
+///
+/// Each track's first [`NIS_WARMUP_UPDATES`] updates do not count: tracks
+/// birth with a zero-velocity state and a configured prior, so the first
+/// innovation contains the target's whole per-step motion — an
+/// initialization transient, not evidence about R/Q honesty (resolves the
+/// birth-covariance-warmup open question of the `eval-consistency-metrics`
+/// design). Non-finite samples (a numerically degenerate S) do not count
+/// either, rather than poisoning a running sum, matching the eval crate's
+/// "never NaN" contract.
+pub(crate) fn counted_nis(hits_before_update: usize, outcome: &UpdateOutcome) -> Option<f64> {
+    (hits_before_update > NIS_WARMUP_UPDATES && outcome.nis.is_finite()).then_some(outcome.nis)
+}
+
+/// Birth state and covariance of a single-model track of `head`'s class
+/// from one detection: [`birth_state`] through `observation_matrix` padded
+/// to the head's dimension, and [`birth_covariance`].
+pub(crate) fn birth_moments(
+    detection: &DVector<f64>,
+    head: &TrackHead,
+    observation_matrix: &DMatrix<f64>,
+) -> (DVector<f64>, DMatrix<f64>) {
+    let h = observation_for_dim(observation_matrix, head.state_dim);
+    (
+        birth_state(detection, head, &h),
+        birth_covariance(detection, head),
+    )
 }
 
 /// Initial state for a newborn track: detection components mapped to state
@@ -2440,5 +2518,162 @@ mod imm_birth_tests {
         let (state, _) = moments(IMM_COMMON_DIM);
         let (_, cov) = moments(4);
         restrict_to_imm_common(&state, &cov, TargetClass::Car);
+    }
+}
+
+/// Tests of the per-track functions that the association paths share. The
+/// tracker-level behaviour built on them is covered by `tests` above.
+#[cfg(test)]
+mod per_track_tests {
+    use super::*;
+
+    /// The position-only H of [`MultiObjectTracker::new_cv_position`].
+    fn position_h() -> DMatrix<f64> {
+        MultiObjectTracker::new_cv_position(5.0, 50.0).observation_matrix
+    }
+
+    fn diagonal(values: &[f64]) -> DMatrix<f64> {
+        DMatrix::from_diagonal(&DVector::from_column_slice(values))
+    }
+
+    /// A reentering object in the 7D state `[x, vx, y, vy, z, vz, β]`.
+    fn reentry_state() -> DVector<f64> {
+        DVector::from_column_slice(&[6.45e6, -1800.0, 1.0e5, 900.0, 2.0e5, 400.0, 1000.0])
+    }
+
+    #[test]
+    fn observation_matrix_is_padded_with_unobserved_columns() {
+        let h = position_h();
+        assert_eq!(observation_for_dim(&h, 6), h, "matching dimension");
+
+        let padded = observation_for_dim(&h, 7);
+        assert_eq!(padded.shape(), (3, 7));
+        assert_eq!(padded.columns(0, 6), h, "kinematic prefix");
+        assert!(
+            padded.column(6).iter().all(|v| *v == 0.0),
+            "β is unobserved"
+        );
+    }
+
+    #[test]
+    fn cv_head_prediction_is_the_linear_step_with_shared_matrices() {
+        let head = TrackHead::aircraft();
+        let state = DVector::from_column_slice(&[100.0, 10.0, 200.0, -5.0, 50.0, 1.0]);
+        let cov = diagonal(&head.initial_covariance);
+        let dt = 2.0;
+        let mut cache = CvTransitionCache::new();
+
+        let (x, p) = predict_through_head(&state, &cov, &head, dt, &mut cache);
+
+        let model = ConstantVelocity::new(head.process_noise_sigma);
+        let f = model.transition_matrix(dt);
+        assert_eq!(x, &f * &state);
+        assert_eq!(p, &f * &cov * f.transpose() + model.process_noise(dt));
+        assert_eq!(
+            cache.keys().collect::<Vec<_>>(),
+            [&TargetClass::Aircraft],
+            "the head's (F, Q) is kept for the next track of its class"
+        );
+
+        predict_through_head(&x, &p, &head, dt, &mut cache);
+        assert_eq!(cache.len(), 1, "a second track of the class adds nothing");
+        predict_through_head(&state, &cov, &TrackHead::unknown(), dt, &mut cache);
+        assert_eq!(cache.len(), 2, "another class gets its own matrices");
+    }
+
+    #[test]
+    fn nonlinear_head_prediction_is_the_ekf_step() {
+        let head = TrackHead::ballistic();
+        let state = reentry_state();
+        let cov = diagonal(&head.initial_covariance);
+        let dt = 1.0;
+        let mut cache = CvTransitionCache::new();
+
+        let (x, p) = predict_through_head(&state, &cov, &head, dt, &mut cache);
+
+        let model = head.build_model();
+        let f = model.jacobian(&state, dt);
+        assert_eq!(x, model.predict(&state, dt));
+        assert_eq!(p, &f * &cov * f.transpose() + model.process_noise(dt));
+        assert_ne!(
+            x[0],
+            state[0] + dt * state[1],
+            "not a constant-velocity step"
+        );
+        assert!(cache.is_empty(), "no linear matrices for a nonlinear head");
+    }
+
+    #[test]
+    fn kalman_update_changes_the_moments_only() {
+        let head = TrackHead::ballistic();
+        let h = observation_for_dim(&position_h(), head.state_dim);
+        let r = DMatrix::identity(3, 3) * 25.0;
+        let z = DVector::from_column_slice(&[6.45e6 + 40.0, 1.0e5 - 30.0, 2.0e5 + 20.0]);
+        let mut track = Track::new(
+            reentry_state(),
+            diagonal(&head.initial_covariance),
+            head.class,
+        );
+        let before = track.clone();
+
+        let outcome = kalman_update_track(&mut track, &z, &h, &r);
+
+        let mut kf = KalmanFilter::new(before.state.clone(), before.covariance.clone());
+        let want = kf.update(&z, &h, &r);
+        assert_eq!(track.state, kf.x);
+        assert_eq!(track.covariance, kf.p);
+        assert_eq!(outcome.nis, want.nis);
+        assert_eq!(outcome.innovation, want.innovation);
+        assert_ne!(track.state, before.state, "the update moved the state");
+        assert_eq!(
+            (track.id, track.total_hits, track.hit_streak, track.age),
+            (before.id, before.total_hits, before.hit_streak, before.age),
+            "the hit is recorded by the lifecycle, not by the update"
+        );
+        assert_eq!(track.lifecycle, before.lifecycle);
+    }
+
+    #[test]
+    fn nis_counts_after_the_warm_up_and_only_when_finite() {
+        let outcome = |nis: f64| UpdateOutcome {
+            innovation: DVector::zeros(3),
+            innovation_covariance: DMatrix::identity(3, 3),
+            nis,
+        };
+        assert_eq!(counted_nis(1, &outcome(2.5)), None, "first update");
+        assert_eq!(counted_nis(NIS_WARMUP_UPDATES, &outcome(2.5)), None);
+        assert_eq!(
+            counted_nis(NIS_WARMUP_UPDATES + 1, &outcome(2.5)),
+            Some(2.5),
+            "first update past the warm-up"
+        );
+        assert_eq!(counted_nis(10, &outcome(f64::NAN)), None);
+        assert_eq!(counted_nis(10, &outcome(f64::INFINITY)), None);
+    }
+
+    #[test]
+    fn birth_moments_are_the_head_state_and_covariance() {
+        let h = position_h();
+        let z = DVector::from_column_slice(&[6.9e6, 1.0e5, -2.0e5]);
+
+        let ballistic = TrackHead::ballistic();
+        let (x, p) = birth_moments(&z, &ballistic, &h);
+        assert_eq!(
+            x.as_slice(),
+            [6.9e6, 0.0, 1.0e5, 0.0, -2.0e5, 0.0, 1000.0],
+            "position from the detection, zero velocity, β at its prior"
+        );
+        assert_eq!(p, diagonal(&ballistic.initial_covariance));
+
+        let orbital = TrackHead::orbital();
+        let (x, p) = birth_moments(&z, &orbital, &h);
+        assert_eq!(x.as_slice(), [6.9e6, 0.0, 1.0e5, 0.0, -2.0e5, 0.0]);
+        assert_eq!(x, birth_state(&z, &orbital, &h));
+        assert_eq!(p, birth_covariance(&z, &orbital));
+        assert_ne!(
+            p[(1, 1)],
+            orbital.initial_covariance[1],
+            "velocity prior refined from the measured radius"
+        );
     }
 }
