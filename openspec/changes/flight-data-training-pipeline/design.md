@@ -97,6 +97,8 @@ This is a 3D point-cloud → oriented-3D-bounding-box detector — a DETR family
 
 **Decision:** Track B implements one learned model first: an IMM mode-probability classifier that ingests a **filter-state** history (state vector plus a projection of the covariance, produced by running the classical tracker over simulated measurements) and outputs `(p_CV, p_CA, p_CTRV, p_coord_turn)`. Its ONNX checkpoint is loaded by a new `learned-imm` feature gate in `thresh-filter` that replaces only the posterior mode-probability estimate after the analytic measurement update. The analytic mode-transition matrix and interaction-step mixing remain unchanged, as specified in Decision 19.
 
+_Note (2026-12-20, `correct-native-imm-mode-policies`): the historical comparators (0.890 MOTA and 20.6 m MOTP) predate the F2 fix of `correct-native-imm-mode-policies` and carry its altitude bias: the re-measured analytic baseline in `docs/eval/flight-data-training-pipeline.md` has MOTA 0.904 and MOTP ≈ 7 m. The analytic mixing that the wrapper leaves unchanged was itself corrected by that change (components outside the common state are carried; zero-probability modes are excluded exactly); the wrapper still does not alter it._
+
 **Rationale:** Three reasons. First, the integration point (existing IMM in `thresh-filter`) is well-defined and well-tested. Second, mode-probability outputs are bounded and easy to validate (sum to 1, between 0 and 1) — a forgiving first integration. Third, the training pipeline mirrors the deployment pipeline (per Decision 4) — the classifier consumes the same kind of filter state at training time that it consumes at deployment time. The other two candidates (learned association cost, trajectory predictor) are captured as future requirements but not implemented in this change.
 
 ### 6. PyTorch + ONNX export, uv for environment management
@@ -157,6 +159,7 @@ Checkpoint distribution also requires the documented rights in Decision 27.
 
 - On a held-out trajectory split, the classifier's predicted mode at each step has accuracy ≥ 0.70 against an analytic mode label derived from kinematics.
 - With the `learned-imm` feature gate enabled, the existing `thresh-filter` IMM test suite still passes.
+  _Note (2026-12-20): the historical comparators (0.890 MOTA and 20.6 m MOTP) predate the F2 fix of `correct-native-imm-mode-policies` and carry its altitude bias: the re-measured analytic baseline in `docs/eval/flight-data-training-pipeline.md` has MOTA 0.904 and MOTP ≈ 7 m. "The existing IMM test suite" means the suite in force after `correct-native-imm-mode-policies`, as task 6.8 now reads._
 - The downstream tracker's MOTA on the synthetic ADS-B scenario in `thresh-synth` is no worse than with analytic mode probabilities.
 
 If the third bullet fails, retain the random stub and do not commit or publish the trained checkpoint. Document the regression and continue evaluation; an experimental label or disabled-by-default feature does not waive this gate (Decision 29). Distribution also requires the documented rights in Decision 27.
@@ -226,6 +229,8 @@ If the third bullet fails, retain the random stub and do not commit or publish t
 **Decision:** `LearnedImmFilter` wraps an `ImmFilter` rather than modifying its hot path: after the analytic `update_with_measurement`, once a full 10-step window of the filter's own `project_filter_state` outputs exists, the classifier's probabilities replace the public `mode_probabilities` field and the public `combine()` is re-run to re-blend. The IMM's `interaction_step` keeps using the analytic transition matrix (internal mode mixing is unchanged — only the likelihood-based mode-probability estimate is replaced). Any classifier error falls back to the analytic result with a one-time warning.
 
 **Rationale:** Leaving the well-tested core `ImmFilter` untouched means every existing analytic-IMM test passes verbatim with the feature on (6.7), and the learned behaviour is cleanly isolated and reversible. Overriding the estimation step but not the mixing matches the spec's intent (the classifier replaces the analytic *mode estimate*, not the bank's internal interaction). The rolling window is the wrapper's responsibility, not the IMM's.
+
+_Note (2026-12-20): the historical comparators (0.890 MOTA and 20.6 m MOTP) predate the F2 fix of `correct-native-imm-mode-policies` and carry its altitude bias: the re-measured analytic baseline in `docs/eval/flight-data-training-pipeline.md` has MOTA 0.904 and MOTP ≈ 7 m. The core `ImmFilter` was later changed by `correct-native-imm-mode-policies`, and two `imm::tests` assertions were corrected there; "passes verbatim" describes 6.7 when it was completed. The learned probabilities now propagate like any posterior at the next prediction._
 
 ## Decisions made during Phase 7 (Track A detector)
 
@@ -445,6 +450,7 @@ committed models remain stubs. Findings, most load-bearing first:
    in-distribution. Every candidate fails the `maneuvering` scenario
    (best 0.10 vs analytic 0.890 at 1 Hz real; mixing regimes without a dt
    feature poisons both regimes, cruise MOTA going negative).
+   _Note (2026-12-20): the historical comparators (0.890 MOTA and 20.6 m MOTP) predate the F2 fix of `correct-native-imm-mode-policies` and carry its altitude bias: the re-measured analytic baseline in `docs/eval/flight-data-training-pipeline.md` has MOTA 0.904 and MOTP ≈ 7 m._
 
 3. **The 12-dim feature vector is not sample-rate invariant.** Windows at
    1 Hz (real, 10 s cadence upsampled) and 10 Hz (harness) encode different

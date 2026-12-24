@@ -13,6 +13,32 @@ pub struct ExtendedKalmanFilter {
     pub p: DMatrix<f64>,
 }
 
+/// Kalman gain `K = P Hᵀ S⁻¹` and `S⁻¹ y`, given `P Hᵀ`, `S` and `y`.
+///
+/// Solves with the Cholesky factor of `S`, so a positive-definite `S` never
+/// fails, whatever its scale. An explicit small-matrix inverse goes through
+/// the determinant, which underflows to zero (or overflows) for a small (or
+/// large) but perfectly conditioned `S`. An `S` with no Cholesky factor
+/// falls back to the explicit inverse.
+///
+/// # Panics
+///
+/// Panics if `S` has no Cholesky factor and is not invertible.
+fn gain_and_whitened(
+    pht: &DMatrix<f64>,
+    s: &DMatrix<f64>,
+    y: &DVector<f64>,
+) -> (DMatrix<f64>, DVector<f64>) {
+    if let Some(factor) = s.clone().cholesky() {
+        return (factor.solve(&pht.transpose()).transpose(), factor.solve(y));
+    }
+    let s_inv = s
+        .clone()
+        .try_inverse()
+        .expect("Innovation covariance S is singular");
+    (pht * &s_inv, &s_inv * y)
+}
+
 impl ExtendedKalmanFilter {
     /// Create a new EKF with initial state and covariance.
     pub fn new(x: DVector<f64>, p: DMatrix<f64>) -> Self {
@@ -56,14 +82,10 @@ impl ExtendedKalmanFilter {
         // Innovation covariance
         let s = h_jac * &self.p * h_jac.transpose() + r;
 
-        let s_inv = s
-            .clone()
-            .try_inverse()
-            .expect("Innovation covariance S is singular");
-        let k = &self.p * h_jac.transpose() * &s_inv;
+        let (k, s_inv_y) = gain_and_whitened(&(&self.p * h_jac.transpose()), &s, &y);
 
         // NIS at the factorization that produced the gain: yᵀ S⁻¹ y.
-        let nis = (y.transpose() * &s_inv * &y)[(0, 0)];
+        let nis = y.dot(&s_inv_y);
 
         // State update
         self.x = &self.x + &k * &y;
@@ -98,6 +120,39 @@ impl ExtendedKalmanFilter {
 mod tests {
     use super::*;
     use crate::models::ctrv::Ctrv;
+
+    /// Scalar-per-axis update with `P = p I`, `R = r I`, `H = I` and
+    /// innovation `y`: the gain is `p / (p + r)` whatever the scale.
+    fn check_gain_at_scale(p: f64, r: f64, y: f64) {
+        let eye = DMatrix::<f64>::identity(3, 3);
+        let mut ekf = ExtendedKalmanFilter::new(DVector::zeros(3), &eye * p);
+        let outcome = ekf.update_linear(&DVector::from_element(3, y), &eye, &(&eye * r));
+        let k = p / (p + r);
+        for i in 0..3 {
+            assert!((ekf.x[i] / (k * y) - 1.0).abs() < 1e-12, "x at p = {p:e}");
+            let var = k * r;
+            assert!((ekf.p[(i, i)] / var - 1.0).abs() < 1e-12, "P at p = {p:e}");
+        }
+        let nis = 3.0 * (y / (p + r).sqrt()).powi(2);
+        assert!((outcome.nis / nis - 1.0).abs() < 1e-12, "NIS at p = {p:e}");
+    }
+
+    #[test]
+    fn ekf_gain_is_exact_when_the_determinant_leaves_the_float_range() {
+        check_gain_at_scale(4.0, 9.0, 1.5);
+        // det S = 1e-330 underflows to zero; det S = 1e330 overflows.
+        check_gain_at_scale(5e-111, 5e-111, 1e-55);
+        check_gain_at_scale(5e109, 5e109, 1e55);
+    }
+
+    #[test]
+    fn ekf_indefinite_invertible_s_keeps_the_explicit_inverse() {
+        let mut ekf =
+            ExtendedKalmanFilter::new(DVector::zeros(1), DMatrix::from_element(1, 1, -3.0));
+        let one = DMatrix::from_element(1, 1, 1.0);
+        ekf.update_linear(&DVector::from_element(1, 1.0), &one, &one);
+        assert!((ekf.x[0] - 1.5).abs() < 1e-15);
+    }
 
     #[test]
     fn ekf_tracks_turning_target() {

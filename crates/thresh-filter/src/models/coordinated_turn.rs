@@ -5,6 +5,7 @@
 
 use nalgebra::{DMatrix, DVector};
 
+use super::turn_kernels::TurnKernels;
 use crate::traits::MotionModel;
 
 /// Coordinated Turn model in Cartesian coordinates.
@@ -17,7 +18,12 @@ pub struct CoordinatedTurn {
     pub sigma_v: f64,
     /// Process noise for turn rate (rad/s²).
     pub sigma_omega: f64,
-    /// Threshold for omega degeneracy.
+    /// Retained for source compatibility; it no longer selects a branch.
+    ///
+    /// The transition and Jacobian are evaluated through kernels of `ω·dt`
+    /// that are smooth through zero, so constant-velocity motion is the
+    /// `ω = 0` case of the turning equations and the turn-rate Jacobian
+    /// column is kept at zero turn rate.
     pub omega_epsilon: f64,
 }
 
@@ -36,79 +42,57 @@ impl MotionModel for CoordinatedTurn {
         5
     }
 
+    /// `x' = x + dt·(vx·s(a) − vy·c(a))`, `y' = y + dt·(vx·c(a) + vy·s(a))`,
+    /// with the velocity rotated by `a = ω·dt`, `s(a) = sin a / a` and
+    /// `c(a) = (1 − cos a)/a`. This equals the turning equations for every
+    /// `ω ≠ 0` and constant velocity at `ω = 0`, without cancellation near
+    /// zero.
     fn predict(&self, state: &DVector<f64>, dt: f64) -> DVector<f64> {
-        let x = state[0];
-        let vx = state[1];
-        let y = state[2];
-        let vy = state[3];
-        let omega = state[4];
-
-        let mut next = DVector::zeros(5);
-
-        if omega.abs() < self.omega_epsilon {
-            // Degenerate: constant velocity
-            next[0] = x + vx * dt;
-            next[1] = vx;
-            next[2] = y + vy * dt;
-            next[3] = vy;
-            next[4] = omega;
-        } else {
-            let sin_wt = (omega * dt).sin();
-            let cos_wt = (omega * dt).cos();
-
-            next[0] = x + sin_wt / omega * vx - (1.0 - cos_wt) / omega * vy;
-            next[1] = cos_wt * vx - sin_wt * vy;
-            next[2] = y + (1.0 - cos_wt) / omega * vx + sin_wt / omega * vy;
-            next[3] = sin_wt * vx + cos_wt * vy;
-            next[4] = omega;
-        }
-        next
+        let (x, vx, y, vy, omega) = (state[0], state[1], state[2], state[3], state[4]);
+        let k = TurnKernels::new(omega * dt);
+        DVector::from_column_slice(&[
+            x + dt * (vx * k.s - vy * k.c),
+            k.cos_a * vx - k.sin_a * vy,
+            y + dt * (vx * k.c + vy * k.s),
+            k.sin_a * vx + k.cos_a * vy,
+            omega,
+        ])
     }
 
+    /// The derivative of [`predict`](Self::predict) at every turn rate,
+    /// including zero, where the turn-rate column is
+    /// `[−vy dt²/2, −vy dt, vx dt²/2, vx dt, 1]`.
     fn jacobian(&self, state: &DVector<f64>, dt: f64) -> DMatrix<f64> {
-        let vx = state[1];
-        let vy = state[3];
-        let omega = state[4];
+        let (vx, vy, omega) = (state[1], state[3], state[4]);
+        let k = TurnKernels::new(omega * dt);
+        let dt2 = dt * dt;
 
         let mut f = DMatrix::identity(5, 5);
-
-        if omega.abs() < self.omega_epsilon {
-            f[(0, 1)] = dt;
-            f[(2, 3)] = dt;
-        } else {
-            let sin_wt = (omega * dt).sin();
-            let cos_wt = (omega * dt).cos();
-            let w2 = omega * omega;
-
-            // Row 0: x
-            f[(0, 1)] = sin_wt / omega;
-            f[(0, 3)] = -(1.0 - cos_wt) / omega;
-            f[(0, 4)] = dt * cos_wt / omega * vx - sin_wt / w2 * vx + dt * sin_wt / omega * vy
-                - (1.0 - cos_wt) / w2 * vy;
-
-            // Row 1: vx
-            f[(1, 1)] = cos_wt;
-            f[(1, 3)] = -sin_wt;
-            f[(1, 4)] = -dt * sin_wt * vx - dt * cos_wt * vy;
-
-            // Row 2: y
-            f[(2, 1)] = (1.0 - cos_wt) / omega;
-            f[(2, 3)] = sin_wt / omega;
-            f[(2, 4)] = dt * sin_wt / omega * vx - (1.0 - cos_wt) / w2 * vx
-                + dt * cos_wt / omega * vy
-                - sin_wt / w2 * vy;
-
-            // Row 3: vy
-            f[(3, 1)] = sin_wt;
-            f[(3, 3)] = cos_wt;
-            f[(3, 4)] = dt * cos_wt * vx - dt * sin_wt * vy;
-
-            // Row 4: omega is identity (already set)
-        }
-
+        // Row 0: x
+        f[(0, 1)] = dt * k.s;
+        f[(0, 3)] = -dt * k.c;
+        f[(0, 4)] = dt2 * (vx * k.ds - vy * k.dc);
+        // Row 1: vx
+        f[(1, 1)] = k.cos_a;
+        f[(1, 3)] = -k.sin_a;
+        f[(1, 4)] = -dt * (vx * k.sin_a + vy * k.cos_a);
+        // Row 2: y
+        f[(2, 1)] = dt * k.c;
+        f[(2, 3)] = dt * k.s;
+        f[(2, 4)] = dt2 * (vx * k.dc + vy * k.ds);
+        // Row 3: vy
+        f[(3, 1)] = k.sin_a;
+        f[(3, 3)] = k.cos_a;
+        f[(3, 4)] = dt * (vx * k.cos_a - vy * k.sin_a);
+        // Row 4: omega is identity (already set)
         f
     }
 
+    /// Default process noise: discrete white-noise acceleration on each of
+    /// `[x, vx]` and `[y, vy]` (the
+    /// [`ConstantVelocity`](crate::models::cv::ConstantVelocity) per-axis
+    /// form), plus `dt² σ_ω²` on `ω`. Each block is positive semidefinite, so
+    /// the matrix is symmetric and positive semidefinite for every `dt > 0`.
     fn process_noise(&self, dt: f64) -> DMatrix<f64> {
         let sv2 = self.sigma_v * self.sigma_v;
         let so2 = self.sigma_omega * self.sigma_omega;

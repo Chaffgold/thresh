@@ -1,5 +1,6 @@
-//! Shared IMM fixtures for the `imm_reference` and `imm_current_policy`
-//! targets (test support; no `#[test]` here).
+//! Shared IMM fixtures for the `imm_reference` (specified behaviour) and
+//! `imm_current_policy` (characterisation) targets (test support; no
+//! `#[test]` here).
 //!
 //! Holds the fixture data once — the asymmetric-mixing estimates, the worked
 //! measurement, the transition matrices and the zero-destination
@@ -408,6 +409,9 @@ pub enum Residual {
     NativeVsPinned,
     /// Oracle (current-policy layer) against a pinned current-policy value.
     OracleVsPinned,
+    /// Production output against another production run, in a native
+    /// property test (for example vertical-translation invariance).
+    NativeVsNative,
 }
 
 /// Both operands must be finite: with an infinite expected value the
