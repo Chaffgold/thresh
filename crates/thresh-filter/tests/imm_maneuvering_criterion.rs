@@ -412,14 +412,16 @@ fn p3_metrics(records: &[ScanRecord]) -> (f64, f64) {
     (within as f64 / n, nis.iter().sum::<f64>() / n)
 }
 
-/// P4 phase: (RMSE, max |z error|).
+/// P4 phase: (RMSE, max |z error|). A non-finite z error makes the maximum
+/// NaN, which fails the altitude bound; `f64::max` alone would skip a NaN.
 fn p4_metrics(records: &[ScanRecord]) -> (f64, f64) {
     let window: Vec<&ScanRecord> = in_window(records, &P34_SCANS).collect();
     let mse = window.iter().map(|r| r.pos_err_sq).sum::<f64>() / window.len() as f64;
-    let max_z = window
-        .iter()
-        .map(|r| r.z_err.abs())
-        .fold(f64::NEG_INFINITY, f64::max);
+    let max_z = if window.iter().all(|r| r.z_err.is_finite()) {
+        max_of(window.iter().map(|r| r.z_err.abs()))
+    } else {
+        f64::NAN
+    };
     (mse.sqrt(), max_z)
 }
 
@@ -748,6 +750,14 @@ fn harness_run_metrics_apply_preregistered_bounds() {
     assert_eq!(m.first_detect, Some(21));
     rec[8].nis = f64::NAN; // scan 9
     assert!(!evaluate_run(&rec, Bank::B1).p3);
+
+    // One NaN altitude error, or a window of them, fails the altitude bound.
+    let mut rec = synthetic_records(0.4, 1.0);
+    assert!(evaluate_run(&rec, Bank::B1).p4_alt);
+    rec[8].z_err = f64::NAN; // scan 9
+    assert!(!evaluate_run(&rec, Bank::B1).p4_alt);
+    rec.iter_mut().for_each(|r| r.z_err = f64::NAN);
+    assert!(!evaluate_run(&rec, Bank::B1).p4_alt);
 }
 
 #[test]

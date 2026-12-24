@@ -1994,8 +1994,10 @@ impl ImmFilter {
     /// its prediction. For a linear common-space `H` all leaf kinds reduce to
     /// the standard Kalman update; the temporary leaf follows the configured
     /// kind, and with the default EKF leaf its gain uses the same `S` as the
-    /// log-likelihood. A usable mode's `S` is positive definite, so the leaf
-    /// update cannot fail on it.
+    /// log-likelihood. A usable mode's `S` has a Cholesky factor, and the EKF
+    /// leaf solves with that factorisation, so its update cannot fail on it.
+    /// A UKF or CKF leaf also factorises the mode's own covariance, and
+    /// panics if that cannot be repaired.
     fn update_usable_modes(
         &mut self,
         likelihoods: &[Option<ModeLikelihood>],

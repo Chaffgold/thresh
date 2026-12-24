@@ -252,7 +252,8 @@ See `proposal.md` for motivation and scope.
 **Usability.**
 - The measurement is checked first. It is usable when z and R are finite and R has a Cholesky factor with a positive diagonal. Otherwise no mode is usable. Without this check, R = −I would leave S = H P Hᵀ − I positive definite whenever the predicted position variances exceed 1, which is the normal case, and every mode would be updated with an invalid R.
 - S = H P_c Hᵀ + R is factorised by Cholesky. ℓ uses 2Σ ln L_ii, with no `abs`, no clamp and no regularisation.
-- A mode is usable when the measurement is usable, the factorisation succeeds and ℓ is finite. Only usable modes run the leaf update, so the leaf can never panic on S.
+- A mode is usable when the measurement is usable, the factorisation succeeds and ℓ is finite. Only usable modes run the leaf update.
+- **Correction (2026-12-23, found in the PR #177 review).** The first implementation claimed that the EKF leaf could therefore never panic on S. That was wrong: the leaf used nalgebra's explicit inverse, which goes through the determinant. S = 1e-110 I passed the Cholesky check, its determinant 1e-330 underflowed to zero, and the leaf panicked; a determinant above the float64 range gave a zero inverse instead. The EKF now solves with a Cholesky factorisation of S. `native_update_succeeds_when_the_determinant_leaves_the_float_range` runs both cases through the bank and fails on the old leaf. A randomised sweep of 60,000 EKF-leaf updates, with variances from 1e-300 to 1e300, gave no panic and no non-finite result.
 
 **Failures.**
 - An unusable mode keeps its prediction and gets ℓ = −∞, hence posterior 0, whenever some active mode is usable.
@@ -260,7 +261,7 @@ See `proposal.md` for motivation and scope.
 - This departs from the prototype, which asserted. The verifier showed the assertion would let one NaN detection abort `MultiObjectTracker::step`.
 - A non-finite weight makes the combination non-finite instead of being silently skipped. The verifier found that all-NaN weights gave a confident zero estimate at the origin.
 
-**Leaf kinds.** With the default EKF leaf, the gain uses the same S. A UKF or CKF leaf uses its own sigma-point S. That S agrees with H P Hᵀ + R up to sigma-point rounding and the leaf's eigenvalue repair, which is at most 1e-10 per eigenvalue once F1-Q keeps P positive semidefinite. The `imm-pluggable-leaf-filter` parity requirement governs these leaf kinds.
+**Leaf kinds.** With the default EKF leaf, the gain uses the same S. A UKF or CKF leaf uses its own sigma-point S. That S agrees with H P Hᵀ + R up to sigma-point rounding and the leaf's eigenvalue repair, which is at most 1e-10 per eigenvalue once F1-Q keeps P positive semidefinite. The `imm-pluggable-leaf-filter` parity requirement governs these leaf kinds. They also factorise the mode's own covariance, and panic if it cannot be repaired. The same sweep found that only with variances spread over 1e-120 to 1e120, not over 1e-12 to 1e12. This behaviour predates the change.
 
 **Spec impact.** This domain definition forces a MODIFIED "Model-conditioned log-likelihood". The old `det S > 1e-300` bound would leave a positive-definite S with a tiny determinant in neither the likelihood nor the failure requirement.
 
@@ -583,8 +584,12 @@ Tests follow phase-helper decomposition, with SonarCloud S3776 ≤ 15 (CLAUDE.md
 - **Tracker:**
   - the bank update on the IMM+JPDA path (`tracker.rs:567-633`);
   - refreshing `Track.mode_probabilities` on coast;
-  - an exclusion counter.
-- **Learned IMM:** `flight-data-training-pipeline` 6.8 and 8.5 on post-change features.
+  - an exclusion counter;
+  - telling a skipped correction from an applied one. The bank skips an unusable measurement, for example `R = 0`, but the tracker has no signal for it, so it may still count a hit (PR #177 review; the tracker side is not yet reproduced).
+- **Learned IMM:**
+  - `flight-data-training-pipeline` 6.8 and 8.5 on post-change features;
+  - recording history, and training rows, only for applied corrections (PR #177 review; not yet reproduced);
+  - rejecting a non-finite or negative classifier output, so that it falls back to the analytic posterior (PR #177 review; not yet reproduced).
 
 ## Archive handoff
 

@@ -98,8 +98,13 @@ specified". In the common state `[x, vx, y, vy, z, vz]` (m, m/s):
   modes are not updated, keep their prediction and get posterior 0. If no
   mode with `c_j > 0` is usable (always, for an unusable measurement), the
   update changes nothing: every mode stays at its prediction, `c` stays in
-  effect and the result is the predicted combined estimate. Nothing in the
-  update path panics on a measurement. Mode probabilities containing a
+  effect and the result is the predicted combined estimate. With the default
+  EKF leaf, an update does not panic on any measurement: the leaf solves with
+  a Cholesky factorisation of `S`, as the usability check does, so it cannot
+  fail on an `S` the check accepted. UKF and CKF leaves also factorise the
+  mode's own covariance and panic if it cannot be repaired, for example when
+  its variances span many tens of orders of magnitude. A measurement with
+  `R = 0` is not usable. Mode probabilities containing a
   non-finite value make `combine` non-finite rather than silently finite.
 - **Posterior.** With floor 0, the mode update is the exact Bayes posterior
   over the active modes, `μ⁺_j ∝ c_j exp(ℓ_j)`, at every finite

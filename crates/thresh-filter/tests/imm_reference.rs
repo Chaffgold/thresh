@@ -2284,3 +2284,38 @@ fn native_log_likelihood_below_float_determinant_range() {
     );
     assert!(innovation_log_likelihood(&y, &(-DMatrix::identity(3, 3))).is_none());
 }
+
+#[test]
+fn native_update_succeeds_when_the_determinant_leaves_the_float_range() {
+    // The whole update, not only the likelihood: S = 2p I is perfectly
+    // conditioned, but det S underflows (p = 5e-111) or overflows
+    // (p = 5e109). Both modes start from the same common estimate, so each
+    // position posterior is z/2 with variance p/2, compared relatively
+    // because the absolute tolerance would hide values this small.
+    for (p, z) in [(5e-111, 1e-55), (5e109, 1e55)] {
+        let config = ImmConfig::cv_ca(SIGMA_A_MODE_1, SIGMA_J);
+        let p0 = DMatrix::identity(6, 6) * p;
+        let mut bank = ImmFilter::new(config, &DVector::zeros(6), &p0);
+        let mut m = position_measurement(&[z, -z, z]);
+        m.r = DMatrix::identity(3, 3) * p;
+        let result = bank.update_with_measurement(&m.z, &m.h, &m.r);
+        assert_slice_close(
+            Residual::NativeVsHand,
+            "equal modes μ⁺",
+            result.mode_probabilities.as_slice(),
+            &[0.5, 0.5],
+        );
+        for (axis, k) in [0, 2, 4].into_iter().enumerate() {
+            let mean_ratio = result.state[k] / (0.5 * m.z[axis]);
+            let var_ratio = result.covariance[(k, k)] / (0.5 * p);
+            assert!(
+                (mean_ratio - 1.0).abs() < RTOL,
+                "p {p:e} axis {axis}: mean {mean_ratio}"
+            );
+            assert!(
+                (var_ratio - 1.0).abs() < RTOL,
+                "p {p:e} axis {axis}: var {var_ratio}"
+            );
+        }
+    }
+}

@@ -30,3 +30,6 @@ prediction. The features (filter-state projections) and `imm_dominant_mode`
 therefore changed. The kinematic labels, the schema (13 floats per `feature`)
 and the 442-row count did not. Any checkpoint trained on the earlier sample is
 invalid for the current tracker. The stub ONNX model is unchanged.
+Refreshed 2026-12-23 after the EKF gain solve moved to a Cholesky
+factorisation: features changed by at most 1e-10 relative, and nothing else
+changed.
