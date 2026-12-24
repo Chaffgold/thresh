@@ -1175,4 +1175,108 @@ mod tests {
         assert!(distinct.len() < scores.len(), "the case must contain ties");
         assert_eq!(first, run());
     }
+
+    /// Addresses of the distinct current states of all leaves.
+    fn current_states(tree: &MhtTree<Scalar>) -> HashSet<*const Scalar> {
+        let tracks = tree.leaves().iter().flat_map(Leaf::tracks);
+        tracks.map(|(_, state)| Rc::as_ptr(state)).collect()
+    }
+
+    /// Addresses of the distinct states of all leaves and their records.
+    fn stored_states(tree: &MhtTree<Scalar>) -> HashSet<*const Scalar> {
+        let records = tree.leaves().iter().flat_map(Leaf::window);
+        let recorded = records.flat_map(|record| &record.tracks);
+        let mut states = current_states(tree);
+        states.extend(recorded.map(|track| Rc::as_ptr(&track.state)));
+        states
+    }
+
+    fn stored_records(tree: &MhtTree<Scalar>) -> usize {
+        let records = tree.leaves().iter().flat_map(Leaf::window);
+        records.map(Rc::as_ptr).collect::<HashSet<_>>().len()
+    }
+
+    /// Scans with 3 detections each that repeat every 4 scans.
+    fn long_run() -> impl Iterator<Item = [f64; 3]> {
+        let cycle = [
+            [0.1, 4.2, 2.0],
+            [2.2, -0.3, 3.8],
+            [1.8, 2.1, 9.0],
+            [0.4, 3.9, -5.0],
+        ];
+        cycle.into_iter().cycle().take(200)
+    }
+
+    #[test]
+    fn storage_does_not_grow_with_time() {
+        const N: usize = 3;
+        const K: usize = 20;
+        let model = Walk::default();
+        let mut tree = tree(pruned(N, K, BASE), model.priors(&TWO_TRACKS));
+        let mut live = Vec::new();
+        for detections in long_run() {
+            tree.step(&model, &detections, None);
+            assert!(stored_records(&tree) <= K * N);
+            // Nothing outlives the leaves and records that can be reached.
+            assert_eq!(model.live.get(), stored_states(&tree).len());
+            live.push(model.live.get());
+        }
+        // Once the window is full, the later scans never need more than the
+        // earlier ones did.
+        let (early, late) = live.split_at(live.len() / 2);
+        assert!(late.iter().max() <= early.iter().max(), "{live:?}");
+        drop(tree);
+        assert_eq!(model.live.get(), 0);
+    }
+
+    #[test]
+    fn storage_is_released_when_tracks_are_born_and_retired() {
+        const N: usize = 2;
+        const K: usize = 15;
+        let model = Walk {
+            max_coasted: 2,
+            ..Walk::default()
+        };
+        let config = MhtTreeConfig {
+            birth_density: 0.04,
+            ..pruned(N, K, BASE)
+        };
+        let mut tree = tree(config, vec![]);
+        for detections in long_run() {
+            let committed = tree.step(&model, &detections, Some(9.0));
+            drop(committed);
+            assert!(stored_records(&tree) <= K * N);
+            assert_eq!(model.live.get(), stored_states(&tree).len());
+        }
+    }
+
+    #[test]
+    fn cost_per_scan_is_bounded() {
+        const K: usize = 20;
+        let model = Walk {
+            max_coasted: 3,
+            ..Walk::default()
+        };
+        let config = MhtTreeConfig {
+            birth_density: 0.01,
+            ..pruned(3, K, BASE)
+        };
+        let mut tree = tree(config, model.priors(&TWO_TRACKS));
+        for detections in long_run() {
+            let states = current_states(&tree).len();
+            let hypotheses = tree.leaves().len();
+            let solved = tree.solver.solutions();
+            for counter in [&model.predictions, &model.updates, &model.misses] {
+                counter.set(0);
+            }
+
+            tree.step(&model, &detections, Some(9.0));
+
+            assert_eq!(model.predictions.get(), states);
+            assert!(model.updates.get() <= states * detections.len());
+            assert!(model.misses.get() <= states);
+            let solved = tree.solver.solutions() - solved;
+            assert!(solved <= hypotheses + K * detections.len(), "{solved}");
+        }
+    }
 }
