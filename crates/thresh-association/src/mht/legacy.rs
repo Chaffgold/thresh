@@ -26,6 +26,10 @@ pub struct Hypothesis {
 }
 
 /// MHT hypothesis tree with pruning.
+///
+/// The next pull request of the native MHT rebuild replaces this tree. Its
+/// scores ignore the history of the parent hypothesis, so new code should not
+/// build on it.
 pub struct HypothesisTree {
     hypotheses: Vec<Hypothesis>,
     max_hypotheses: usize,

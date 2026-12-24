@@ -18,7 +18,7 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
 
 ## 3. PR 2a: make room for the new tree
 
-- [ ] 3.1 Turn `crates/thresh-association/src/mht.rs` into `mht/mod.rs` plus `mht/legacy.rs`, with the old code and its 9 tests unchanged and re-exported from `mht`. Add a doc note (not `#[deprecated]`) that the old tree is replaced in the next pull request. **Verify:** `cargo test -p thresh-association --lib mht` reports 9 passed, and `cargo check --workspace --all-targets` passes with no edit in `crates/thresh-tracker`.
+- [x] 3.1 Turn `crates/thresh-association/src/mht.rs` into `mht/mod.rs` plus `mht/legacy.rs`, with the old code and its 9 tests unchanged and re-exported from `mht`. Add a doc note (not `#[deprecated]`) that the old tree is replaced in the next pull request. **Verify:** `cargo test -p thresh-association --lib mht` reports 9 passed, and `cargo check --workspace --all-targets` passes with no edit in `crates/thresh-tracker`.
 
 ## 4. PR 2a: ranked assignment and the hypothesis tree
 
