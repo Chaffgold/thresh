@@ -1,8 +1,10 @@
 //! Measurement generators for radar, EO/IR, and ADS-B sensors.
 
+use nalgebra::Vector3;
 use rand::Rng;
 use rand_distr::{Distribution, Normal};
 use serde::{Deserialize, Serialize};
+use thresh_core::geodetic::{ecef_to_wgs84, enu_to_ecef};
 use thresh_core::measurement::Measurement;
 use thresh_core::propagation::iono_delay::{IonoDelayConfig, iono_range_delay_m};
 use thresh_core::propagation::refraction::{RefractionConfig, apply_refraction};
@@ -391,10 +393,16 @@ pub fn generate_eoir<R: Rng>(
 /// ADS-B message generator configuration.
 #[derive(Debug, Clone)]
 pub struct AdsBConfig {
-    /// Position noise standard deviation (meters).
+    /// Position noise standard deviation (meters), applied per ENU axis.
     pub position_sigma: f64,
     /// Message dropout probability.
     pub dropout_rate: f64,
+    /// Geodetic latitude of the trajectory's local ENU origin (degrees).
+    pub origin_lat_deg: f64,
+    /// Longitude of the trajectory's local ENU origin (degrees).
+    pub origin_lon_deg: f64,
+    /// WGS84 ellipsoid height of the trajectory's local ENU origin (meters).
+    pub origin_alt_m: f64,
 }
 
 impl Default for AdsBConfig {
@@ -402,11 +410,21 @@ impl Default for AdsBConfig {
         Self {
             position_sigma: 5.0,
             dropout_rate: 0.05,
+            origin_lat_deg: 0.0,
+            origin_lon_deg: 0.0,
+            origin_alt_m: 0.0,
         }
     }
 }
 
 /// Generate an ADS-B position report (1 Hz).
+///
+/// The waypoint is in the trajectory's local ENU frame (meters). Noise is
+/// added in that frame, and the noisy position is then converted to WGS84
+/// about the origin in `config`, so the report carries latitude and longitude
+/// in degrees as [`Measurement::AdsB`] documents. Altitude is the WGS84
+/// ellipsoid height in meters (no geoid model is applied). Velocity stays in
+/// the local ENU axes.
 pub fn generate_adsb<R: Rng>(
     waypoint: &Waypoint,
     config: &AdsBConfig,
@@ -421,10 +439,23 @@ pub fn generate_adsb<R: Rng>(
     let py: f64 = std_normal.sample(rng);
     let pz: f64 = std_normal.sample(rng);
 
+    let noisy_enu = Vector3::new(
+        waypoint.position[0] + px * config.position_sigma,
+        waypoint.position[1] + py * config.position_sigma,
+        waypoint.position[2] + pz * config.position_sigma,
+    );
+    let ecef = enu_to_ecef(
+        &noisy_enu,
+        config.origin_lat_deg.to_radians(),
+        config.origin_lon_deg.to_radians(),
+        config.origin_alt_m,
+    );
+    let (lat_rad, lon_rad, alt_m) = ecef_to_wgs84(&ecef);
+
     Some(Measurement::AdsB {
-        lat: waypoint.position[0] + px * config.position_sigma,
-        lon: waypoint.position[1] + py * config.position_sigma,
-        alt: waypoint.position[2] + pz * config.position_sigma,
+        lat: lat_rad.to_degrees(),
+        lon: lon_rad.to_degrees(),
+        alt: alt_m,
         velocity: Some(waypoint.velocity),
         time: waypoint.time,
     })
@@ -850,5 +881,51 @@ mod tests {
         assert!(partial.refraction.is_none());
         assert_eq!(partial.station_alt_m.to_bits(), 0.0_f64.to_bits());
         assert_eq!(partial.iono.unwrap().vtec_tecu, 12.0);
+    }
+
+    /// Regression: the generator once wrote local ENU meters into the
+    /// latitude/longitude fields, which are documented as degrees.
+    #[test]
+    fn adsb_report_is_geodetic_about_the_configured_origin() {
+        use rand::SeedableRng;
+        use thresh_core::geodetic::wgs84_to_enu;
+
+        let config = AdsBConfig {
+            position_sigma: 0.0,
+            dropout_rate: 0.0,
+            origin_lat_deg: 40.0,
+            origin_lon_deg: -74.0,
+            origin_alt_m: 10.0,
+        };
+        let waypoint = make_test_trajectory()[0].clone();
+        let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+        let Some(Measurement::AdsB { lat, lon, alt, .. }) =
+            generate_adsb(&waypoint, &config, &mut rng)
+        else {
+            panic!("expected an ADS-B report with dropout disabled");
+        };
+
+        // 10 km east and 5 km north of (40N, 74W) stays within a fraction of
+        // a degree of the origin, and the altitude is near the 3 km ENU height.
+        assert!((lat - 40.0).abs() < 0.1 && lat > 40.0, "lat {lat}");
+        assert!((lon + 74.0).abs() < 0.2 && lon > -74.0, "lon {lon}");
+        assert!((alt - 3010.0).abs() < 20.0, "alt {alt}");
+
+        // Converting the report back recovers the waypoint's ENU position.
+        let enu = wgs84_to_enu(
+            lat.to_radians(),
+            lon.to_radians(),
+            alt,
+            config.origin_lat_deg.to_radians(),
+            config.origin_lon_deg.to_radians(),
+            config.origin_alt_m,
+        );
+        for (axis, expected) in waypoint.position.iter().enumerate() {
+            assert!(
+                (enu[axis] - expected).abs() < 1e-3,
+                "axis {axis}: {}",
+                enu[axis]
+            );
+        }
     }
 }

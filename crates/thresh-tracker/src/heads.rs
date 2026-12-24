@@ -136,13 +136,17 @@ impl TrackHead {
         }
     }
 
-    /// Default UAV tracking head (CTRV model, 5D state).
+    /// Default UAV tracking head (CV model, 6D state `[x, vx, y, vy, z, vz]`).
+    ///
+    /// Tighter birth covariance and lower process noise than the aircraft
+    /// head, with a longer coast allowance for small, intermittently
+    /// detected targets.
     pub fn uav() -> Self {
         Self {
             class: TargetClass::Uav,
-            state_dim: 5,
+            state_dim: 6,
             process_noise_sigma: 3.0,
-            initial_covariance: vec![100.0, 100.0, 1.0, 50.0, 0.5],
+            initial_covariance: vec![100.0, 50.0, 100.0, 50.0, 100.0, 50.0],
             confirmation: ConfirmationPolicy::new(3, 5),
             deletion: DeletionPolicy::new(10),
             model: HeadModel::Cv,

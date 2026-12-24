@@ -525,6 +525,49 @@ fn parse_sbs_timestamp(fields: &[&str]) -> Option<String> {
     }
 }
 
+/// Convert an SBS `"YYYY/MM/DD HH:MM:SS.sss"` timestamp to Unix seconds.
+///
+/// SBS BaseStation output carries no time zone, so the value is interpreted
+/// as UTC. Returns `None` when the string is not in that form or a field is
+/// out of range.
+pub fn sbs_timestamp_to_unix(timestamp: &str) -> Option<f64> {
+    let (date, time) = timestamp.trim().split_once(' ')?;
+    let days = parse_sbs_date_to_days(date)?;
+    let seconds = parse_sbs_time_to_seconds(time)?;
+    Some(days as f64 * 86_400.0 + seconds)
+}
+
+/// Parse `YYYY/MM/DD` into days since the Unix epoch (proleptic Gregorian).
+fn parse_sbs_date_to_days(date: &str) -> Option<i64> {
+    let mut parts = date.trim().split('/');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: i64 = parts.next()?.parse().ok()?;
+    let day: i64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // Days-from-civil (Howard Hinnant's algorithm), with March as month 0.
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let year_of_era = y.rem_euclid(400);
+    let shifted_month = (month + 9) % 12;
+    let day_of_year = (153 * shifted_month + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    Some(era * 146_097 + day_of_era - 719_468)
+}
+
+/// Parse `HH:MM:SS(.sss)` into seconds since midnight.
+fn parse_sbs_time_to_seconds(time: &str) -> Option<f64> {
+    let mut parts = time.trim().split(':');
+    let hours: u32 = parts.next()?.parse().ok()?;
+    let minutes: u32 = parts.next()?.parse().ok()?;
+    let seconds: f64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || hours > 23 || minutes > 59 || !(0.0..60.0).contains(&seconds) {
+        return None;
+    }
+    Some(f64::from(hours) * 3600.0 + f64::from(minutes) * 60.0 + seconds)
+}
+
 /// Parse an entire SBS BaseStation file.
 pub fn parse_sbs_file(path: &Path) -> Result<Vec<SbsMessage>> {
     let content = std::fs::read_to_string(path)?;
@@ -582,8 +625,13 @@ pub fn sbs_to_measurement(msg: &SbsMessage) -> Option<Measurement> {
     // SBS altitude is in feet; convert to meters.
     let alt = msg.altitude.map(|a| a * 0.3048)?;
 
-    // We don't have a proper Unix timestamp from SBS; use 0.0 as placeholder.
-    let time = 0.0;
+    // SBS carries no time zone; the generation date/time is taken as UTC.
+    // A message with no parseable timestamp keeps the historical 0.0.
+    let time = msg
+        .timestamp
+        .as_deref()
+        .and_then(sbs_timestamp_to_unix)
+        .unwrap_or(0.0);
 
     let velocity = match (msg.ground_speed, msg.track) {
         (Some(speed_knots), Some(track_deg)) => {
@@ -965,6 +1013,43 @@ mod tests {
         assert_eq!(msg.icao24, "A00002");
         assert_eq!(msg.callsign.as_deref(), Some("UAL123"));
         assert!(msg.latitude.is_none());
+    }
+
+    #[test]
+    fn sbs_timestamp_converts_to_unix_seconds() {
+        // 2024-01-01T12:00:00Z is 1_704_110_400 s after the Unix epoch.
+        let t = sbs_timestamp_to_unix("2024/01/01 12:00:00.500").expect("valid timestamp");
+        assert!((t - 1_704_110_400.5).abs() < 1e-6);
+        assert_eq!(sbs_timestamp_to_unix("1970/01/01 00:00:00.000"), Some(0.0));
+        // Leap day and the day after it are one day apart.
+        let leap = sbs_timestamp_to_unix("2024/02/29 00:00:00").expect("leap day");
+        let next = sbs_timestamp_to_unix("2024/03/01 00:00:00").expect("day after");
+        assert!((next - leap - 86_400.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn sbs_timestamp_rejects_malformed_input() {
+        for bad in [
+            "",
+            "2024/01/01",
+            "2024-01-01 12:00:00",
+            "2024/13/01 12:00:00",
+            "2024/01/01 24:00:00",
+            "2024/01/01 12:60:00",
+            "2024/01/01 12:00",
+        ] {
+            assert!(sbs_timestamp_to_unix(bad).is_none(), "accepted {bad:?}");
+        }
+    }
+
+    #[test]
+    fn sbs_measurement_carries_the_message_time() {
+        let line = "MSG,3,111,11111,A00001,111111,2024/01/01,12:00:00.000,2024/01/01,12:00:00.000,,35000,,,40.6413,-73.7781,,,,,,0";
+        let msg = parse_sbs_line(line).expect("should parse valid SBS line");
+        match sbs_to_measurement(&msg).expect("position message converts") {
+            Measurement::AdsB { time, .. } => assert!((time - 1_704_110_400.0).abs() < 1e-6),
+            other => panic!("expected ADS-B measurement, got {other:?}"),
+        }
     }
 
     #[test]
