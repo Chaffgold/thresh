@@ -71,6 +71,13 @@ impl Fixture {
     pub fn births_enabled(&self) -> bool {
         self.birth_density > 0.0
     }
+
+    /// The same fixture, ending after its first `scans` scans.
+    pub fn truncated(&self, scans: usize) -> Self {
+        let mut fixture = self.clone();
+        fixture.scans.truncate(scans);
+        fixture
+    }
 }
 
 /// A scan being expanded: its 1-based number and its detections.

@@ -1,27 +1,31 @@
-//! Exhaustive MHT reference for the committed C1–C5 fixtures.
+//! Exhaustive MHT reference for the committed C1–C6 fixtures.
 //!
-//! The fixtures, their declared models and the expected values come from
-//! design.md Decision 6 of the `resolve-stonesoup-mht-imm-claims` change.
-//! The declared models define only these fixtures' expected values; they do
-//! not specify the production tracker's scoring, birth initialisation or
-//! gating, and nothing here exercises or asserts native output.
+//! C1–C5, their declared models and their unpruned expected values come from
+//! design.md Decision 6 of the `resolve-stonesoup-mht-imm-claims` change. C6
+//! and the results of the N-scan rule come from Decision 10 of
+//! `rebuild-native-mht-hypothesis-history`. The declared models define only
+//! these fixtures' expected values; they do not specify the production
+//! tracker's scoring, birth initialisation or gating, and nothing here
+//! exercises or asserts native output.
 //!
 //! Two enumerations run over every fixture:
 //!
 //! - the per-track-recursion oracle in `support/mht_oracle.rs`, which is
 //!   `std`-only and names no workspace crate (checked below with
-//!   `include_str!`);
+//!   `include_str!`, for every file of the support module);
 //! - a per-detection label product with a feasibility filter, written in
 //!   this file: `label_product → filter_feasible → score_labels →
 //!   key_history`. It updates tracks in information form and scores in log
 //!   space, so it shares neither enumeration order nor arithmetic with the
 //!   oracle.
 //!
+//! `support/mht_n_scan.rs` replays the N-scan commit rule over either one.
+//!
 //! # Provenance
 //!
-//! The committed constants were produced during the P0-C review by two
-//! independently written Python enumerators, one labelling each detection and
-//! one recursing per track. A third per-detection enumeration (2026-11-25)
+//! The committed constants of C1–C5 were produced during the P0-C review by
+//! two independently written Python enumerators, one labelling each detection
+//! and one recursing per track. A third per-detection enumeration (2026-11-25)
 //! matched every leaf count, best score, best history, gap and tie structure.
 //! A fourth (2026-11-25, artifact review) matched every leaf count, best score
 //! and best history, and produced the runner-up histories and scores. The
@@ -30,14 +34,24 @@
 //! that agree within 1e-12, both reproduce every constant at atol 1e-10 plus
 //! rtol 1e-9, and the C1 anchors are re-derived a third time in closed form.
 //!
-//! # Contract neutrality
+//! The N-scan results and C6 were produced for the design of the rebuild. A
+//! separate Python enumeration (2026-12-24) that prunes its live set after
+//! every scan, instead of replaying complete enumerations, matched every
+//! count, commitment and final score. It also supplied the C6 commitments at
+//! N = 1 and N = 2, which the design does not list.
 //!
-//! Assertions cover only hypothesis sets and counts, cumulative scores,
-//! within-scan exclusivity, ranking as ordered tie groups (|Δ| ≤ 1e-9,
-//! membership-only within a group, no asserted prefix ending inside a group)
-//! and the unpruned maximum. Nothing here asserts an N-scan rule, a retained
-//! set, a committed prefix, a track-ID policy, a tie-break order or native
-//! output.
+//! # What is asserted
+//!
+//! Assertions about the unpruned enumeration cover only hypothesis sets and
+//! counts, cumulative scores, within-scan exclusivity, ranking as ordered tie
+//! groups (|Δ| ≤ 1e-9, membership-only within a group, no asserted prefix
+//! ending inside a group) and the unpruned maximum.
+//!
+//! The N-scan assertions follow the `mht-tracking` requirement "N-scan
+//! pruning": the hypotheses kept after each scan, the committed decisions and
+//! the final best score. No commitment rests on a tie, so they hold for any
+//! tie-break. Nothing here asserts k-best pruning, a track-ID policy, a
+//! tie-break order or native output.
 //!
 //! History keys use the notation of the oracle module docs: per scan, track
 //! events in track order (`A z0`, `B miss`), then unassigned detections in
@@ -54,8 +68,9 @@ use std::f64::consts::PI;
 
 use support::mht_fixtures::{
     c1_deferred_resolution, c2_two_target_confirmation, c3_recent_agreement,
-    c4_birth_across_a_miss, c5_empty_final_scan,
+    c4_birth_across_a_miss, c5_empty_final_scan, c6_five_scans,
 };
+use support::mht_n_scan::{Leaf, Retained, oracle_leaves, replay_n_scan, truncated_enumerations};
 use support::mht_oracle::{self, DetectionLabel, Fixture, Hypothesis, ScanRecord, TrackEvent};
 
 /// Absolute tolerance for committed values.
@@ -69,7 +84,13 @@ const TIE_TOLERANCE: f64 = 1e-9;
 /// The spec's cap on global hypotheses per committed fixture.
 const HYPOTHESIS_BOUND: usize = 100_000;
 
-const ORACLE_SOURCE: &str = include_str!("support/mht_oracle.rs");
+/// Every file of the support module, by name.
+const SUPPORT_SOURCES: [(&str, &str); 4] = [
+    ("mod.rs", include_str!("support/mod.rs")),
+    ("mht_fixtures.rs", include_str!("support/mht_fixtures.rs")),
+    ("mht_n_scan.rs", include_str!("support/mht_n_scan.rs")),
+    ("mht_oracle.rs", include_str!("support/mht_oracle.rs")),
+];
 
 // ---------------------------------------------------------------------------
 // Committed values (design.md Decision 6 of the archived change)
@@ -111,6 +132,13 @@ struct Reference {
     runner_up: Ranked,
     gap: f64,
     ties: TieStructure,
+}
+
+/// C1–C5, whose unpruned rankings are committed below, and C6.
+fn scalar_fixtures() -> Vec<Fixture> {
+    let mut fixtures: Vec<Fixture> = references().into_iter().map(|r| r.fixture).collect();
+    fixtures.push(c6_five_scans());
+    fixtures
 }
 
 fn references() -> Vec<Reference> {
@@ -258,14 +286,6 @@ impl ScanContext<'_> {
     fn innovation_variance(&self, track: usize) -> f64 {
         self.variances[track] + self.fixture.measurement_variance
     }
-}
-
-/// A complete history from either enumeration.
-#[derive(Clone, Debug)]
-struct Leaf {
-    key: String,
-    scan_scores: Vec<f64>,
-    score: f64,
 }
 
 fn enumerate_by_detection_labels(fixture: &Fixture) -> Vec<Leaf> {
@@ -488,17 +508,6 @@ fn assert_close(actual: f64, expected: f64, what: &str) {
     );
 }
 
-fn oracle_leaves(fixture: &Fixture) -> Vec<Leaf> {
-    mht_oracle::enumerate(fixture)
-        .iter()
-        .map(|hypothesis| Leaf {
-            key: hypothesis.history_key(),
-            scan_scores: hypothesis.scan_scores.clone(),
-            score: hypothesis.score,
-        })
-        .collect()
-}
-
 /// Leaves sorted by descending score. The order inside a tie group is
 /// arbitrary and never asserted.
 fn ranked(mut leaves: Vec<Leaf>) -> Vec<Leaf> {
@@ -676,29 +685,55 @@ fn leaf_residual(a: &Leaf, b: &Leaf) -> f64 {
 
 #[test]
 fn oracle_source_names_no_thresh_crate() {
-    assert!(!ORACLE_SOURCE.is_empty());
-    assert!(
-        !ORACLE_SOURCE.contains("thresh_"),
-        "the oracle must not name a workspace crate"
-    );
+    for (file, source) in SUPPORT_SOURCES {
+        assert!(!source.is_empty(), "{file}");
+        assert!(
+            !source.contains("thresh_"),
+            "{file}: the reference must not name a workspace crate"
+        );
+    }
+}
+
+/// Whether the `use` path stays inside `std` or the support module.
+fn import_is_independent(path: &str) -> bool {
+    path.starts_with("std::") || (path.starts_with("super::") && !path.contains("super::super"))
 }
 
 #[test]
 fn oracle_source_imports_only_std() {
-    let imports: Vec<&str> = ORACLE_SOURCE
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.starts_with("use "))
-        .collect();
-    assert!(!imports.is_empty());
-    for import in imports {
-        assert!(
-            import.starts_with("use std::") || import.starts_with("use super::"),
-            "non-std import in the oracle: {import}"
-        );
+    for (file, source) in SUPPORT_SOURCES {
+        let imports: Vec<&str> = source
+            .lines()
+            .map(|line| line.trim().trim_start_matches("pub "))
+            .filter_map(|line| line.strip_prefix("use "))
+            .collect();
+        assert!(!imports.is_empty() || file == "mod.rs", "{file}");
+        for import in imports {
+            assert!(
+                import_is_independent(import),
+                "{file}: import from outside std and the support module: {import}"
+            );
+        }
+        assert!(!source.contains("crate::"), "{file}");
+        assert!(!source.contains("extern crate"), "{file}");
     }
-    assert!(!ORACLE_SOURCE.contains("crate::"));
-    assert!(!ORACLE_SOURCE.contains("extern crate"));
+}
+
+/// The source checks cover the whole support module only while the list
+/// names every module that `mod.rs` declares.
+#[test]
+fn oracle_source_checks_cover_every_support_file() {
+    let declared: BTreeSet<String> = include_str!("support/mod.rs")
+        .lines()
+        .filter_map(|line| line.strip_prefix("pub mod "))
+        .map(|module| format!("{}.rs", module.trim_end_matches(';')))
+        .chain(["mod.rs".to_string()])
+        .collect();
+    let checked: BTreeSet<String> = SUPPORT_SOURCES
+        .iter()
+        .map(|(file, _)| file.to_string())
+        .collect();
+    assert_eq!(checked, declared);
 }
 
 // ---------------------------------------------------------------------------
@@ -719,8 +754,7 @@ fn leaf_counts_match_committed_values_within_hypothesis_bound() {
 #[test]
 fn enumeration_orders_agree_on_histories_and_scores() {
     let mut worst: f64 = 0.0;
-    for reference in references() {
-        let fixture = &reference.fixture;
+    for fixture in &scalar_fixtures() {
         let oracle = oracle_leaves(fixture);
         let labelled = enumerate_by_detection_labels(fixture);
         let residual = order_residual(&oracle, &labelled, fixture.name);
@@ -740,14 +774,14 @@ fn enumeration_orders_agree_on_histories_and_scores() {
 
 #[test]
 fn no_detection_is_reused_within_a_scan() {
-    for reference in references() {
-        for hypothesis in mht_oracle::enumerate(&reference.fixture) {
+    for fixture in scalar_fixtures() {
+        for hypothesis in mht_oracle::enumerate(&fixture) {
             for record in &hypothesis.scans {
                 let counts = detection_use_counts(record);
                 assert!(
                     counts.iter().all(|&count| count == 1),
                     "{}: {} uses detections {counts:?} times",
-                    reference.fixture.name,
+                    fixture.name,
                     hypothesis.history_key()
                 );
             }
@@ -757,8 +791,7 @@ fn no_detection_is_reused_within_a_scan() {
 
 #[test]
 fn every_existing_track_has_one_event_per_scan() {
-    for reference in references() {
-        let fixture = &reference.fixture;
+    for fixture in &scalar_fixtures() {
         for hypothesis in mht_oracle::enumerate(fixture) {
             assert_eq!(hypothesis.scans.len(), fixture.scans.len());
             assert_one_event_per_existing_track(&hypothesis, fixture);
@@ -768,8 +801,7 @@ fn every_existing_track_has_one_event_per_scan() {
 
 #[test]
 fn cumulative_scores_equal_sum_of_scan_scores() {
-    for reference in references() {
-        let fixture = &reference.fixture;
+    for fixture in &scalar_fixtures() {
         for hypothesis in mht_oracle::enumerate(fixture) {
             assert_eq!(hypothesis.scan_scores.len(), fixture.scans.len());
             let sum: f64 = hypothesis.scan_scores.iter().sum();
@@ -1010,6 +1042,343 @@ fn map_without_pruning_matches_committed_best_history() {
             assert_close(map.score, reference.best.score, fixture.name);
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// The N-scan commit rule
+// ---------------------------------------------------------------------------
+
+/// Expected results of the N-scan rule for one fixture and one depth.
+struct NScanCase {
+    fixture: Fixture,
+    depth: usize,
+    /// Hypotheses kept after each scan.
+    kept: &'static [usize],
+    /// Every decision committed by the last scan, oldest first. Decisions are
+    /// never revisited, so after scan `t` the first `t − N` are committed.
+    committed: &'static [&'static str],
+    best_score: f64,
+    /// Rank of the final best history among all unpruned histories.
+    rank: usize,
+}
+
+const A_TAKES: &str = "A z0, B miss";
+const B_TAKES: &str = "A miss, B z0";
+
+/// C1–C5 from design.md Decision 10 of `rebuild-native-mht-hypothesis-history`.
+fn short_n_scan_cases() -> Vec<NScanCase> {
+    vec![
+        NScanCase {
+            fixture: c1_deferred_resolution(),
+            depth: 1,
+            kept: &[3, 3, 3],
+            committed: &[B_TAKES, B_TAKES],
+            best_score: -4.36634826630236,
+            rank: 2,
+        },
+        NScanCase {
+            fixture: c1_deferred_resolution(),
+            depth: 2,
+            kept: &[3, 9, 9],
+            committed: &[A_TAKES],
+            best_score: -4.056137962656715,
+            rank: 1,
+        },
+        NScanCase {
+            fixture: c2_two_target_confirmation(),
+            depth: 1,
+            kept: &[3, 3, 5],
+            committed: &[B_TAKES, A_TAKES],
+            best_score: -1.3983633581276353,
+            rank: 2,
+        },
+        NScanCase {
+            fixture: c2_two_target_confirmation(),
+            depth: 2,
+            kept: &[3, 9, 17],
+            committed: &[A_TAKES],
+            best_score: -1.1827855182382336,
+            rank: 1,
+        },
+        NScanCase {
+            fixture: c3_recent_agreement(),
+            depth: 1,
+            kept: &[3, 3, 2],
+            committed: &[A_TAKES, B_TAKES],
+            best_score: -7.83469287881025,
+            rank: 4,
+        },
+        NScanCase {
+            fixture: c3_recent_agreement(),
+            depth: 2,
+            kept: &[3, 7, 4],
+            committed: &[B_TAKES],
+            best_score: -4.919774326293078,
+            rank: 1,
+        },
+        NScanCase {
+            fixture: c4_birth_across_a_miss(),
+            depth: 1,
+            kept: &[6, 3, 6],
+            committed: &["A z0, z1 FA", "A z0"],
+            best_score: 11.044462926042648,
+            rank: 2,
+        },
+        NScanCase {
+            fixture: c4_birth_across_a_miss(),
+            depth: 2,
+            kept: &[6, 20, 30],
+            committed: &["A z0, z1 new"],
+            best_score: 11.96617537989422,
+            rank: 1,
+        },
+        NScanCase {
+            fixture: c5_empty_final_scan(),
+            depth: 1,
+            kept: &[3, 3, 1],
+            committed: &[B_TAKES, B_TAKES],
+            best_score: -6.741456196614258,
+            rank: 1,
+        },
+        NScanCase {
+            fixture: c5_empty_final_scan(),
+            depth: 2,
+            kept: &[3, 9, 3],
+            committed: &[B_TAKES],
+            best_score: -6.741456196614258,
+            rank: 1,
+        },
+    ]
+}
+
+/// C6. Counts, scores and ranks are from the same decision, and so are the
+/// commitments at N = 3. The commitments at N = 1 and N = 2 are this
+/// reference's own.
+fn c6_n_scan_cases() -> Vec<NScanCase> {
+    vec![
+        NScanCase {
+            fixture: c6_five_scans(),
+            depth: 1,
+            kept: &[3, 3, 3, 3, 3],
+            committed: &[B_TAKES, B_TAKES, B_TAKES, B_TAKES],
+            best_score: C6_BEST,
+            rank: 1,
+        },
+        NScanCase {
+            fixture: c6_five_scans(),
+            depth: 2,
+            kept: &[3, 9, 9, 9, 9],
+            committed: &[A_TAKES, A_TAKES, B_TAKES],
+            best_score: -6.4059991137972965,
+            rank: 3,
+        },
+        NScanCase {
+            fixture: c6_five_scans(),
+            depth: 3,
+            kept: &[3, 9, 27, 27, 27],
+            committed: &[A_TAKES, B_TAKES],
+            best_score: -6.039152683541779,
+            rank: 2,
+        },
+    ]
+}
+
+const C6_BEST: f64 = -5.8862025153065165;
+
+fn all_n_scan_cases() -> Vec<NScanCase> {
+    let mut cases = short_n_scan_cases();
+    cases.extend(c6_n_scan_cases());
+    cases
+}
+
+/// The replay over each enumeration of a scalar fixture, labelled.
+fn both_replays(fixture: &Fixture, depth: Option<usize>) -> [(&'static str, Vec<Retained>); 2] {
+    let scans = fixture.scans.len();
+    let recursion = truncated_enumerations(scans, |n| oracle_leaves(&fixture.truncated(n)));
+    let labels = truncated_enumerations(scans, |n| {
+        enumerate_by_detection_labels(&fixture.truncated(n))
+    });
+    [
+        ("per-track recursion", replay_n_scan(&recursion, depth)),
+        ("per-detection label product", replay_n_scan(&labels, depth)),
+    ]
+}
+
+fn kept_counts(steps: &[Retained]) -> Vec<usize> {
+    steps.iter().map(|step| step.kept.len()).collect()
+}
+
+fn assert_n_scan_case(case: &NScanCase) {
+    let unpruned = oracle_leaves(&case.fixture);
+    for (order, steps) in both_replays(&case.fixture, Some(case.depth)) {
+        let what = format!("{} at N = {} ({order})", case.fixture.name, case.depth);
+        assert_eq!(kept_counts(&steps), case.kept, "{what}: kept");
+        for (index, step) in steps.iter().enumerate() {
+            let settled = (index + 1).saturating_sub(case.depth);
+            assert_eq!(step.committed, case.committed[..settled], "{what}");
+        }
+        let best = &steps.last().expect("every fixture has scans").best;
+        assert_close(best.score, case.best_score, &what);
+        let above = unpruned
+            .iter()
+            .filter(|leaf| leaf.score > best.score + TIE_TOLERANCE)
+            .count();
+        assert_eq!(above + 1, case.rank, "{what}: rank");
+    }
+}
+
+#[test]
+fn n_scan_rule_matches_committed_results_for_c1_to_c5() {
+    for case in short_n_scan_cases() {
+        assert_n_scan_case(&case);
+    }
+}
+
+#[test]
+fn n_scan_rule_matches_committed_results_for_c6_at_each_depth() {
+    for case in c6_n_scan_cases() {
+        assert_n_scan_case(&case);
+    }
+}
+
+#[test]
+fn n_scan_rule_without_a_depth_keeps_every_history() {
+    let counts: [&[usize]; 6] = [
+        &[3, 9, 27],
+        &[3, 9, 51],
+        &[3, 7, 13],
+        &[6, 20, 185],
+        &[3, 9, 9],
+        &[3, 9, 27, 81, 243],
+    ];
+    for (fixture, expected) in scalar_fixtures().iter().zip(counts) {
+        // A window as long as the fixture never commits either.
+        for depth in [None, Some(fixture.scans.len())] {
+            for (order, steps) in both_replays(fixture, depth) {
+                assert_eq!(kept_counts(&steps), expected, "{}: {order}", fixture.name);
+                assert!(steps.iter().all(|step| step.committed.is_empty()));
+            }
+        }
+    }
+}
+
+#[test]
+fn c6_has_243_untied_histories() {
+    for (order, leaves) in both_rankings(&c6_five_scans()) {
+        let groups = tie_groups(&leaves);
+        assert_eq!(tie_structure(&groups), untied(243), "{order}");
+        assert_close(leaves[0].score, C6_BEST, order);
+        let smallest = leaves
+            .windows(2)
+            .map(|pair| pair[0].score - pair[1].score)
+            .fold(f64::INFINITY, f64::min);
+        // design.md records 3.1e-4 as the smallest adjacent gap.
+        assert!(
+            (3.1e-4..3.2e-4).contains(&smallest),
+            "{order}: {smallest:e}"
+        );
+    }
+}
+
+#[test]
+fn n_scan_rule_keeps_the_same_histories_from_both_enumeration_orders() {
+    for case in all_n_scan_cases() {
+        let [(_, recursion), (_, labels)] = both_replays(&case.fixture, Some(case.depth));
+        for (scan, (a, b)) in recursion.iter().zip(&labels).enumerate() {
+            let what = format!(
+                "{} at N = {}, scan {}",
+                case.fixture.name,
+                case.depth,
+                scan + 1
+            );
+            assert!(
+                order_residual(&a.kept, &b.kept, &what) <= ORDER_TOLERANCE,
+                "{what}"
+            );
+            assert_eq!(a.best.key, b.best.key, "{what}");
+        }
+    }
+}
+
+/// A commitment decided by a tie would depend on summation order, and no
+/// implementation could be required to reproduce it.
+#[test]
+fn n_scan_rule_commitments_do_not_rest_on_ties() {
+    let mut margins = Vec::new();
+    for case in all_n_scan_cases() {
+        for (_, steps) in both_replays(&case.fixture, Some(case.depth)) {
+            let removed = steps.iter().enumerate().filter_map(|(index, step)| {
+                step.margin
+                    .map(|margin| (margin, case.fixture.name, index + 1))
+            });
+            margins.extend(removed);
+        }
+    }
+    let (smallest, fixture, scan) = margins
+        .into_iter()
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .expect("commitments remove hypotheses");
+    // design.md records 0.143 (C3, scan 2) as the smallest margin.
+    assert_eq!((fixture, scan), ("C3 recent agreement", 2));
+    assert!((0.143..0.144).contains(&smallest), "{smallest}");
+}
+
+#[test]
+fn n_scan_rule_applied_only_after_the_last_scan_gives_another_result() {
+    let fixture = c4_birth_across_a_miss();
+    let every_scan = both_replays(&fixture, Some(1));
+    for (order, steps) in &every_scan {
+        assert_eq!(steps[2].kept.len(), 6, "{order}");
+    }
+    let leaves = oracle_leaves(&fixture);
+    let best = ranked(leaves.clone()).remove(0);
+    let once = leaves
+        .iter()
+        .filter(|leaf| leaf.first_decisions(2) == best.first_decisions(2))
+        .count();
+    assert_eq!(once, 9);
+}
+
+fn hand_leaf(key: &str, score: f64) -> Leaf {
+    Leaf {
+        key: key.to_string(),
+        scan_scores: vec![score],
+        score,
+    }
+}
+
+/// Three scans at N = 1, by hand. Scan 2 commits `b`, so scan 3 cannot
+/// return to `a`, although `a / p / x` has the highest score of all.
+#[test]
+fn n_scan_rule_replay_follows_a_hand_worked_case() {
+    let truncated = vec![
+        vec![hand_leaf("a", 5.0), hand_leaf("b", 1.0)],
+        vec![
+            hand_leaf("a / p", 2.0),
+            hand_leaf("b / p", 3.0),
+            hand_leaf("b / q", -9.0),
+        ],
+        vec![
+            hand_leaf("a / p / x", 9.0),
+            hand_leaf("b / p / x", 1.0),
+            hand_leaf("b / q / x", 4.0),
+            hand_leaf("b / q / y", -20.0),
+        ],
+    ];
+    let steps = replay_n_scan(&truncated, Some(1));
+    let kept: Vec<Vec<&str>> = steps
+        .iter()
+        .map(|step| step.kept.iter().map(|leaf| leaf.key.as_str()).collect())
+        .collect();
+    // The low score of `b / q` does not remove it: it agrees with the commitment.
+    assert_eq!(kept[0], ["a", "b"]);
+    assert_eq!(kept[1], ["b / p", "b / q"]);
+    assert_eq!(kept[2], ["b / q / x", "b / q / y"]);
+    assert_eq!(steps[1].committed, ["b"]);
+    assert_eq!(steps[2].committed, ["b", "q"]);
+    assert_eq!(steps[2].best.key, "b / q / x");
+    let margins: Vec<Option<f64>> = steps.iter().map(|step| step.margin).collect();
+    assert_eq!(margins, [None, Some(1.0), Some(3.0)]);
 }
 
 // ---------------------------------------------------------------------------

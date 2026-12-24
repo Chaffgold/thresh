@@ -1,7 +1,8 @@
-//! The committed scalar fixtures C1–C5 of the exhaustive MHT reference.
+//! The committed fixtures of the exhaustive MHT reference.
 //!
-//! The models and scans come from design.md Decision 6 of the
-//! `resolve-stonesoup-mht-imm-claims` change.
+//! C1–C5 come from design.md Decision 6 of the
+//! `resolve-stonesoup-mht-imm-claims` change. C6 comes from
+//! Decision 10 of `rebuild-native-mht-hypothesis-history`.
 
 use super::mht_oracle::{Fixture, Prior};
 
@@ -76,4 +77,14 @@ pub fn c4_birth_across_a_miss() -> Fixture {
 
 pub fn c5_empty_final_scan() -> Fixture {
     two_track_fixture("C5 empty final scan", &[&[2.1], &[3.0], &[]], None)
+}
+
+/// C1's model over five scans, long enough for N = 1, 2 and 3 to end with
+/// three different sets of hypotheses.
+pub fn c6_five_scans() -> Fixture {
+    two_track_fixture(
+        "C6 five scans",
+        &[&[2.1], &[3.0], &[5.0], &[4.4], &[0.3]],
+        None,
+    )
 }
