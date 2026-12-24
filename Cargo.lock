@@ -4629,6 +4629,8 @@ version = "0.3.0-dev"
 dependencies = [
  "criterion",
  "nalgebra",
+ "rand_chacha 0.9.0",
+ "rand_distr",
  "thresh-core",
  "thresh-inference",
  "thresh-synth",

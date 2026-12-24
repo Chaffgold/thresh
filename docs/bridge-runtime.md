@@ -36,7 +36,8 @@ the example supplies invented dynamics and observation noise, not defaults
 chosen by the bridge. Their linear-Gaussian reference tests exercise real
 construction and calls. The bridge provides JPDA and GM-PHD references only; it
 has no MHT or IMM entry point, because those contracts are native
-(`mht-tracking`, `imm-estimation`) and both have interim gaps. None of these
+(`mht-tracking`, `imm-estimation`). The native MHT has an interim gap, and the
+IMM's maneuvering-detection requirement is deferred. None of these
 checks certifies full-track accuracy or deployment readiness. See
 [bridge-references.md](bridge-references.md) for the scan APIs and compatibility
 limits. Missing dependencies and ordinary upstream failures remain structured

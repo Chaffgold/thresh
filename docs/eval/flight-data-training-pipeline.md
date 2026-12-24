@@ -25,7 +25,33 @@ uv run -C python python -m eval.run_tracker
 Settings: 10 Hz, seed 42, matching gate 50 m, `TrajectoryRadarConfig::default()`
 radar (≈10 m range / 1 mrad angular noise, P_d ≈ 0.9).
 
-## Analytic baseline (current)
+## Analytic baseline (current: after `correct-native-imm-mode-policies`, 2026-12-20)
+
+| Scenario | MOTA | MOTP (m) | IDF1 | ID switches | frames |
+|---|---|---|---|---|---|
+| single-cruise (1 CV target) | 0.904 | 7.1 | 0.949 | 0 | 301 |
+| two-separated (2 CV targets) | 0.894 | 6.9 | 0.944 | 0 | 301 |
+| maneuvering (CV → coordinated turn) | 0.904 | 7.2 | 0.949 | 0 | 301 |
+
+These are the **analytic-IMM baseline** that the learned components must beat,
+or at least not regress against. Task 6.8 of `flight-data-training-pipeline`
+compares against this table. It was re-measured with
+`cargo run -p thresh --bin eval-tracker -- --json` (seed 42), and a second run
+reproduced it exactly.
+
+MOTA ≈ 0.9. The ~10% gap is dominated by the pre-confirmation warm-up (the
+first few frames have ground truth but no confirmed track) plus occasional
+missed detections. **0 ID switches** and IDF1 ≈ 0.95 indicate stable identity.
+
+The IMM fixes changed the numbers. The four-mode bank's turn modes now carry
+their own altitude, so at the scenarios' 1–1.5 km altitude the combined
+estimate no longer carries a floor-share × altitude bias in z (about 20 m at
+1 km). Acceleration and turn rate are carried, the default floor is 0, and the
+turn models' Jacobians and CTRV process noise are corrected. MOTP falls from
+≈21 m to ≈7 m, the turn no longer raises it, and the maneuvering MOTA rises
+from 0.890 to 0.904.
+
+### Historical analytic baseline (pre-fix, recorded before `correct-native-imm-mode-policies`)
 
 | Scenario | MOTA | MOTP (m) | IDF1 | ID switches | frames |
 |---|---|---|---|---|---|
@@ -33,12 +59,29 @@ radar (≈10 m range / 1 mrad angular noise, P_d ≈ 0.9).
 | two-separated (2 CV targets) | 0.894 | 20.7 | 0.944 | 0 | 301 |
 | maneuvering (CV → coordinated turn) | 0.890 | 36.7 | 0.942 | 0 | 301 |
 
-These are the **analytic-IMM baseline** the learned components must beat (or at
-least not regress). MOTA ≈ 0.9 — the ~10% gap is dominated by the pre-confirmation
-warm-up (the first few frames have ground truth but no confirmed track) plus
-occasional missed detections; **0 ID switches** and IDF1 ≈ 0.94 indicate stable
-identity. MOTP rises during the turn (≈37 m vs ≈21 m), as expected for an IMM
-tracking a maneuver.
+These figures predate the F2 fix. They carry its altitude bias, and the turn
+modes reset their acceleration and turn rate every scan. Results quoted
+against them elsewhere, including the 0.890 MOTA and 20.6 m MOTP comparators
+of the first GPU runs, are historical.
+
+### Stub smoke A/B (2026-12-20, after `correct-native-imm-mode-policies`)
+
+`cargo run -p thresh --features learned-imm --bin eval-tracker -- --json
+--learned-imm --imm-model test-data/models/imm_mode_classifier.onnx` ran on
+the maintainer's Mac with the checked-in **random-weight stub**:
+
+| Scenario | MOTA (stub / analytic) | MOTP m (stub / analytic) | IDF1 (stub / analytic) |
+|---|---|---|---|
+| single-cruise | 0.904 / 0.904 | 11.1 / 7.1 | 0.949 / 0.949 |
+| two-separated | 0.894 / 0.894 | 10.2 / 6.9 | 0.944 / 0.944 |
+| maneuvering | 0.904 / 0.904 | 9.2 / 7.2 | 0.949 / 0.949 |
+
+This is a plumbing check, not a classifier result: random mode probabilities
+cost precision (MOTP) but not track continuity. The learned-IMM test lanes of
+the `onnx-tests` CI job passed on the same code
+(`thresh-filter --features learned-imm`, `thresh-tracker --features
+learned-imm`, `thresh --features onnx,learned-imm --lib --test
+eval_tracker_cli`).
 
 ## Exit criteria — status
 

@@ -24,6 +24,12 @@ nalgebra = { workspace = true }
 # Truth-identity golden test only (KeplerJ2::predict vs thresh_synth::propagate,
 # design Decision 8 tier 2); thresh-synth depends only on thresh-core, so no cycle.
 thresh-synth = { path = "../thresh-synth" }
+# Maneuvering-criterion characterisation target only (tests/
+# imm_maneuvering_criterion.rs): the approved noise stream, ChaCha12 seeded by
+# seed_from_u64 with Normal(0, 10) deviates. Exact pins keep the stream fixed;
+# both crates are already in Cargo.lock.
+rand_chacha = "=0.9.0"
+rand_distr = "=0.5.1"
 
 [[bench]]
 name = "kalman"
