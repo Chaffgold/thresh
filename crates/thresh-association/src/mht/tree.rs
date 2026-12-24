@@ -40,6 +40,10 @@ use super::kbest::{
 /// between hypotheses.
 pub trait TrackModel {
     /// Estimate of one track after a scan.
+    ///
+    /// Hypotheses and the records of past scans share states by reference, so a
+    /// state must not change through a shared reference, for example through a
+    /// `Cell`. Such a change would also rewrite the records.
     type State;
     /// A state predicted to the time of the current scan, with anything worth
     /// computing only once per prediction, such as the factor of the
@@ -515,10 +519,9 @@ impl<'a, M: TrackModel> ScanWork<'a, M> {
         gate: Option<f64>,
     ) -> Vec<AssignmentProblem> {
         let miss = (-config.detection_prob).ln_1p();
-        // Separate logarithms: a ratio of extreme densities could overflow.
-        let false_alarm = config.false_alarm_density.ln();
-        let detected = config.detection_prob.ln() - false_alarm;
-        let birth = (config.birth_density > 0.0).then(|| config.birth_density.ln() - false_alarm);
+        let detected = config.detection_prob.ln() - config.false_alarm_density.ln();
+        let birth = (config.birth_density > 0.0)
+            .then(|| log_density_ratio(config.birth_density, config.false_alarm_density));
 
         let gated: Vec<Vec<(usize, f64)>> = self
             .predictions
@@ -633,6 +636,19 @@ impl<'a, M: TrackModel> ScanWork<'a, M> {
             };
             Outcome::new(self.model, state)
         })
+    }
+}
+
+/// `ln(density / reference)` of two positive densities.
+///
+/// Within a factor of two the difference of the densities is exact, so nearly
+/// equal ones keep a ratio other than zero. Beyond that, separate logarithms
+/// avoid an overflow of the ratio.
+fn log_density_ratio(density: f64, reference: f64) -> f64 {
+    if density <= 2.0 * reference && reference <= 2.0 * density {
+        ((density - reference) / reference).ln_1p()
+    } else {
+        density.ln() - reference.ln()
     }
 }
 
@@ -1256,6 +1272,43 @@ mod tests {
             let single_birth = |leaf: &Leaf<Scalar>| leaf.tracks().len() == 1 && holds(leaf, key);
             assert!(tree.leaves().iter().any(single_birth), "{key:?}");
         }
+    }
+
+    /// The two logarithms round to the same number here. A new track must still
+    /// score below a false alarm, or ties could crowd out some of the births.
+    #[test]
+    fn births_stay_below_false_alarms_when_the_densities_almost_agree() {
+        let false_alarm_density: f64 = 1e-6;
+        let birth_density = false_alarm_density.next_down();
+        assert_eq!(birth_density.ln(), false_alarm_density.ln());
+        let detections: Vec<f64> = (0..49).map(|j| f64::from(j) * 100.0).collect();
+        let config = MhtTreeConfig {
+            false_alarm_density,
+            birth_density,
+            ..pruned(3, 50, BASE)
+        };
+        let mut tree = tree(config, vec![]);
+        tree.step(&Walk::default(), &detections, Some(9.0));
+        assert!(tree.leaves()[0].tracks().is_empty());
+        for detection in 0..detections.len() {
+            let key = TrackKey::Born { scan: 1, detection };
+            let single_birth = |leaf: &Leaf<Scalar>| leaf.tracks().len() == 1 && holds(leaf, key);
+            assert!(tree.leaves().iter().any(single_birth), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn log_density_ratio_is_accurate_near_one_and_finite_at_the_extremes() {
+        assert_eq!(log_density_ratio(3.0, 3.0), 0.0);
+        let next = log_density_ratio(1.0 + f64::EPSILON, 1.0);
+        assert!((next / f64::EPSILON - 1.0).abs() < 1e-14);
+        for (birth, false_alarm) in [(0.02, 0.01), (0.021, 0.01), (0.005, 0.01), (1e-7, 1e-6)] {
+            let expected = f64::ln(birth / false_alarm);
+            let ratio = log_density_ratio(birth, false_alarm);
+            assert!((ratio - expected).abs() < 1e-14, "{birth} / {false_alarm}");
+        }
+        assert!(log_density_ratio(f64::MAX, f64::MIN_POSITIVE).is_finite());
+        assert!(log_density_ratio(f64::MIN_POSITIVE, f64::MAX).is_finite());
     }
 
     #[test]
