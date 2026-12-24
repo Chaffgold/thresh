@@ -67,7 +67,7 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
 
 ## 6. PR 2b: prepare the tracker without changing behaviour
 
-- [ ] 6.1 Start from `develop` with 2a merged, and with #179 merged or its state recorded. Extract the bodies of single-model prediction, the Kalman update, the padded observation matrix and birth initialisation into free functions that both paths can call. **Verify:** `cargo test -p thresh-tracker` passes with no edited test, `cargo test -p thresh-data benchmark --release` passes with no edited expected value, and the benchmark CLI prints identical metrics before and after the extraction for every scenario below. Record both outputs in the PR:
+- [x] 6.1 Start from `develop` with 2a merged, and with #179 merged or its state recorded. Extract the bodies of single-model prediction, the Kalman update, the padded observation matrix and birth initialisation into free functions that both paths can call. **Verify:** `cargo test -p thresh-tracker` passes with no edited test, `cargo test -p thresh-data benchmark --release` passes with no edited expected value, and the benchmark CLI prints identical metrics before and after the extraction for every scenario below. Record both outputs in the PR:
   - `cargo build -p thresh-data --bin thresh-data`, then `./target/debug/thresh-data run <file>` for each `crates/thresh-data/scenarios/synth-*.toml` and `ballistic-*.toml`
   - `cargo build -p thresh-data --features orbital --bin thresh-data`, then the same for each `orbital-*.toml`
 

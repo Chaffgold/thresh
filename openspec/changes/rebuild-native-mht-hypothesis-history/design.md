@@ -426,6 +426,7 @@ The output is always the currently best explanation. When that changes, a track 
 - **[Prototype code is not reviewed code]** → The implementation is written from this design and must pass the conformance target. No acceptance value depends on the prototype alone, except the clutter scenario's hit count (36 of 40, against 40 of 40 observed in all 20 seeds).
 - **[Extracting shared functions could change Hungarian results]** → Existing tracker tests must pass unedited, and the benchmark CLI that CI runs must print the same metrics for every synthetic, ballistic and orbital scenario before and after the extraction (task 6.1). The `thresh-data` unit tests alone do not compare those scenarios with their baselines.
 - **[Merge conflicts with #176 and #179]** → 2b starts from `develop` after #179; the trial archive is repeated after each rebase.
+  - *State when 2b started (2026-12-24):* #176, #178 and #179 were still open. #179, at `95ea791`, makes the UAV head 6-D and adds one test at the end of `mod tests` in `tracker.rs`. Until it merges, the UAV head is 5-D and panics at its first prediction, so no 2b test uses a UAV-classed track, and 2b adds nothing at the end of that module. The 2b branch also contains #184 (`fix-imm-tracker-class-births`), which `develop` did not have yet.
 
 ## Migration Plan
 
