@@ -29,7 +29,7 @@ use std::num::NonZeroUsize;
 use std::rc::Rc;
 
 use super::kbest::{
-    AssignmentProblem, AssignmentSolver, Child, Choice, best_children, k_best_children,
+    AssignmentProblem, AssignmentSolver, Child, Choice, Subset, best_children, k_best_children,
 };
 
 /// State estimation for the tracks of an [`MhtTree`].
@@ -157,8 +157,7 @@ pub struct MhtTreeConfig {
     /// all with the same score. A smaller limit leaves some detections without
     /// a hypothesis that starts their track.
     ///
-    /// The time per scan grows with this limit and steeply with the number of
-    /// detections, see [`MhtTree`].
+    /// The time per scan grows with this limit, see [`MhtTree`].
     pub k_best: Option<NonZeroUsize>,
 }
 
@@ -310,12 +309,16 @@ impl<S> Leaf<S> {
 /// One list of hypotheses covers the whole scene. The ambiguities of unrelated
 /// tracks multiply and compete for the same `k_best` places.
 ///
-/// The time per scan grows faster than the square of the number of detections
-/// M. Up to `k_best * M` assignment problems are solved, and each covers up to
-/// M detections with a cost for every track and every detection. The memory
-/// used during a scan grows with `k_best * M²`. Every detection counts, also
-/// clutter far from all tracks. When `λ_B < λ_FA`, the limit itself has to grow
-/// with M, see [`k_best`](MhtTreeConfig::k_best).
+/// A scan with M detections solves one assignment problem per hypothesis and up
+/// to `k_best * M` more. A bound on the score usually rules out most of the
+/// latter, but that is not guaranteed. The time to solve a problem grows with
+/// M, with the number of tracks and with the number of pairs of a track and a
+/// detection inside the gate. The memory used during a scan grows with `k_best`
+/// times the sum of these three.
+///
+/// Detections far from every track are cheap, but they still count towards the
+/// limit: when `λ_B < λ_FA`, it has to grow with M, see
+/// [`k_best`](MhtTreeConfig::k_best).
 #[derive(Debug)]
 pub struct MhtTree<S> {
     config: MhtTreeConfig,
@@ -370,11 +373,12 @@ impl<S> MhtTree<S> {
     ) -> Option<Rc<ScanRecord<S>>> {
         self.scan += 1;
         let mut work = ScanWork::new(model, detections, self.scan, &self.leaves);
-        let problems = work.assignment_problems(&self.leaves, &self.config, gate);
+        let births = work.birth_values(&self.config);
+        let problems = work.assignment_problems(&self.leaves, &self.config, gate, &births);
         let mut best = best_children(&problems, &mut self.solver);
         let committed = self.decide_commitment(&best);
         if let Some(record) = &committed {
-            best.retain(|child| self.leaves[child.parent].agrees_with(record));
+            best.retain(|(child, _)| self.leaves[child.parent].agrees_with(record));
         }
         let kept = k_best_children(&problems, best, self.config.k_best, &mut self.solver);
         let committed_scans = usize::from(committed.is_some());
@@ -415,12 +419,12 @@ impl<S> MhtTree<S> {
 
     /// The scan that leaves the window, as decided by the parent of the best
     /// child. `None` while the window is still filling.
-    fn decide_commitment(&self, best: &[Child]) -> Option<Rc<ScanRecord<S>>> {
+    fn decide_commitment(&self, best: &[(Child, Subset)]) -> Option<Rc<ScanRecord<S>>> {
         let depth = self.config.n_scan?.get();
         if self.scan <= depth {
             return None;
         }
-        let parent = &self.leaves[best.iter().max()?.parent];
+        let parent = &self.leaves[best.iter().map(|(child, _)| child).max()?.parent];
         parent.window.first().map(Rc::clone)
     }
 }
@@ -512,30 +516,28 @@ impl<'a, M: TrackModel> ScanWork<'a, M> {
 
     /// One problem per hypothesis. An option's value is relative to missing
     /// the track, which makes the misses a constant of the problem.
-    fn assignment_problems(
+    fn assignment_problems<'b>(
         &self,
         leaves: &[Leaf<M::State>],
         config: &MhtTreeConfig,
         gate: Option<f64>,
-    ) -> Vec<AssignmentProblem> {
+        births: &'b [Option<f64>],
+    ) -> Vec<AssignmentProblem<'b>> {
         let miss = (-config.detection_prob).ln_1p();
         let detected = config.detection_prob.ln() - config.false_alarm_density.ln();
-        let birth = (config.birth_density > 0.0)
-            .then(|| log_density_ratio(config.birth_density, config.false_alarm_density));
-
         let gated: Vec<Vec<(usize, f64)>> = self
             .predictions
             .iter()
             .map(|prediction| self.gated_detections(prediction, gate, detected - miss))
             .collect();
-        let labels = self.label_options(birth);
         leaves
             .iter()
             .zip(&self.prediction_of)
             .map(|(leaf, prediction_of)| AssignmentProblem {
                 base_score: leaf.score + miss * leaf.tracks.len() as f64,
                 track_count: leaf.tracks.len(),
-                options: options_by_detection(&labels, &gated, prediction_of),
+                births,
+                tracks: tracks_by_detection(births.len(), &gated, prediction_of),
             })
             .collect()
     }
@@ -563,16 +565,13 @@ impl<'a, M: TrackModel> ScanWork<'a, M> {
             .collect()
     }
 
-    /// For each detection, the choices that involve no existing track.
-    fn label_options(&self, birth: Option<f64>) -> Vec<Vec<(Choice, f64)>> {
+    /// For each detection, the value of starting a track. `None` if it cannot.
+    fn birth_values(&self, config: &MhtTreeConfig) -> Vec<Option<f64>> {
+        let value = (config.birth_density > 0.0)
+            .then(|| log_density_ratio(config.birth_density, config.false_alarm_density));
         self.births
             .iter()
-            .map(|born| {
-                let new_track = birth.filter(|_| born.is_some());
-                std::iter::once((Choice::FalseAlarm, 0.0))
-                    .chain(new_track.map(|value| (Choice::NewTrack, value)))
-                    .collect()
-            })
+            .map(|born| value.filter(|_| born.is_some()))
             .collect()
     }
 
@@ -652,19 +651,19 @@ fn log_density_ratio(density: f64, reference: f64) -> f64 {
     }
 }
 
-/// Adds the gated tracks of one hypothesis to the label options of the scan.
-fn options_by_detection(
-    labels: &[Vec<(Choice, f64)>],
+/// For each detection, the tracks of one hypothesis that can be assigned it.
+fn tracks_by_detection(
+    detections: usize,
     gated: &[Vec<(usize, f64)>],
     prediction_of: &[usize],
-) -> Vec<Vec<(Choice, f64)>> {
-    let mut options = labels.to_vec();
+) -> Vec<Vec<(usize, f64)>> {
+    let mut tracks = vec![Vec::new(); detections];
     for (track, &prediction) in prediction_of.iter().enumerate() {
         for &(detection, value) in &gated[prediction] {
-            options[detection].push((Choice::Track(track), value));
+            tracks[detection].push((track, value));
         }
     }
-    options
+    tracks
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-//! Time per scan of the MHT tree on a dense scene.
+//! Time per scan of the MHT tree on a dense scene, for three levels of clutter.
 //!
 //! Ten targets fly in line, 20 m apart, with a position noise of 5 m, so that
 //! each detection can belong to several of them. The tree starts with a track
@@ -6,8 +6,9 @@
 //! once, which would hide part of the cost. New-track branches stay enabled,
 //! and a track retires after five misses in a row.
 //!
-//! The budget is a median of 10 ms per scan on the maintainer's machine. It is
-//! not checked in CI, because shared runners are too noisy.
+//! The budget is a median of 10 ms per scan at about 20 and about 50 detections
+//! on the maintainer's machine. It is not checked in CI, because shared runners
+//! are too noisy.
 
 use std::hint::black_box;
 use std::num::NonZeroUsize;
@@ -25,10 +26,17 @@ const VELOCITY: Vector3<f64> = Vector3::new(5.0, 3.0, 0.0);
 const NOISE_SIGMA: f64 = 5.0;
 const DETECTION_PROB: f64 = 0.9;
 const FALSE_ALARM_DENSITY: f64 = 1e-6;
-/// Volume in which clutter appears. Eleven false alarms per scan match the
-/// density above, and with nine detected targets give 20 detections.
+/// Volume in which clutter appears.
 const CLUTTER_BOX: Vector3<f64> = Vector3::new(400.0, 275.0, 100.0);
-const CLUTTER: usize = 11;
+/// Name of each case and its false alarms per scan. Nine targets are detected
+/// on average, which gives the detection count in the name. Eleven false alarms
+/// match the density above. The other cases do not change the setting, so that
+/// only the number of detections differs.
+const CASES: [(&str, usize); 3] = [
+    ("mht_10_targets_20_detections", 11),
+    ("mht_10_targets_50_detections", 41),
+    ("mht_10_targets_100_detections", 91),
+];
 const SCANS: usize = 40;
 /// Squared distance. Wide, as in the tracker's own MHT tests.
 const GATE: f64 = 50.0;
@@ -155,7 +163,7 @@ fn target_position(target: usize, scan: usize) -> Vector3<f64> {
 }
 
 /// Detections of one scan: detected targets first, then false alarms.
-fn detections(rng: &mut StdRng, scan: usize) -> Vec<Vector3<f64>> {
+fn detections(rng: &mut StdRng, scan: usize, clutter: usize) -> Vec<Vector3<f64>> {
     let mut detections = Vec::new();
     for target in 0..TARGETS {
         let noise = Vector3::from_fn(|_, _| NOISE_SIGMA * normal(rng));
@@ -163,7 +171,7 @@ fn detections(rng: &mut StdRng, scan: usize) -> Vec<Vector3<f64>> {
             detections.push(target_position(target, scan) + noise);
         }
     }
-    for _ in 0..CLUTTER {
+    for _ in 0..clutter {
         detections.push(CLUTTER_BOX.map(|side| side * rng.random::<f64>()));
     }
     detections
@@ -186,14 +194,16 @@ fn initial_tree(model: &ConstantVelocity) -> MhtTree<Estimate> {
 
 /// Each iteration is one scan. The scene continues across samples and starts
 /// again at its end, so the samples cover all of it evenly.
-fn mht_10_targets_20_detections(c: &mut Criterion) {
+fn bench_scene(c: &mut Criterion, name: &str, clutter: usize) {
     let mut rng = StdRng::seed_from_u64(42);
-    let scene: Vec<_> = (1..=SCANS).map(|scan| detections(&mut rng, scan)).collect();
+    let scene: Vec<_> = (1..=SCANS)
+        .map(|scan| detections(&mut rng, scan, clutter))
+        .collect();
     let model = ConstantVelocity::new();
     let mut tree = initial_tree(&model);
     let mut position = 0;
     let mut times = Vec::new();
-    c.bench_function("mht_10_targets_20_detections", |b| {
+    c.bench_function(name, |b| {
         b.iter_custom(|scans| {
             let mut elapsed = Duration::ZERO;
             for _ in 0..scans {
@@ -213,6 +223,12 @@ fn mht_10_targets_20_detections(c: &mut Criterion) {
     report_scan_times(times);
 }
 
+fn mht_dense_scenes(c: &mut Criterion) {
+    for (name, clutter) in CASES {
+        bench_scene(c, name, clutter);
+    }
+}
+
 /// Criterion averages the scans of a sample. The budget is a median over
 /// single scans, so that is printed as well.
 fn report_scan_times(mut times: Vec<Duration>) {
@@ -225,5 +241,5 @@ fn report_scan_times(mut times: Vec<Duration>) {
     }
 }
 
-criterion_group!(benches, mht_10_targets_20_detections);
+criterion_group!(benches, mht_dense_scenes);
 criterion_main!(benches);
