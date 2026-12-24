@@ -289,11 +289,13 @@ Largest λ_FA per m³ that satisfies it for P_D = 0.9 and λ_B = 0.1 λ_FA, with
 
 ## Decisions for the maintainer
 
-The artifacts are written for the recommended options, so work can start once these are confirmed. Task 1.1 records the answers. Each entry says what changes if you choose differently.
+The maintainer approved all five recommendations on 2026-12-24, and the artifacts are written for them. Each entry keeps the alternatives and what they would have changed.
 
-One default is treated as settled, but you can veto it: the N-scan commit rule (Decision 12). It replaces the live spec's merge rule with "trust the best explanation about anything older than N scans". A different rule would change the "N-scan pruning" requirement, the reference counts in 2.2 and the conformance tests.
+The maintainer also approved the N-scan commit rule (Decision 12) on the same date. It replaces the live spec's merge rule with "trust the best explanation about anything older than N scans". A different rule would change the "N-scan pruning" requirement, the reference counts in 2.2 and the conformance tests.
 
 ### MD1. How uncertain should a new MHT track's position be?
+
+**Decided (maintainer, 2026-12-24):** Option A. A new MHT track's position is as uncertain as the measurement.
 
 - **Option A (recommended): as uncertain as the measurement.** MHT works with the settings the repository already uses, and it matches how the reference starts tracks.
 - **Option B: keep the wide per-class value.** Nothing about births changes, but the default class never starts a track with today's test settings. You would have to use N = 5 or more, and that still failed in 40% of runs with births at a tenth of the clutter density.
@@ -303,6 +305,8 @@ One default is treated as settled, but you can veto it: the N-scan commit rule (
 **If you choose differently:** the "Birth state" requirement, the three initiation scenarios and Decision 6's table change.
 
 ### MD2. Is a limit of about ten well-separated targets acceptable for the first release?
+
+**Decided (maintainer, 2026-12-24):** Option A. The first release ships with the limit documented; clustering is a separate change.
 
 One list of hypotheses covers the whole scene. If ten targets appear together, their uncertainties multiply and use up the list. Closely spaced targets use it up faster, because each detection could belong to several of them.
 
@@ -328,6 +332,8 @@ One list of hypotheses covers the whole scene. If ten targets appear together, t
 
 ### MD3. May `association_strategy` stop being a public field?
 
+**Decided (maintainer, 2026-12-24):** Option A. `association_strategy` becomes private with a getter.
+
 - **Option A (recommended): make it private with a getter.** Code that reads it adds parentheses. Code that assigns it no longer compiles; nothing in this repository does. This removes the only way to combine IMM with MHT, and the hidden fallback that ignores the caller's settings.
 - **Option B: keep it public and return an error or panic at the next scan** when the combination is unsupported. Nothing breaks at compile time, but the failure appears late.
 
@@ -336,6 +342,8 @@ One list of hypotheses covers the whole scene. If ten targets appear together, t
 
 ### MD4. Must callers always give the clutter and birth densities?
 
+**Decided (maintainer, 2026-12-24):** Option A. Callers always give both densities; there are no defaults.
+
 - **Option A (recommended): yes, both, with no defaults.** Any positive birth density is accepted, including one above the clutter density, which is right for a scene with almost no clutter. The documentation suggests starting with the real clutter density and a birth density of 0.01 to 0.1 of it.
 - **Option B: also reject a birth density at or above the clutter density.** This blocks a setting that produced several times more false tracks (6.4 against 0.65 per run for aircraft [P-tree]), but also blocks legitimate low-clutter scenes.
 - **Option C: provide defaults.** Convenient, but workable values differ by more than four orders of magnitude between target classes, and a wrong one shows up only as "no tracks".
@@ -343,6 +351,8 @@ One list of hypotheses covers the whole scene. If ten targets appear together, t
 **If you choose B or C:** one clause of "Multi-hypothesis tracker configuration" and its test change.
 
 ### MD5. May a reported track disappear and come back?
+
+**Decided (maintainer, 2026-12-24):** Option A. A reported track may disappear and return with its old ID.
 
 The output is always the currently best explanation. When that changes, a track started within the last N scans may vanish or be replaced, and may return with its old ID. A track that was deleted after a long gap can return too, if a rival explanation still held it.
 

@@ -6,8 +6,8 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
 
 ## 1. PR 2a: decisions and starting point
 
-- [ ] 1.1 Record the maintainer's answers to MD1–MD5 in `design.md`, each with its date. If an answer differs from the recommendation, update the specs, design and tasks that the entry names before writing code. **Verify:** `grep -c "^\*\*Decided" openspec/changes/rebuild-native-mht-hypothesis-history/design.md` prints 5, and `openspec validate rebuild-native-mht-hypothesis-history --strict --no-interactive` passes.
-- [ ] 1.2 Rebase on `develop`. Check whether #176, #178, #179 and #180 have merged. If #176 has, confirm that this change's two `track-management` blocks still equal the live text apart from the added sentences, the added scenarios and the condition on "Single detection initialization". **Verify:** `openspec validate --all --strict --no-interactive` passes, and an archive run on a temporary copy, deleted afterwards, changes only the requirements named in `proposal.md`.
+- [x] 1.1 Record the maintainer's answers to MD1–MD5 in `design.md`, each with its date. If an answer differs from the recommendation, update the specs, design and tasks that the entry names before writing code. **Verify:** `grep -c "^\*\*Decided" openspec/changes/rebuild-native-mht-hypothesis-history/design.md` prints 5, and `openspec validate rebuild-native-mht-hypothesis-history --strict --no-interactive` passes.
+- [x] 1.2 Rebase on `develop`. Check whether #176, #178, #179 and #180 have merged. If #176 has, confirm that this change's two `track-management` blocks still equal the live text apart from the added sentences, the added scenarios and the condition on "Single detection initialization". **Verify:** `openspec validate --all --strict --no-interactive` passes, and an archive run on a temporary copy, deleted afterwards, changes only the requirements named in `proposal.md`.
 
 ## 2. PR 2a: extend the exhaustive reference
 
