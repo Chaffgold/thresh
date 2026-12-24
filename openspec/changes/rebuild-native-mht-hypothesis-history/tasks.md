@@ -84,17 +84,17 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
   - make `association_strategy` private, with a getter.
 
   **Verify:** unit tests reject each invalid parameter by name, including a NaN gate, a negative gate, and a noise of 0 or NaN. An infinite gate is accepted, and a Hungarian tracker still accepts every one of those values. A `compile_fail` doctest shows that the field cannot be assigned. A test shows that an IMM tracker reports Hungarian. `cargo test -p thresh-tracker --doc` passes.
-- [ ] 7.3 Branch `step` and `step_classed` to the MHT path before prediction. Publish `tracks` from the best leaf, sorted by ID. Keep published history per ID and drop it when no leaf holds the ID. Remove `step_mht`, `build_mht_likelihoods`, the `HypothesisTree::new(100, 3)` fallback and the `#[allow(dead_code)]` of 7.1. **Verify:** `grep -n "allow(dead_code)" crates/thresh-tracker/src/lib.rs crates/thresh-tracker/src/mht.rs` and `grep -n "HypothesisTree\|build_mht_likelihoods" -r crates/thresh-tracker` print nothing, and `cargo test -p thresh-tracker` passes with `mht_dense_clutter_maintains_track` replaced in the same commit by 8.1's clutter test.
-- [ ] 7.4 Route `reclassify`, `nis_stats` and `reset_nis_stats` through the tree (design Decision 8). **Verify:** `cargo test -p thresh-tracker --lib mht::` passes tests that:
+- [x] 7.3 Branch `step` and `step_classed` to the MHT path before prediction. Publish `tracks` from the best leaf, sorted by ID. Keep published history per ID and drop it when no leaf holds the ID. Remove `step_mht`, `build_mht_likelihoods`, the `HypothesisTree::new(100, 3)` fallback and the `#[allow(dead_code)]` of 7.1. **Verify:** `grep -n "allow(dead_code)" crates/thresh-tracker/src/lib.rs crates/thresh-tracker/src/mht.rs` and `grep -n "HypothesisTree\|build_mht_likelihoods" -r crates/thresh-tracker` print nothing, and `cargo test -p thresh-tracker` passes with `mht_dense_clutter_maintains_track` replaced in the same commit by 8.1's clutter test.
+- [x] 7.4 Route `reclassify`, `nis_stats` and `reset_nis_stats` through the tree (design Decision 8). **Verify:** `cargo test -p thresh-tracker --lib mht::` passes tests that:
   - reclassify a track from 6-D to 7-D and then force a change of best hypothesis;
   - count 17 NIS samples on the clean target;
   - on the clean target with λ_FA = 5e-6, λ_B = 5e-7 and N = 5, report no track before scan 5, 2 samples after scan 5 and 17 after scan 20. Counting only the best hypothesis's newest update at each scan gives 16, so this is the test that catches that mistake;
   - count only later updates after a reset.
-- [ ] 7.5 Delete `crates/thresh-association/src/mht/legacy.rs` with its 9 tests and re-exports. **Verify:** `grep -rn "HypothesisTree" crates` prints nothing, and `cargo test --workspace --exclude thresh-py` passes.
+- [x] 7.5 Delete `crates/thresh-association/src/mht/legacy.rs` with its 9 tests and re-exports. **Verify:** `grep -rn "HypothesisTree" crates` prints nothing, and `cargo test --workspace --exclude thresh-py` passes.
 
 ## 8. PR 2b: tracker acceptance tests
 
-- [ ] 8.1 Add the target `crates/thresh-tracker/tests/mht_tracker.rs` with fixed seeds and these tests:
+- [x] 8.1 Add the target `crates/thresh-tracker/tests/mht_tracker.rs` with fixed seeds and these tests:
   - **clean target:** no track after scans 1 and 2. After scan 3, one confirmed track with 3 hits and age 2. One ID ever, and 20 hits at the end. This is the test for "Hit counts follow the reported history";
   - **withdrawn and restored:** λ_FA = 1e-8, λ_B = 2e-8, N = 3, k = 50, detections at scans 1, 3 and 4. Check the `TrackId`, `total_hits`, `age` and lifecycle after each scan: one tentative track, none, the same ID with 2 hits, then confirmed with 3 hits;
   - **deleted and restored:** the scene of "A deleted track is restored by a rival hypothesis": absent after scan 13, and back after scan 14, confirmed, with its original ID and 10 hits. The two hypotheses are 0.3 nats apart at scan 13, so confirm the scan numbers on the real implementation;
@@ -108,13 +108,15 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
   - **empty first scan, and several births in one scan.**
 
   Write the clean-target and clutter tests after 7.2 and before 7.3, and confirm that both fail against the old path. **Verify:** `cargo test -p thresh-tracker --test mht_tracker` passes in under 30 s in a debug build, and the PR records the two failures on the old path.
-- [ ] 8.2 Add two characterisation tests to that target, named `characterisation_*` and documented as not being requirements:
+
+  Note on the clean target: the test asserts age 3 after scan 3, not 2. A track has age 1 at its birth (`Track::new`) under every strategy, and the track of scan 3 was born at scan 1.
+- [x] 8.2 Add two characterisation tests to that target, named `characterisation_*` and documented as not being requirements:
   - ten simultaneous targets of class Unknown, 200 m apart with a common velocity: 5 m noise, no clutter, λ_FA = 1e-6 and λ_B = 1e-7 per m³, N = 3, k = 50, 40 scans, fixed seed. Record the scan at which all are confirmed, and assert only that all ten are tracked at the end. Also record the result at 20 m spacing, without an assertion: 4 to 6 of 10 were confirmed in the review runs;
   - crossing targets in clutter over at least 10 seeds: MHT keeps both IDs in at least as many runs as Hungarian.
 
   **Verify:** the same command passes within the same 30 s. If either test fails, report the measured values to the maintainer instead of loosening the assertion.
-- [ ] 8.3 Protect the target in the manifest, `REQUIRED_TARGETS`, `valid_manifest_body` and `docs/native-reference-tests.md`. **Verify:** the self-test and the gate pass.
-- [ ] 8.4 Add an MHT case (10 targets, 10 clutter detections, k = 100, N = 3) to `crates/thresh-tracker/benches/tracker_step.rs`. **Verify:** `cargo bench -p thresh-tracker --bench tracker_step -- mht` runs, and the median is at most 10 ms per scan on the machine recorded in the PR. If it is not, report before merging.
+- [x] 8.3 Protect the target in the manifest, `REQUIRED_TARGETS`, `valid_manifest_body` and `docs/native-reference-tests.md`. **Verify:** the self-test and the gate pass.
+- [x] 8.4 Add an MHT case (10 targets, 10 clutter detections, k = 100, N = 3) to `crates/thresh-tracker/benches/tracker_step.rs`. **Verify:** `cargo bench -p thresh-tracker --bench tracker_step -- mht` runs, and the median is at most 10 ms per scan on the machine recorded in the PR. If it is not, report before merging.
 
 ## 9. PR 2b: documentation
 
