@@ -883,6 +883,29 @@ mod tests {
         assert_eq!(partial.iono.unwrap().vtec_tecu, 12.0);
     }
 
+    /// Latitude, longitude and altitude of an ADS-B report, or NaNs for
+    /// anything else (callers assert the variant first).
+    fn adsb_position(report: Option<Measurement>) -> (f64, f64, f64) {
+        match report {
+            Some(Measurement::AdsB { lat, lon, alt, .. }) => (lat, lon, alt),
+            _ => (f64::NAN, f64::NAN, f64::NAN),
+        }
+    }
+
+    #[test]
+    fn adsb_report_is_dropped_at_full_dropout() {
+        use rand::SeedableRng;
+
+        let config = AdsBConfig {
+            dropout_rate: 1.0,
+            ..AdsBConfig::default()
+        };
+        let waypoint = make_test_trajectory()[0].clone();
+        let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+        assert!(generate_adsb(&waypoint, &config, &mut rng).is_none());
+        assert!(adsb_position(None).0.is_nan());
+    }
+
     /// Regression: the generator once wrote local ENU meters into the
     /// latitude/longitude fields, which are documented as degrees.
     #[test]
@@ -899,11 +922,9 @@ mod tests {
         };
         let waypoint = make_test_trajectory()[0].clone();
         let mut rng = rand::rngs::StdRng::seed_from_u64(1);
-        let Some(Measurement::AdsB { lat, lon, alt, .. }) =
-            generate_adsb(&waypoint, &config, &mut rng)
-        else {
-            panic!("expected an ADS-B report with dropout disabled");
-        };
+        let report = generate_adsb(&waypoint, &config, &mut rng);
+        assert!(matches!(report, Some(Measurement::AdsB { .. })));
+        let (lat, lon, alt) = adsb_position(report);
 
         // 10 km east and 5 km north of (40N, 74W) stays within a fraction of
         // a degree of the origin, and the altitude is near the 3 km ENU height.
