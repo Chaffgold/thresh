@@ -27,7 +27,7 @@ Timings came from a shared machine. Treat every prototype figure as direction an
 **Goals:**
 - Native MHT that satisfies every `mht-tracking` requirement and is compared with the exhaustive reference after every scan.
 - A tree that is generic over state, likelihood and birth, so that the one-dimensional reference fixtures and the tracker run the same code.
-- Two pull requests that each leave the workspace building and passing.
+- Pull requests that each leave the workspace building and passing.
 
 **Non-Goals:**
 - Splitting the scene into independent clusters (MD2), IMM tracks under MHT (MD3), per-track detection probability.
@@ -38,7 +38,7 @@ Timings came from a shared machine. Treat every prototype figure as direction an
 
 | Default | Outcome |
 |---|---|
-| D1 one change, two PRs | **Kept.** Added a rule: 2a puts the new tree beside the old one, and 2b deletes the old one. |
+| D1 one change, two PRs | **Kept.** Added a rule: 2a puts the new tree beside the old one, and 2b deletes the old one. A small speed-up PR between the two was added later (Decision 13). |
 | D2 score terms and χ² gate | **Kept.** Two additions: a birth's position covariance is the measurement noise (Decision 5, MD1), and both densities are required values (Decision 9, MD4). |
 | D3 per-hypothesis states, generic, reclaimed | **Kept, made precise.** States are shared between hypotheses that have the same history for that track. Expansion uses ranked assignment, because full enumeration is not feasible. The model interface also needs retirement and an edit operation. |
 | D4 births inside the tree | **Kept.** |
@@ -271,7 +271,7 @@ Largest λ_FA per m³ that satisfies it for P_D = 0.9 and λ_B = 0.1 λ_FA, with
 | 10 targets, about 20 detections, 20 m spacing | 6.2 ms mean, 13.9 ms maximum | 10 ms median per scan on the maintainer's machine |
 | 1 target, 40 clutter detections | 20 ms mean, 80 ms maximum | none; documented |
 
-**Measured on the 2a implementation (2026-12-24).** `benches/mht.rs` with only its clutter count changed, 10 targets, k = 100 and N = 3, on an Apple A18 Pro that was also running other work (load average about 20):
+**Measured on the 2a implementation (2026-12-24), before Decision 13.** `benches/mht.rs` with only its clutter count changed, 10 targets, k = 100 and N = 3, on an Apple A18 Pro that was also running other work (load average about 20):
 
 | Detections per scan | Median per scan | Longest |
 |---|---|---|
@@ -279,7 +279,7 @@ Largest λ_FA per m³ that satisfies it for P_D = 0.9 and λ_B = 0.1 λ_FA, with
 | about 50 | 18 ms | 53 ms |
 | about 100 | 97 ms | 158 ms |
 
-The budget covers the first row only. The other rows are a known limit: cost grows faster than the square of the detection count, and clutter far from every track counts too. The tracker's dynamic matrices will add to these times (task 8.4).
+The original budget covers the first row only. The other rows led to the speed-up pull request, which extends the budget to 50 detections and records its own measurements in Decision 13. The tracker's dynamic matrices will add to these times (task 8.4).
 
 - The time budget is measured by a Criterion bench and recorded. It is not a CI gate, because shared runners are too noisy.
 - Two counts are checked in CI: predictions per scan equal the number of distinct track states that the leaves held before the scan (states kept only in records do not count), and assignment solutions per scan are at most `H + k·M`.
@@ -296,6 +296,48 @@ The budget covers the first row only. The other rows are a known limit: cost gro
 **What R1 costs [E]:**
 - It discards recent possibilities that no surviving hypothesis repeats. After scan 3, 2 of the 7 recent existing-track patterns are gone in C2 at N = 1, and 1 of 5 in C3 at N = 2.
 - A committed decision can be wrong. At N = 1 the final best hypothesis ranks 2, 2, 4, 2 and 1 in the unpruned lists of C1 to C5. At N = 2 it ranks first in all five.
+
+### 13. Faster ranked assignment, with the same results
+
+The maintainer approved a separate, small speed-up pull request between 2a and 2b on 2026-12-24. Target: a median of at most 10 ms per scan at about 50 detections on the maintainer's machine, and as low as reasonable at 100.
+
+**Where the time went.** Profile of the bench scene with 10 targets, k = 100 and N = 3, mean per scan. The machine was heavily loaded, so only the proportions matter:
+
+| Detections | Assignment solutions | Building the matrices | Searching them | Choices and scores | Prediction, gating, records |
+|---|---|---|---|---|---|
+| about 20 | 1,512 | 1.0 ms | 2.5 ms | 0.6 ms | 0.8 ms |
+| about 50 | 3,750 | 6.3 ms | 19.6 ms | 2.5 ms | 1.4 ms |
+| about 100 | 7,578 | 33.7 ms | 113.2 ms | 7.5 ms | 2.0 ms |
+
+- Every solution built and scanned a dense matrix with one column per track and one per detection. A detection has at most one usable cell per track plus its own.
+- Over 90% of the solved subsets were still in the queue when the scan ended. They had been solved for nothing.
+- In this scene, 77 of 100 detections have a track in their gate, because the gates are wide and the clutter box is small. Treating detections without a track separately would have saved little.
+
+**What changes**, all of it private to `mht/kbest.rs` except for how `mht/tree.rs` hands over the options:
+
+1. **Private columns are implicit.** The solver searches over tracks only. A row's own column can be entered only from that row, and once matched, nothing leads back to that row. So such a column is never crossed by a path and its potential stays zero. The remaining steps are those of the dense solver, in the same order and with the same rounding.
+2. **The queue is trimmed.** The best subset is always taken next. With r children still to take, a subset behind r others is never reached, because later insertions can only push it further back. This holds for any scores, rounded or not. At most k subsets are stored, so copying their choices is cheap and shared prefixes are not needed.
+3. **Most subsets are rejected before they are solved.** Miller, Stone and Cox (1997) describe this use of the dual solution. Give each track a price p ≥ 0. The score of a child is then at most the decided score, plus all prices, plus for each open detection the largest value minus price among its choices. This holds for any such prices; those of the solver make it tight. Excluding a choice changes the term of one detection, so a bound costs one pass over that detection's tracks. A subset whose bound is below everything a full queue holds is skipped.
+
+**Why the results cannot change.**
+- Steps 1 and 2 involve no approximation, not even in rounding.
+- Step 3 compares rounded sums, so it adds a margin of `8 · n · ε · Σ|terms|` for n terms. The rounding errors of bound and score together stay below half of that. Overflow makes the bound infinite or NaN, which rejects nothing.
+- The previous ranking is kept as a test-only reference. The new one must return the same children, order and score bits on seeded problems that include exact ties, near-overflow values, filtered parents and detections without tracks.
+- A tie at the cut is therefore also resolved as before.
+
+**Result.** Medians per scan on an Apple A18 Pro that was also running other work (load average 12 to 28). Both versions were run alternately, twice; the ranges cover both rounds:
+
+| Detections per scan | Before | After | Solutions per scan after, besides one per parent |
+|---|---|---|---|
+| about 20 | 4.2 to 5.5 ms | 1.0 to 1.6 ms | 281 |
+| about 50 | 21 to 31 ms | 1.5 to 2.0 ms | 334 |
+| about 100 | 103 to 148 ms | 3.2 to 4.2 ms | 390 |
+
+- With the machine quieter (load average about 5), the finished version took 0.7, 1.2 and 2.1 ms. The old one was not measured again under that load.
+- The bound `H + k·M` of Decision 3 still holds and is tested. The savings are typical, not guaranteed. Without a limit k, nothing is rejected.
+- With λ_B = λ_FA, hypotheses hold many more tracks, and the gain is smaller: 22 ms before and 9 ms after at 100 detections.
+- *Alternative:* reuse the parent's solution when partitioning. Rejected: it can pick another member of a tied group than before, and the bound already avoids most solutions.
+- *Alternative:* sparse solver and trimmed queue without the bound. It reached 50 detections in about 5 ms and 100 in 11 to 28 ms, depending on the load. The bound brought a further factor of about four at 100 for one small type.
 
 ## Decisions for the maintainer
 
@@ -388,8 +430,9 @@ The output is always the currently best explanation. When that changes, a track 
 ## Migration Plan
 
 1. **PR 2a.** Adds the tree, its tests, the gate entries and these artifacts. `AssociationStrategy::Mht` behaves as before and keeps its warning. Rollback: revert the PR.
-2. **PR 2b.** Switches the tracker and deletes the old tree. Rollback: revert the PR; 2a stands alone.
-3. **Archive PR.** Syncs the deltas and edits the `mht-tracking` Purpose by hand.
+2. **Speed-up PR.** Makes the tree faster without changing its results (Decision 13). Rollback: revert the PR; 2a and 2b do not depend on it.
+3. **PR 2b.** Switches the tracker and deletes the old tree. Rollback: revert the PR; 2a stands alone.
+4. **Archive PR.** Syncs the deltas and edits the `mht-tracking` Purpose by hand.
 
 **For callers:**
 

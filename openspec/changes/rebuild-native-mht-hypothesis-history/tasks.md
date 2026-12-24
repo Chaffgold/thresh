@@ -1,6 +1,6 @@
 # Tasks
 
-Groups 1–5 are **PR 2a**. Groups 6–10 are **PR 2b**. Every group leaves the workspace building and its tests passing. Paths are relative to the repository root. Run Cargo commands with `RUSTFLAGS=-Dwarnings`, as CI does. "The gate" means `PYO3_NO_PYTHON=1 bash scripts/check-native-reference-tests.sh`.
+Groups 1–5 are **PR 2a**. Groups 6–10 are **PR 2b**. Group 11 was added later and is the **speed-up PR**, which comes between the two. With the archive PR that makes four pull requests. Every group leaves the workspace building and its tests passing. Paths are relative to the repository root. Run Cargo commands with `RUSTFLAGS=-Dwarnings`, as CI does. "The gate" means `PYO3_NO_PYTHON=1 bash scripts/check-native-reference-tests.sh`.
 
 New functions stay at a cognitive complexity of 15 or less, using the phase-helper rule in `CLAUDE.md`.
 
@@ -63,7 +63,7 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
   - `openspec validate --all --strict --no-interactive`
   - `git diff --stat develop -- crates/thresh-tracker Cargo.lock` prints nothing
 
-**PR 2a ends here. Merge it before starting group 6. Do not archive the change.**
+**PR 2a ends here. Merge it, and then the speed-up PR of group 11, before starting group 6. Do not archive the change.**
 
 ## 6. PR 2b: prepare the tracker without changing behaviour
 
@@ -154,6 +154,26 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
 - [ ] 10.4 Repeat 1.2's check that the deltas apply to the current live specs. **Verify:** the trial archive on a temporary copy succeeds, and `openspec validate --all --strict --no-interactive` passes there.
 
 **PR 2b ends here.**
+
+## 11. Speed-up pull request (between 2a and 2b)
+
+Target: a median of at most 10 ms per scan at about 50 detections on the maintainer's machine, and as low as reasonable at 100, with identical results (design Decision 13). Nothing outside `crates/thresh-association`, `CHANGELOG.md` and this change is touched.
+
+- [x] 11.1 Extend `benches/mht.rs` to about 20, 50 and 100 detections per scan. Profile the tree of PR 2a at each size and record the split in design Decision 13. **Verify:** `cargo bench -p thresh-association --bench mht` prints a median for each of the three cases.
+- [x] 11.2 In `mht/kbest.rs`, search over tracks only with implicit private columns, trim the queue to the children still needed, and reject subsets by their score bound before solving them. **Verify:**
+  - `cargo test -p thresh-association --lib mht::` passes, including the unedited tests of `mht/tree.rs`;
+  - `cargo test -p thresh-association --test mht_conformance --test mht_reference` passes, and `git diff --stat 692ca14 -- crates/thresh-association/tests crates/thresh-tracker Cargo.lock` prints nothing.
+- [x] 11.3 Keep the previous ranking as a test-only reference in `mht/kbest/reference.rs`. Compare choices, order and score bits on at least 500 seeded problem sets: detections without tracks, exact ties within and between parents, zero tracks, zero detections, k = 1, k beyond the number of children, near-overflow values and filtered parents. Keep the comparisons with full enumeration and the solution bound `H + k·M`. Also test that the score bound is never below the best score, and that it avoids most solutions. **Verify:** `cargo test -p thresh-association --lib mht::kbest` passes. Then remove the rounding margin temporarily and confirm that a test fails; revert.
+- [x] 11.4 Measure before and after on the same machine and record the medians in design Decision 13. Update "Limits" in the rustdoc of `MhtTree` and the entry under `[Unreleased]` in `CHANGELOG.md`. **Verify:** the medians at about 20 and 50 detections are at most 10 ms.
+- [x] 11.5 Run the checks for this pull request. **Verify** that each passes:
+  - `cargo fmt --all -- --check`
+  - `cargo clippy -p thresh-association --all-targets -- -D warnings`, and the same with `cargo +1.101.0`
+  - `cargo test -p thresh-association`
+  - the gate
+  - `RUSTDOCFLAGS=-Dwarnings cargo doc -p thresh-association --no-deps`
+  - `openspec validate --all --strict --no-interactive`
+
+**The speed-up PR ends here.**
 
 ## Workflow follow-up
 
