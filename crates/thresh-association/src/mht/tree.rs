@@ -870,6 +870,7 @@ mod tests {
         scores(&tree)
     }
 
+    /// `mht-tracking` scenario "Non-finite detection".
     #[test]
     fn an_unusable_detection_scores_the_same_as_its_absence() {
         let model = Walk {
@@ -911,6 +912,7 @@ mod tests {
         assert_eq!(events, [TrackEvent::Missed; 2]);
     }
 
+    /// `mht-tracking` scenario "Broad prior with a small residual".
     #[test]
     fn a_gated_assignment_that_scores_below_a_miss_is_still_generated() {
         let model = Walk::default();
@@ -1006,6 +1008,8 @@ mod tests {
         }
     }
 
+    /// `mht-tracking` scenario "Deleted track stops scoring", with a miss count
+    /// in place of a class's deletion condition.
     #[test]
     fn a_retired_track_adds_no_more_miss_scores() {
         let miss = 0.1_f64.ln();
@@ -1088,6 +1092,7 @@ mod tests {
         assert!(retired_after_an_update > 0, "the case must occur");
     }
 
+    /// `mht-tracking` scenario "The hypothesis limit covers every first-scan birth".
     #[test]
     fn a_limit_of_one_more_than_the_detections_keeps_every_first_scan_birth() {
         let detections: Vec<f64> = (0..49).map(|j| f64::from(j) * 100.0).collect();
@@ -1207,6 +1212,7 @@ mod tests {
         cycle.into_iter().cycle().take(200)
     }
 
+    /// `mht-tracking` scenario "Storage does not grow with time".
     #[test]
     fn storage_does_not_grow_with_time() {
         const N: usize = 3;

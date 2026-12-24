@@ -42,8 +42,8 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
 
 ## 5. PR 2a: native conformance and close-out
 
-- [ ] 5.1 Add the target `tests/mht_conformance.rs`. Its adapter implements `TrackModel` with its own filter and calls none of the oracle's helpers. After every scan it compares kept histories, scores, best history and committed decisions with the reference for C1–C5 (unpruned, N = 1, N = 2), C6 (N = 1, 2, 3) and the crossing fixture (unpruned, N = 1, 2, 3). **Verify:** `cargo test -p thresh-association --test mht_conformance` passes. Then change one score term temporarily and confirm that it fails; revert.
-- [ ] 5.2 In the same target, add one test for each remaining scenario:
+- [x] 5.1 Add the target `tests/mht_conformance.rs`. Its adapter implements `TrackModel` with its own filter and calls none of the oracle's helpers. After every scan it compares kept histories, scores, best history and committed decisions with the reference for C1–C5 (unpruned, N = 1, N = 2), C6 (N = 1, 2, 3) and the crossing fixture (unpruned, N = 1, 2, 3). **Verify:** `cargo test -p thresh-association --test mht_conformance` passes. Then change one score term temporarily and confirm that it fails; revert.
+- [x] 5.2 In the same target, add one test for each remaining scenario:
   - history-dependent scores in C1 (−1.0471246793032758 and −2.230062255676194);
   - metres and kilometres;
   - C1 at k = 2 and k = 3, and C2 at N = 2 and k = 5 (3, 5, 5);
