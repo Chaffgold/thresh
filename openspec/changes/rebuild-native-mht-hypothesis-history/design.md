@@ -389,6 +389,8 @@ One list of hypotheses covers the whole scene. If ten targets appear together, t
 - **Option A (recommended): make it private with a getter.** Code that reads it adds parentheses. Code that assigns it no longer compiles; nothing in this repository does. This removes the only way to combine IMM with MHT, and the hidden fallback that ignores the caller's settings.
 - **Option B: keep it public and return an error or panic at the next scan** when the combination is unsupported. Nothing breaks at compile time, but the failure appears late.
 
+**What else A removes.** JPDA on an IMM tracker also becomes unreachable: that combination was reachable only by assigning the public field, and it never updated the IMM bank, because `step_jpda` writes the track but not its `ImmFilter`.
+
 **About IMM.** Including ordinary IMM tracks looks affordable later: saving and restoring filter states through the existing public API was exact, at about 44 µs per prediction against 1.2 µs [P-tracker]. It is left out because the project has not defined how an IMM track should score a detection, and there is no reference to test it against. The learned IMM needs new API as well.
 **If you choose B:** "Association strategy fixed at construction" is replaced by a runtime check.
 

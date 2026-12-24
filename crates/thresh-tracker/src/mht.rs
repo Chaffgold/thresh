@@ -6,6 +6,8 @@
 //! the functions that Hungarian association uses. A track therefore behaves
 //! the same under both strategies, except for the position covariance it is
 //! born with (see [`ScanModel::birth`]).
+//!
+//! The checks of the MHT configuration are here as well.
 
 use std::cell::RefCell;
 use std::f64::consts::PI;
@@ -240,17 +242,70 @@ fn set_measured_covariance(
     }
 }
 
+/// Checks the parameters of
+/// [`AssociationStrategy::Mht`](crate::tracker::AssociationStrategy::Mht).
+///
+/// The birth density must be positive although the tree accepts 0: an MHT
+/// tracker has no other way to start a track.
+pub(crate) fn validate_parameters(
+    n_scan: usize,
+    k_best: usize,
+    detection_prob: f64,
+    clutter_density: f64,
+    birth_density: f64,
+) -> Result<(), String> {
+    if n_scan == 0 {
+        return Err(format!("n_scan must be at least 1, got {n_scan}"));
+    }
+    if k_best == 0 {
+        return Err(format!("k_best must be at least 1, got {k_best}"));
+    }
+    if !(detection_prob > 0.0 && detection_prob < 1.0) {
+        return Err(format!(
+            "detection_prob must be greater than 0 and less than 1, got {detection_prob}"
+        ));
+    }
+    require_finite_positive("clutter_density", clutter_density)?;
+    require_finite_positive("birth_density", birth_density)
+}
+
+/// Checks the two constructor arguments that an MHT tracker depends on and
+/// that the strategy value does not contain.
+///
+/// A NaN or negative gate would make every assignment infeasible, and a NaN
+/// noise would do the same through the innovation covariance: no track and
+/// no error. A noise of 0 would give births a singular covariance.
+pub(crate) fn validate_gate_and_noise(
+    gate_threshold: f64,
+    measurement_noise_sigma: f64,
+) -> Result<(), String> {
+    if gate_threshold.is_nan() || gate_threshold <= 0.0 {
+        return Err(format!(
+            "gate_threshold must be positive (infinity means no gate), got {gate_threshold}"
+        ));
+    }
+    require_finite_positive("measurement_noise_sigma", measurement_noise_sigma)
+}
+
+fn require_finite_positive(name: &str, value: f64) -> Result<(), String> {
+    if value.is_finite() && value > 0.0 {
+        return Ok(());
+    }
+    Err(format!("{name} must be finite and positive, got {value}"))
+}
+
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroUsize;
 
     use thresh_association::mht::{DetectionLabel, MhtTree, MhtTreeConfig, TrackEvent, TrackKey};
+    use thresh_filter::imm::ImmConfig;
     use thresh_filter::models::cv::ConstantVelocity;
     use thresh_filter::traits::{LinearModel, MotionModel};
 
     use super::*;
     use crate::heads::TrackHead;
-    use crate::tracker::MultiObjectTracker;
+    use crate::tracker::{AssociationStrategy, MultiObjectTracker};
 
     type Detection = (DVector<f64>, TargetClass);
 
@@ -645,5 +700,220 @@ mod tests {
             assert_eq!(track.id, third.id, "scan {}", index + 1);
         }
         assert_eq!(reported[19][0].total_hits, 20);
+    }
+
+    /// The clean target's valid MHT strategy after `change`.
+    fn mht(change: impl FnOnce(&mut MhtSettings)) -> AssociationStrategy {
+        let mut settings = MhtSettings {
+            n_scan: 3,
+            k_best: 50,
+            detection_prob: 0.9,
+            clutter_density: 1e-6,
+            birth_density: 1e-7,
+        };
+        change(&mut settings);
+        AssociationStrategy::Mht {
+            n_scan: settings.n_scan,
+            k_best: settings.k_best,
+            detection_prob: settings.detection_prob,
+            clutter_density: settings.clutter_density,
+            birth_density: settings.birth_density,
+        }
+    }
+
+    /// The fields of `AssociationStrategy::Mht`, so that a test can change
+    /// one of a valid set.
+    struct MhtSettings {
+        n_scan: usize,
+        k_best: usize,
+        detection_prob: f64,
+        clutter_density: f64,
+        birth_density: f64,
+    }
+
+    /// Every invalid strategy value of the spec's "Invalid configuration",
+    /// with the text its refusal must contain.
+    fn invalid_strategies() -> Vec<(AssociationStrategy, &'static str)> {
+        vec![
+            (mht(|s| s.n_scan = 0), "n_scan must be at least 1, got 0"),
+            (mht(|s| s.k_best = 0), "k_best must be at least 1, got 0"),
+            (
+                mht(|s| s.detection_prob = 1.0),
+                "detection_prob must be greater than 0 and less than 1, got 1",
+            ),
+            (
+                mht(|s| s.detection_prob = 0.0),
+                "detection_prob must be greater than 0 and less than 1, got 0",
+            ),
+            (
+                mht(|s| s.detection_prob = f64::NAN),
+                "detection_prob must be greater than 0 and less than 1, got NaN",
+            ),
+            (
+                mht(|s| s.clutter_density = 0.0),
+                "clutter_density must be finite and positive, got 0",
+            ),
+            (
+                mht(|s| s.clutter_density = f64::INFINITY),
+                "clutter_density must be finite and positive, got inf",
+            ),
+            (
+                mht(|s| s.birth_density = f64::NAN),
+                "birth_density must be finite and positive, got NaN",
+            ),
+            (
+                mht(|s| s.birth_density = 0.0),
+                "birth_density must be finite and positive, got 0",
+            ),
+            (
+                mht(|s| s.birth_density = -1e-7),
+                "birth_density must be finite and positive, got -0.0000001",
+            ),
+        ]
+    }
+
+    /// Invalid gates and noise values, each with the text of its refusal.
+    const INVALID_GATES: [(f64, &str); 3] = [
+        (
+            f64::NAN,
+            "gate_threshold must be positive (infinity means no gate), got NaN",
+        ),
+        (
+            -1.0,
+            "gate_threshold must be positive (infinity means no gate), got -1",
+        ),
+        (
+            0.0,
+            "gate_threshold must be positive (infinity means no gate), got 0",
+        ),
+    ];
+    const INVALID_NOISE: [(f64, &str); 4] = [
+        (
+            0.0,
+            "measurement_noise_sigma must be finite and positive, got 0",
+        ),
+        (
+            f64::NAN,
+            "measurement_noise_sigma must be finite and positive, got NaN",
+        ),
+        (
+            -5.0,
+            "measurement_noise_sigma must be finite and positive, got -5",
+        ),
+        (
+            f64::INFINITY,
+            "measurement_noise_sigma must be finite and positive, got inf",
+        ),
+    ];
+
+    /// The panic message of a refused construction.
+    fn refusal(noise_sigma: f64, gate: f64, strategy: AssociationStrategy) -> String {
+        let built = std::panic::catch_unwind(|| {
+            MultiObjectTracker::new_cv_position_with_strategy(noise_sigma, gate, strategy)
+        });
+        let payload = built.err().expect("construction must be refused");
+        payload
+            .downcast_ref::<String>()
+            .expect("a formatted message")
+            .clone()
+    }
+
+    #[test]
+    fn validate_names_each_invalid_strategy_parameter() {
+        assert_eq!(mht(|_| ()).validate(), Ok(()));
+        for (strategy, message) in invalid_strategies() {
+            assert_eq!(strategy.validate(), Err(message.to_string()));
+        }
+    }
+
+    #[test]
+    fn validate_accepts_the_other_strategies_unchecked() {
+        assert_eq!(AssociationStrategy::Hungarian.validate(), Ok(()));
+        let jpda = AssociationStrategy::Jpda {
+            detection_prob: f64::NAN,
+            clutter_density: 0.0,
+        };
+        assert_eq!(jpda.validate(), Ok(()));
+    }
+
+    /// Spec "Invalid configuration": construction is refused, before any
+    /// scan, with a message that names the parameter and its value.
+    #[test]
+    fn construction_refuses_each_invalid_mht_value() {
+        for (strategy, message) in invalid_strategies() {
+            assert_eq!(
+                refusal(5.0, 50.0, strategy),
+                format!("invalid MHT configuration: {message}")
+            );
+        }
+        for (gate, message) in INVALID_GATES {
+            assert_eq!(
+                refusal(5.0, gate, mht(|_| ())),
+                format!("invalid MHT configuration: {message}")
+            );
+        }
+        for (noise_sigma, message) in INVALID_NOISE {
+            assert_eq!(
+                refusal(noise_sigma, 50.0, mht(|_| ())),
+                format!("invalid MHT configuration: {message}")
+            );
+        }
+    }
+
+    /// Spec "Infinite gate".
+    #[test]
+    fn infinite_gate_is_accepted() {
+        assert_eq!(validate_gate_and_noise(f64::INFINITY, 5.0), Ok(()));
+        let tracker =
+            MultiObjectTracker::new_cv_position_with_strategy(5.0, f64::INFINITY, mht(|_| ()));
+        assert!(matches!(
+            tracker.association_strategy(),
+            AssociationStrategy::Mht { .. }
+        ));
+        assert_eq!(tracker.gate_threshold, f64::INFINITY);
+    }
+
+    /// The gate and noise checks belong to MHT alone: Hungarian and JPDA
+    /// trackers are still built from every value that MHT refuses.
+    #[test]
+    fn other_strategies_accept_every_gate_and_noise() {
+        let jpda = AssociationStrategy::Jpda {
+            detection_prob: 0.9,
+            clutter_density: 1e-6,
+        };
+        for strategy in [AssociationStrategy::Hungarian, jpda] {
+            for (gate, _) in INVALID_GATES {
+                let tracker =
+                    MultiObjectTracker::new_cv_position_with_strategy(5.0, gate, strategy.clone());
+                assert!(tracker.tracks.is_empty());
+            }
+            for (noise_sigma, _) in INVALID_NOISE {
+                let tracker = MultiObjectTracker::new_cv_position_with_strategy(
+                    noise_sigma,
+                    50.0,
+                    strategy.clone(),
+                );
+                assert!(tracker.tracks.is_empty());
+            }
+        }
+        for (gate, _) in INVALID_GATES {
+            assert!(
+                MultiObjectTracker::new_cv_position(5.0, gate)
+                    .tracks
+                    .is_empty()
+            );
+        }
+    }
+
+    /// Spec "Interacting-multiple-model tracker": no constructor combines
+    /// IMM tracks with MHT.
+    #[test]
+    fn imm_tracker_reports_hungarian() {
+        let tracker =
+            MultiObjectTracker::new_imm_position(|| ImmConfig::cv_ca(1.0, 1.0), 5.0, 50.0);
+        assert!(matches!(
+            tracker.association_strategy(),
+            AssociationStrategy::Hungarian
+        ));
     }
 }

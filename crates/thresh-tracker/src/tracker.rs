@@ -118,7 +118,45 @@ pub enum AssociationStrategy {
         detection_prob: f64,
         /// Spatial density of false alarms (per unit volume).
         clutter_density: f64,
+        /// Spatial density of new targets per scan, in the same unit as
+        /// `clutter_density`: per m³ for positions in metres. There is no
+        /// default.
+        birth_density: f64,
     },
+}
+
+impl AssociationStrategy {
+    /// Checks the parameters of the strategy.
+    ///
+    /// Only [`AssociationStrategy::Mht`] is checked. Its `n_scan` and
+    /// `k_best` must be at least 1, its `detection_prob` must lie strictly
+    /// between 0 and 1, and its `clutter_density` and `birth_density` must be
+    /// finite and positive. The other strategies are accepted as they are.
+    ///
+    /// [`MultiObjectTracker::new_cv_position_with_strategy`] calls this and
+    /// panics on an error.
+    ///
+    /// # Errors
+    ///
+    /// Names the first invalid parameter and its value.
+    pub fn validate(&self) -> Result<(), String> {
+        match *self {
+            Self::Mht {
+                n_scan,
+                k_best,
+                detection_prob,
+                clutter_density,
+                birth_density,
+            } => validate_parameters(
+                n_scan,
+                k_best,
+                detection_prob,
+                clutter_density,
+                birth_density,
+            ),
+            Self::Hungarian | Self::Jpda { .. } => Ok(()),
+        }
+    }
 }
 
 use crate::cost_matrix::{alive_indices, build_cost_matrix, predict_linear};
@@ -129,6 +167,7 @@ use crate::cost_matrix::{build_track_cost_matrix_parallel, predict_all_parallel}
 
 use crate::heads::{HeadModel, HeadRegistry, TrackHead};
 use crate::lifecycle::update_lifecycle;
+use crate::mht::{validate_gate_and_noise, validate_parameters};
 use crate::track::Track;
 
 /// Main multi-object tracker.
@@ -143,8 +182,10 @@ pub struct MultiObjectTracker {
     pub measurement_noise: DMatrix<f64>,
     /// Gating threshold (chi-squared).
     pub gate_threshold: f64,
-    /// Association strategy (Hungarian, JPDA, or MHT).
-    pub association_strategy: AssociationStrategy,
+    /// Association strategy (Hungarian, JPDA, or MHT). Private so that it
+    /// cannot change once tracks exist: read via
+    /// [`Self::association_strategy`].
+    association_strategy: AssociationStrategy,
     /// Factory function that produces a fresh `ImmConfig` for new tracks.
     /// `None` means single-model KF mode.
     imm_config_factory: Option<Box<dyn Fn() -> ImmConfig>>,
@@ -186,11 +227,24 @@ impl MultiObjectTracker {
     /// with a specific association strategy.
     ///
     /// Observes [x, y, z] from state [x, vx, y, vy, z, vz].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `strategy` is [`AssociationStrategy::Mht`] and
+    ///
+    /// - [`AssociationStrategy::validate`] rejects it,
+    /// - `gate_threshold` is NaN, zero or negative (infinity is accepted and
+    ///   means no gate), or
+    /// - `measurement_noise_sigma` is not finite and positive.
+    ///
+    /// The message names the parameter and its value. With the other
+    /// strategies no argument is checked.
     pub fn new_cv_position_with_strategy(
         measurement_noise_sigma: f64,
         gate_threshold: f64,
         strategy: AssociationStrategy,
     ) -> Self {
+        assert_valid_mht_construction(&strategy, measurement_noise_sigma, gate_threshold);
         let h = DMatrix::from_row_slice(
             3,
             6,
@@ -370,6 +424,37 @@ impl MultiObjectTracker {
     /// (automotive detections are typically sub-metre).
     pub fn new_automotive_enu(measurement_noise_sigma: f64, gate_threshold: f64) -> Self {
         Self::new_cv_position(measurement_noise_sigma, gate_threshold)
+    }
+
+    /// The association strategy, which is fixed at construction.
+    ///
+    /// ```
+    /// use thresh_tracker::tracker::{AssociationStrategy, MultiObjectTracker};
+    ///
+    /// let tracker = MultiObjectTracker::new_cv_position(5.0, 50.0);
+    /// assert!(matches!(
+    ///     tracker.association_strategy(),
+    ///     AssociationStrategy::Hungarian
+    /// ));
+    /// ```
+    ///
+    /// There is no setter, and the field is private:
+    ///
+    /// ```compile_fail,E0616
+    /// use thresh_tracker::tracker::{AssociationStrategy, MultiObjectTracker};
+    ///
+    /// let mut tracker = MultiObjectTracker::new_cv_position(5.0, 50.0);
+    /// tracker.association_strategy = AssociationStrategy::Hungarian;
+    /// ```
+    ///
+    /// An IMM tracker ([`Self::new_imm_position`]) always reports
+    /// [`AssociationStrategy::Hungarian`]. MHT with IMM tracks is not
+    /// supported, and no constructor combines them. The same now holds for
+    /// JPDA: that combination was reachable only by assigning this field
+    /// while it was public, and it never updated the IMM bank, because the
+    /// JPDA step writes the track but not its `ImmFilter`.
+    pub fn association_strategy(&self) -> &AssociationStrategy {
+        &self.association_strategy
     }
 
     /// Run one tracking cycle: predict all tracks, associate with detections, update.
@@ -1092,6 +1177,28 @@ impl MultiObjectTracker {
     }
 }
 
+/// Refuses an invalid MHT configuration before any scan is processed.
+/// Hungarian and JPDA trackers are built from any arguments, as before.
+///
+/// # Panics
+///
+/// Panics with the message of the failed check.
+fn assert_valid_mht_construction(
+    strategy: &AssociationStrategy,
+    measurement_noise_sigma: f64,
+    gate_threshold: f64,
+) {
+    if !matches!(strategy, AssociationStrategy::Mht { .. }) {
+        return;
+    }
+    let checked = strategy
+        .validate()
+        .and_then(|()| validate_gate_and_noise(gate_threshold, measurement_noise_sigma));
+    if let Err(message) = checked {
+        panic!("invalid MHT configuration: {message}");
+    }
+}
+
 /// `(F, Q)` of the constant-velocity heads met during one prediction pass,
 /// by head class, so that tracks of one class share the matrices.
 ///
@@ -1602,7 +1709,10 @@ mod tests {
     fn new_cv_position_defaults_to_hungarian() {
         let tracker = MultiObjectTracker::new_cv_position(10.0, 50.0);
         assert!(
-            matches!(tracker.association_strategy, AssociationStrategy::Hungarian),
+            matches!(
+                tracker.association_strategy(),
+                AssociationStrategy::Hungarian
+            ),
             "default strategy should be Hungarian"
         );
     }
@@ -1619,7 +1729,7 @@ mod tests {
             },
         );
         assert!(matches!(
-            tracker.association_strategy,
+            tracker.association_strategy(),
             AssociationStrategy::Jpda { .. }
         ));
     }
@@ -1646,6 +1756,7 @@ mod tests {
                 k_best: 50,
                 detection_prob: 0.9,
                 clutter_density: 1e-6,
+                birth_density: 1e-7,
             },
         );
 
