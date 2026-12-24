@@ -10,10 +10,11 @@ exact-name gate.
 |---|---|---|---|
 | `thresh-association` | `mht_reference` | 44 | `mht-tracking` "Exhaustive reference verification": a std-only exhaustive enumerator of global association hypotheses (scalar fixtures C1–C6 and a planar crossing fixture with constant-velocity states), checked against a second enumeration order and hand-derived anchors. It also replays the "N-scan pruning" rule over both enumerations and pins the kept counts and final best scores, and for C1–C6 the committed decisions. It asserts no native output. |
 | `thresh-association` | `mht_conformance` | 16 | `mht-tracking` "Native conformance with the exhaustive reference" (requirement of the change `rebuild-native-mht-hypothesis-history`): the native `MhtTree`, run with a track model of its own, compared with `mht_reference`'s enumeration after every scan. It compares kept histories, cumulative scores, best history and committed decisions for every fixture without pruning, for C1–C5 at N = 1 and 2, and for C6 and the crossing fixture at N = 1, 2 and 3. It also covers k-best pruning against full enumeration, history-dependent scores, a change of units, repeated runs and the identity of a withdrawn birth. |
+| `thresh-tracker` | `mht_tracker` | 14 | The tracker under `AssociationStrategy::Mht`, through its public API: the tracker scenarios of `mht-tracking` (track initiation in and out of clutter, a window too short to start a track, a birth withdrawn and restored, a deleted track restored by a rival hypothesis, repeated runs) and of `track-management` (reported births, identity through a gap), with class heads, a 7-D ballistic track through the reentry model, a moving platform and deletion. It compares with no reference: the expected values are those of the scenarios. Two tests (`characterisation_*`) are not requirements: ten simultaneous targets, and crossing targets in clutter against Hungarian association. |
 | `thresh-filter` | `imm_reference` | 85 | `imm-estimation`: exact-rational and given-likelihood cases, an independent nalgebra-only oracle (mixing, carried components, exclusion, posterior, floor, prediction and coasting, numerical failures), native conformance on configurations that depend on no unspecified policy, native property tests of the preset turn modes, and configuration validation. |
 | `thresh-filter` | `imm_current_policy` | 7 | Current-policy characterisation (`current_policy_*`) of policies `imm-estimation` leaves unspecified: the transition matrix's elapsed-time dependence, shared components, low-speed CTRV and the `cv_ctrv` turn response. Not cited as verification. |
 | `thresh-filter` | `imm_maneuvering_criterion` | 20 | Current-policy characterisation: the preregistered maneuvering criterion, run with its values unchanged, with its measured verdicts pinned (`current_policy_maneuvering_*`) and its harness self-tested (`harness_*`). Not a requirement. |
-| **Total** | | **172** | |
+| **Total** | | **186** | |
 
 The references share no code with the production code they check: each oracle
 source, including every file of the MHT support module, is scanned by an
@@ -24,10 +25,10 @@ directory.
 Neither reference certifies native MHT conformance by itself; see the
 `mht-tracking` scenario "Reference evidence is not native conformance".
 
-For native MHT, `mht_conformance` supplies that evidence, and only for the
-generic tree `thresh_association::mht::MhtTree`. **The tracker does not use this
-tree yet:** `AssociationStrategy::Mht` still runs the old code, which no
-reference verifies.
+For native MHT, `mht_conformance` supplies that evidence for the generic tree
+`thresh_association::mht::MhtTree`. The tracker runs that tree under
+`AssociationStrategy::Mht`, with its own track model, and `mht_tracker` checks
+the result against the tracker scenarios of the specs.
 
 ## The gate
 
