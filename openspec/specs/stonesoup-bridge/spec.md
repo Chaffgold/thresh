@@ -1,20 +1,20 @@
 # stonesoup-bridge Specification
 
 ## Purpose
-Optional Rust-to-Python bridge, built on PyO3, for instantiating and calling Stone Soup tracking components from Rust, including GIL management and conversion between Rust (nalgebra) types and Stone Soup's numpy/State objects. It exposes Stone Soup's JPDA and Gaussian Mixture PHD algorithms as reference implementations and operational fallbacks, and sits behind the `stonesoup` Cargo feature so that the Rust-native tracking algorithms compile and run without Python or Stone Soup installed.
+Optional Rust-to-Python bridge, built on PyO3, for calling a bounded set of Stone Soup components from Rust, including GIL management and conversion between Rust (nalgebra) values and numpy arrays and Stone Soup `Detection` objects. It exposes Stone Soup's JPDA and Gaussian Mixture PHD algorithms as bounded linear-Gaussian reference implementations, not as operational trackers, and sits behind the `stonesoup` Cargo feature so that the Rust-native tracking algorithms compile and run without Python or Stone Soup installed.
 
 ## Requirements
 
 ### Requirement: PyO3 bridge to Stone Soup
-The system SHALL provide a Rust-to-Python bridge via PyO3 that can instantiate and call Stone Soup tracking components (filters, data associators, hypothesisers, trackers) from Rust code. The bridge SHALL handle Python GIL management and type conversion between Rust types and Stone Soup's numpy/State objects.
+The system SHALL provide a Rust-to-Python bridge via PyO3 that can instantiate and call Stone Soup hypothesisers, data associators, and the PHD updater and reducer from Rust code, composed with caller-supplied predictor and updater objects. The bridge SHALL handle Python GIL management and type conversion between Rust types and numpy arrays and Stone Soup `Detection` objects.
 
-#### Scenario: Instantiate a Stone Soup JPDA tracker
+#### Scenario: Instantiate a Stone Soup JPDA data associator
 - **WHEN** Rust code requests a JPDA data associator from Stone Soup
 - **THEN** the bridge SHALL create a `stonesoup.dataassociator.probability.JPDA` instance with the specified parameters and return a handle usable from Rust
 
 #### Scenario: Pass measurements to Stone Soup
-- **WHEN** Rust provides a set of detections as nalgebra vectors
-- **THEN** the bridge SHALL convert them to Stone Soup `Detection` objects with appropriate `StateVector` and `CovarianceMatrix` and pass them to the Stone Soup component
+- **WHEN** Rust provides a core `Measurement` together with an explicit `DetectionContext`
+- **THEN** the bridge SHALL convert it to a Stone Soup `Detection` holding a float64 column vector and a measurement model that carries the covariance, as defined by "Observation model and covariance attachment"
 
 ### Requirement: Graceful degradation without Python
 The system SHALL compile and run without Python/Stone Soup installed, with the bridge module disabled via a Cargo feature flag (`stonesoup`). Core tracking functionality (KF, EKF, UKF, Hungarian) SHALL work without the Python dependency.
@@ -42,8 +42,12 @@ The bridge SHALL require host initialization of Python, reuse an initialized int
 Measurement conversion SHALL require an explicit time origin, common coordinate frame, source-specific geometry, and observation covariance. Missing or inconsistent context SHALL be rejected; the bridge SHALL NOT invent frame, noise, datum, or optional observation values.
 
 #### Scenario: Missing or conflicting context
-- **WHEN** time origin, frame origin, required sensor pose, source covariance, or required ADS-B metadata is absent, or the sensor identity conflicts with the pose
+- **WHEN** the common frame is declared unspecified, the observation profile does not match the measurement, the source covariance has the wrong size, or the sensor identity conflicts with the pose
 - **THEN** conversion returns a context/conversion error before Python imports
+
+#### Scenario: Required context cannot be omitted
+- **WHEN** a caller tries to build a conversion context without a time origin, frame, observation profile, or source covariance
+- **THEN** the code does not compile, because those are required fields with no defaults
 
 #### Scenario: Supported common frame
 - **WHEN** a valid context declares a fixed WGS84 local east-north-up frame, a six-component interleaved position/velocity state, and a supported observation profile
@@ -114,7 +118,7 @@ ADS-B conversion SHALL require an explicit MSL-to-ellipsoid height correction, a
 - **THEN** the output is [x, y, z, vx, vy, vz] in the common ENU frame and its six-dimensional covariance includes transformed cross-covariances
 
 #### Scenario: Ambiguous cooperative report
-- **WHEN** height correction or velocity frame is missing, or degree-valued geodetic covariance is supplied where metric local covariance is required
+- **WHEN** degree-valued geodetic covariance is supplied where metric local covariance is required (the height correction and velocity frame are required fields and cannot be omitted)
 - **THEN** conversion fails explicitly without reinterpreting degrees as metres or applying an undeclared default covariance
 
 ### Requirement: Observation model and covariance attachment
@@ -170,7 +174,7 @@ The bridge SHALL distinguish an absent top-level Stone Soup package, another mis
 - **THEN** the original exception type and message remain available without reclassification as a missing package
 
 ### Requirement: Executed synthetic boundary verification
-The required bridge-runtime CI lane SHALL install an exact isolated dependency baseline and execute an explicit manifest of boundary tests using wholly synthetic inputs. Missing packages, missing test names, ignored required tests, zero executed tests, or failed assertions SHALL fail the lane.
+The required `Stone Soup boundary` CI job SHALL install an exact isolated dependency baseline and execute an explicit manifest of boundary tests using wholly synthetic inputs. Missing packages, missing test names, ignored required tests, zero executed tests, or failed assertions SHALL fail the lane.
 
 #### Scenario: Runtime coverage cannot silently disappear
 - **WHEN** a required import, round-trip, lifecycle, geometry, timestamp, covariance, or diagnostic test is ignored, renamed without a manifest update, or not selected
@@ -182,7 +186,7 @@ The required bridge-runtime CI lane SHALL install an exact isolated dependency b
 
 #### Scenario: Boundary success is not algorithm acceptance
 - **WHEN** all boundary tests pass
-- **THEN** the result is reported only as boundary conformance; unresolved JPDA, GM-PHD, MHT, IMM, and deployment requirements are not marked complete by those results
+- **THEN** the result is reported only as boundary conformance; algorithm claims remain limited to what "Bounded certification scope" allows, and no MHT, IMM, or deployment claim follows from those results
 
 ### Requirement: Explicit JPDA reference composition
 The bridge SHALL construct an executable JPDA reference from caller-supplied compatible predictor and updater components. It SHALL expose gate probability, detection probability, and clutter spatial density explicitly, reject invalid numeric configuration before interpreter access, and retain host-owned interpreter lifecycle and structured dependency diagnostics.
@@ -293,7 +297,7 @@ The GM-PHD reference SHALL retain and document pinned pruning redistribution, st
 - **THEN** their merged weight is one, not 1.3, and the result is reported as pinned reference behavior rather than mass conservation
 
 ### Requirement: Executed bounded algorithm verification
-The required optional-runtime lane SHALL execute every new JPDA and GM-PHD reference test in its exact test manifest using the existing isolated pinned dependency baseline. Numerical expectations SHALL come from independent arithmetic or event enumeration, not another execution of the same reference graph. Tests SHALL use wholly invented synthetic inputs and preserve existing boundary and no-Python checks.
+The required `Stone Soup boundary` CI job SHALL execute every new JPDA and GM-PHD reference test in its exact test manifest using the existing isolated pinned dependency baseline. Numerical expectations SHALL come from independent arithmetic or event enumeration, not another execution of the same reference graph. Tests SHALL use wholly invented synthetic inputs and preserve existing boundary and no-Python checks.
 
 #### Scenario: Independent numerical evidence
 - **WHEN** the reference suite runs
@@ -311,7 +315,7 @@ Passing the JPDA and GM-PHD reference tests SHALL certify only the specified lin
 - **THEN** documentation and reports SHALL claim only the specified linear-Gaussian reference behavior, and SHALL NOT claim native-algorithm parity, full-track accuracy, MHT/IMM correctness, deployment readiness, or release permission
 
 ### Requirement: Stone Soup reference algorithm access
-The system SHALL expose the following Stone Soup algorithms via the bridge: Joint Probabilistic Data Association (JPDA) and Gaussian Mixture PHD filter. These serve as reference implementations and operational fallbacks until Rust-native versions exist. The bridge SHALL NOT expose, or claim to provide, a Stone Soup Multi-Hypothesis Tracking or Interacting Multiple Model reference. Native capabilities own those contracts: `mht-tracking` and `imm-estimation`.
+The system SHALL expose the following Stone Soup algorithms via the bridge: Joint Probabilistic Data Association (JPDA) and Gaussian Mixture PHD filter. These serve as bounded reference implementations only, not as operational fallbacks. The bridge SHALL NOT expose, or claim to provide, a Stone Soup Multi-Hypothesis Tracking or Interacting Multiple Model reference. Native capabilities own those contracts: `mht-tracking` and `imm-estimation`.
 
 #### Scenario: Supported reference algorithms
 - **WHEN** the optional bridge is enabled and the host supplies supported linear-Gaussian components

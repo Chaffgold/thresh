@@ -27,7 +27,7 @@ The orbital motion model's gravitational parameter SHALL be a constructor parame
 The two-body, J2, and atmospheric-drag acceleration functions SHALL live in a single shared module consumed by both the filter motion models and the `thresh-synth` truth generator, so that prediction and truth use identical physics. Existing `thresh-synth` behavior SHALL be preserved (re-export shims are acceptable), and no new external dependency SHALL be introduced for this math.
 
 #### Scenario: Identical accelerations from both consumers
-- **WHEN** the same ECI state is evaluated through the filter model's dynamics and through the `thresh-synth` propagator's force function
+- **WHEN** the same ECI state at a physically meaningful radius (at least half the equatorial radius, below which the filter clamps gravity) is evaluated through the filter model's dynamics and through the `thresh-synth` propagator's force function
 - **THEN** the computed acceleration vectors SHALL be bitwise identical (same code path), not merely approximately equal
 
 #### Scenario: Synth propagation unchanged after extraction

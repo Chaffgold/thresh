@@ -38,7 +38,7 @@ The system SHALL implement Covariance Intersection (CI) fusing two estimates (x_
 - **THEN** the system SHALL find the optimal omega via a 1D line search and the resulting fused estimate SHALL have smaller determinant than either input covariance
 
 ### Requirement: Sensor registration and coordinate transforms
-The system SHALL maintain sensor registration parameters (position, orientation, calibration) and transform measurements from sensor-local coordinates to a common tracking frame before fusion.
+The system SHALL maintain sensor registration parameters (position and orientation) and transform measurements from sensor-local coordinates to a common tracking frame before fusion.
 
 #### Scenario: Radar polar to Cartesian conversion
 - **WHEN** a radar provides measurements in polar coordinates (range, azimuth, elevation)

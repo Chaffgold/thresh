@@ -1,7 +1,7 @@
 # evaluation-metrics Specification
 
 ## Purpose
-Multi-object tracking evaluation of tracker output against ground truth: MOTA, IDF1, HOTA with independently reportable DetA and AssA across IoU thresholds, and, for 3D tracking, AMOTA as defined by the nuScenes tracking benchmark together with AMOTP, delivered as a structured report (JSON and human-readable table) with per-class breakdowns and aggregate values.
+Multi-object tracking evaluation of tracker output against ground truth: MOTA, IDF1, HOTA with independently reportable DetA and AssA across position-distance thresholds, and, for 3D tracking, AMOTA as defined by the nuScenes tracking benchmark together with AMOTP, delivered as a structured report (JSON and human-readable table) with per-class breakdowns and aggregate values.
 
 ## Requirements
 ### Requirement: MOTA computation
@@ -23,15 +23,15 @@ The system SHALL compute IDF1 = 2 * IDTP / (2 * IDTP + IDFP + IDFN), the global 
 - **THEN** IDF1 SHALL penalize the fragmentation through increased IDFN for the unmatched portions
 
 ### Requirement: HOTA computation
-The system SHALL compute Higher Order Tracking Accuracy: HOTA = sqrt(DetA * AssA) integrated over IoU thresholds alpha in {0.05, 0.10, ..., 0.95}. DetA (detection accuracy) and AssA (association accuracy) SHALL be independently reportable.
+The system SHALL compute Higher Order Tracking Accuracy: HOTA = sqrt(DetA * AssA) integrated (averaged) over caller-supplied position-distance thresholds in metres, nominally 0.5 m to 9.5 m in 0.5 m steps. Matching uses Euclidean position error, not IoU. DetA (detection accuracy) and AssA (association accuracy) SHALL be independently reportable.
 
 #### Scenario: HOTA decomposition
 - **WHEN** a tracker has perfect detection but poor association (many ID switches)
 - **THEN** DetA SHALL be high, AssA SHALL be low, and HOTA SHALL reflect the geometric mean — penalizing the poor association
 
-#### Scenario: IoU threshold sweep
+#### Scenario: Distance threshold sweep
 - **WHEN** HOTA is computed
-- **THEN** the system SHALL report HOTA values at each individual IoU threshold as well as the integrated (averaged) HOTA
+- **THEN** the HOTA computation SHALL return HOTA, DetA, and AssA at each individual distance threshold as well as the integrated (averaged) HOTA
 
 ### Requirement: AMOTA computation for 3D tracking
 The system SHALL compute Average Multi-Object Tracking Accuracy by averaging MOTA across multiple recall thresholds, as defined by the nuScenes tracking benchmark. AMOTP (average localization error) SHALL also be computed.

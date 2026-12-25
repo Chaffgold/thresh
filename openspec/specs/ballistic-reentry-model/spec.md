@@ -1,12 +1,14 @@
 # ballistic-reentry-model Specification
 
 ## Purpose
-Physics-based 7D ballistic reentry motion model in `thresh-filter`: position, velocity, and estimated ballistic coefficient beta, combining round-rotating-Earth gravity with altitude-dependent exponential atmospheric drag, usable by EKF/UKF/CKF via the `MotionModel` trait.
+Physics-based 7D ballistic reentry motion model in `thresh-filter`: position, velocity, and estimated ballistic coefficient beta, combining two-body plus J2 gravity with altitude-dependent exponential atmospheric drag, usable by EKF/UKF/CKF via the `MotionModel` trait.
 
 ## Requirements
 
 ### Requirement: 7D ballistic reentry motion model
-`thresh-filter` SHALL provide a ballistic reentry motion model whose state is 7D: position (3), velocity (3), and ballistic coefficient beta. Its dynamics SHALL combine gravity over a round rotating Earth with atmospheric drag using an altitude-dependent exponential density profile, where drag deceleration scales inversely with beta. The model SHALL implement the existing `MotionModel` trait so EKF, UKF, and CKF filters accept it without filter-code changes.
+`thresh-filter` SHALL provide a ballistic reentry motion model whose state is 7D: position (3), velocity (3), and ballistic coefficient beta. Its dynamics SHALL combine two-body plus J2 gravity with atmospheric drag using an altitude-dependent exponential density profile, where drag deceleration scales inversely with beta. The model SHALL implement the existing `MotionModel` trait so EKF, UKF, and CKF filters accept it without filter-code changes.
+
+**Note**: Altitude is measured over a spherical Earth, and drag uses the velocity relative to a co-rotating atmosphere.
 
 #### Scenario: Drag deceleration matches the beta parameterization
 - **WHEN** the model dynamics are evaluated at a state with altitude h, speed v, and ballistic coefficient beta inside the atmosphere
@@ -21,7 +23,7 @@ Physics-based 7D ballistic reentry motion model in `thresh-filter`: position, ve
 - **THEN** each filter SHALL produce a physically consistent predicted mean and a symmetric positive-definite predicted covariance
 
 ### Requirement: Ballistic coefficient estimation
-The reentry model SHALL treat beta as an estimated state component so that a filter tracking a reentering object refines beta from observed deceleration. Beta SHALL remain physically valid (strictly positive) throughout filtering.
+The reentry model SHALL treat beta as an estimated state component so that a filter tracking a reentering object refines beta from observed deceleration. The beta used by the dynamics, and re-emitted by prediction, SHALL remain physically valid (at or above a strictly positive floor) throughout filtering.
 
 #### Scenario: Beta convergence during high-drag flight
 - **WHEN** a filter using the reentry model tracks a synthetic reentry trajectory with position measurements, starting from a beta estimate biased by at least 50% from truth

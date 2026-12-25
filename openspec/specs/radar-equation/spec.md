@@ -10,7 +10,7 @@ The system MUST compute received signal-to-noise ratio using the monostatic rada
 #### Scenario: SNR computation for known radar parameters
 - **GIVEN** a radar with Pt=1 MW, G=40 dB (10000 linear), lambda=0.03 m (X-band), B=1 MHz, T=290 K, L=6 dB (4.0 linear)
 - **WHEN** SNR is computed for a target with RCS sigma=1 m^2 at range R=100 km
-- **THEN** the computed SNR MUST match the analytic result within 0.1 dB (expected approximately 18.4 dB)
+- **THEN** the computed SNR MUST match the analytic result within 0.1 dB (expected approximately 14.5 dB)
 
 ### Requirement: SNR units and scales
 The SNR computation MUST correctly handle all units and produce SNR in linear scale and dB.
@@ -70,5 +70,5 @@ The system MUST model radar measurement noise that increases with range as predi
 #### Scenario: Measurement noise growth with range
 - **GIVEN** a radar with B=1 MHz and beamwidth=2 degrees tracking a sigma=1 m^2 target
 - **WHEN** measurements are generated at ranges 50 km and 200 km
-- **THEN** the range measurement standard deviation at 200 km MUST be approximately 4x larger than at 50 km (since SNR drops as R^4 and sigma_range scales as 1/sqrt(SNR), giving sqrt(R^4) = R^2 scaling, so 4^2 = 16 ratio in SNR maps to 4x in sigma)
+- **THEN** the range measurement standard deviation at 200 km MUST be approximately 16x larger than at 50 km (since SNR drops as R^4 and sigma_range scales as 1/sqrt(SNR), giving sqrt(R^4) = R^2 scaling, so a 4x ratio in range is a 256x ratio in SNR and maps to 16x in sigma)
 

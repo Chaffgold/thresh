@@ -35,8 +35,11 @@ existing aerospace variants and the type's serialization.
 The nuScenes category mapping MUST translate each nuScenes category to a
 semantically faithful `TargetClass`. An automotive nuScenes category (vehicle or
 vulnerable-road-user) MUST NOT resolve to an aerospace class. "Lossless" here
-means every automotive category maps to a distinct automotive class; only
-genuinely non-automotive / unrecognized categories use the `Unknown` fallback.
+means every automotive category maps to an automotive class, never to an
+aerospace class or to `Unknown`; only genuinely non-automotive / unrecognized
+categories use the `Unknown` fallback.
+
+**Note**: The mapping is many-to-one: `vehicle.trailer` and `vehicle.construction` fold into `Truck`, and `vehicle.emergency` folds into `Car`.
 
 #### Scenario: Road-vehicle categories map to vehicle classes
 

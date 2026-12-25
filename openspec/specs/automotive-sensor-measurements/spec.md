@@ -39,17 +39,19 @@ measurements
 
 The tracker MUST accept an ego-motion input — ego pose (position in metres and
 orientation) and linear (m/s) and angular (rad/s) velocity, in a defined frame
-(ego/body relative to a world ENU frame) — and use it to compensate the
-prediction step for sensor-platform motion, without affecting trackers that do
-not supply ego-motion.
+(ego/body relative to a world ENU frame) — and use it to compensate for
+sensor-platform motion at the measurement boundary, by lifting ego-frame
+detections into the world frame with the ego pose, without affecting trackers
+that do not supply ego-motion. The velocities are accepted but not yet used.
 
-#### Scenario: Ego-motion compensates prediction
+#### Scenario: Ego-motion compensates at the measurement boundary
 
 **WHEN** the automotive tracker is stepped with an ego-motion sample describing
 the platform's motion over the interval
 
-**THEN** track prediction accounts for that motion so stationary world objects
-do not drift in the world frame purely due to ego movement.
+**THEN** detections are lifted into the world frame with the ego pose before
+association, so stationary world objects do not drift in the world frame purely
+due to ego movement.
 
 #### Scenario: Aerospace trackers are unaffected
 

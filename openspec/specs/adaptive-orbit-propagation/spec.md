@@ -9,7 +9,7 @@ Deterministic adaptive-step Dormand–Prince RK5(4) orbit propagation over the s
 The system SHALL provide an adaptive-step Dormand–Prince RK5(4) integrator (embedded pair, FSAL) with PI step-size control, configurable absolute and relative tolerances, and min/max step clamps, operating on time-aware acceleration closures. Tightening tolerances SHALL reduce global error at the documented order, and the integrator SHALL be deterministic: identical inputs produce bitwise-identical trajectories.
 
 #### Scenario: Convergence at the design order on a Kepler orbit
-- **WHEN** a two-body orbit with known analytic solution is propagated for one period at two tolerance settings an order of magnitude apart
+- **WHEN** a two-body orbit with known analytic solution is propagated for one period at two tolerance settings two orders of magnitude apart
 - **THEN** the tighter tolerance SHALL yield a smaller position error against the analytic solution, both errors within their tolerance-implied envelopes
 
 #### Scenario: Deterministic adaptive stepping
@@ -52,5 +52,5 @@ Golden-trajectory envelope tests SHALL run under default features with no Python
 The fixed-step RK4 seam, the `KeplerJ2` and `BallisticReentry` filter models, the thresh-synth default truth paths, and every calibrated benchmark SHALL be unaffected: the adaptive integrator and force stack are additive. A verification run SHALL confirm the calibrated benchmark scenarios produce bitwise-identical metrics before and after this change.
 
 #### Scenario: Calibrated benchmarks are bitwise unchanged
-- **WHEN** the four calibrated benchmark scenarios run on the pre-change and post-change trees
+- **WHEN** the four calibrated benchmark scenarios (`orbital-iss`, `orbital-starlink-train`, `ballistic-mrbm`, `synth-cv-clean`) run on the pre-change and post-change trees
 - **THEN** every reported metric SHALL be digit-for-digit identical
