@@ -19,6 +19,9 @@ pass. The rest are single-pass findings and should be confirmed before acting.
 
 ## Likely code defects
 
+Status at `develop` `ad8dddf`: the synthetic ADS-B, SBS timestamp and UAV track
+head rows have fixes proposed in #179; the other rows are open.
+
 | Area | Finding | Evidence |
 |---|---|---|
 | Synthetic radar | `clutter_rate` is set but never read by any generator, so the `low-pd` benchmark's "clutter" does nothing **(checked)** | `crates/thresh-synth/src/measurement_gen.rs`, `crates/thresh-data/src/benchmark.rs:1198-1208` |
@@ -53,8 +56,9 @@ pass. The rest are single-pass findings and should be confirmed before acting.
   `1 − IoU` cost matrix builder; appearance embedding / cosine distance;
   multi-stage cascade with different cost functions (two fixed stages exist).
 - **mht-tracking**: new-track and false-alarm options on expansion, N-scan
-  pruning, hypothesis-owned track states. Already known; the rebuild is planned
-  as `rebuild-native-mht-hypothesis-history`.
+  pruning, hypothesis-owned track states. **Resolved after this audit** by
+  `rebuild-native-mht-hypothesis-history` (#181, #185): the tracker now runs
+  the rebuilt hypothesis tree.
 - **track-management**: multi-sensor corroborated track birth.
 - **sensor-fusion**: determinant criterion for covariance intersection (trace
   only, on a 0.01–0.99 grid); multi-sensor alignment validation.
