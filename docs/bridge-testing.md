@@ -7,10 +7,12 @@ and GM-PHD references only. It does **not** certify native/reference parity,
 full-track accuracy, nonlinear algorithm behavior, trained-model acceptance,
 provider-data permissions, or deployment without a linked Python shared library.
 There is no bridge MHT or IMM reference: those contracts are native
-(`mht-tracking`, `imm-estimation`). The native MHT has an interim gap, tracked
-by `rebuild-native-mht-hypothesis-history`. The native IMM's mode policies are
-specified by `imm-estimation` since `correct-native-imm-mode-policies`; its
-remaining gap is the deferred maneuvering-detection requirement.
+(`mht-tracking`, `imm-estimation`). Native MHT is verified in the native lane,
+against an exhaustive reference and the tracker scenarios of the specs; see
+[native-reference-tests.md](native-reference-tests.md). The native IMM's mode
+policies are specified by `imm-estimation` since
+`correct-native-imm-mode-policies`; its remaining gap is the deferred
+maneuvering-detection requirement.
 All inputs are synthetic; no OpenSky access or data is needed. See
 [bridge-references.md](bridge-references.md) for the explicit APIs and pinned
 compatibility semantics.
@@ -97,7 +99,8 @@ numerical expectations: exhaustive exclusive-event marginals for JPDA and
 hand-derived prediction, intensity, birth, and reduction fixtures for GM-PHD.
 The PHD step tests also assert input preservation across the deep-copy boundary
 and operation-specific failures. The bridge has no MHT or IMM reference graph;
-those contracts are native (`mht-tracking`, `imm-estimation`), with interim gaps.
+those contracts are native (`mht-tracking`, `imm-estimation`). The IMM's
+maneuvering-detection requirement is deferred.
 The integration targets cover five observation profiles, frame/pose/covariance,
 canonical and large finite azimuths, metadata, ndarray-subclass conversion,
 array rejection, lifecycle, and structured errors. Fresh-child process

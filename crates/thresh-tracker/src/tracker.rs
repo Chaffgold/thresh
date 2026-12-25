@@ -6,11 +6,11 @@ use nalgebra::{DMatrix, DVector};
 use thresh_association::gating::mahalanobis_squared;
 use thresh_association::hungarian::hungarian_assignment;
 use thresh_association::jpda::{JpdaTrack, jpda_associate_and_update};
-use thresh_association::mht::HypothesisTree;
 use thresh_core::detection::Detection3D;
 use thresh_core::ego::EgoMotion;
 use thresh_core::orbital::GravityModel;
 use thresh_core::track::{TargetClass, TrackId, TrackState};
+use thresh_filter::UpdateOutcome;
 use thresh_filter::imm::{ImmConfig, ImmFilter};
 #[cfg(feature = "learned-imm")]
 use thresh_filter::imm_adapter::{ImmModeAdapter, LearnedImmFilter, NUM_MODES};
@@ -44,8 +44,9 @@ const IMM_COMMON_DIM: usize = 6;
 /// Fed by hard-assigned Kalman updates on the single-model path
 /// (Hungarian and MHT association), excluding each track's first
 /// `NIS_WARMUP_UPDATES` (= 2) updates (birth transient) and non-finite
-/// samples; read via [`MultiObjectTracker::nis_stats`]. The average NIS
-/// (ANIS) is
+/// samples; read via [`MultiObjectTracker::nis_stats`]. Under MHT the
+/// samples are those of the best hypothesis, so the snapshot can lose
+/// samples from one scan to the next. The average NIS (ANIS) is
 /// `sum / count`, chi-squared distributed with `count · dof` degrees of
 /// freedom for a consistent filter (Bar-Shalom time-average test) — the
 /// two-sided bound machinery lives in `thresh-eval`, which the tracker
@@ -84,40 +85,267 @@ pub enum AssociationStrategy {
         /// Spatial density of false alarms (per unit volume).
         clutter_density: f64,
     },
-    /// Multi-Hypothesis Tracking: deferred decision via hypothesis tree.
+    /// Multi-hypothesis tracking: association decisions are deferred for
+    /// `n_scan` scans.
     ///
-    /// # Warning: not yet a working MHT
+    /// The tracker keeps up to `k_best` hypotheses. Each one explains every
+    /// detection so far as belonging to a track, starting a track or being a
+    /// false alarm, and has its own track states. The tracker reports the
+    /// tracks of the best one. The tree behind it is
+    /// [`thresh_association::mht::MhtTree`].
     ///
-    /// This native path does not yet behave as a multi-hypothesis tracker:
+    /// ```
+    /// use nalgebra::DVector;
+    /// use thresh_core::track::TrackState;
+    /// use thresh_tracker::tracker::{AssociationStrategy, MultiObjectTracker};
     ///
-    /// - hypothesis expansion applies one shared likelihood matrix to every
-    ///   parent hypothesis, so it ignores per-hypothesis history;
-    /// - N-scan pruning is not invoked: `n_scan` reaches the hypothesis tree,
-    ///   but each scan runs only expansion and k-best pruning;
-    /// - a miss adds no score term, so an assignment whose log-likelihood
-    ///   `ln(P_D · N(z))` is negative scores below a miss even when it passes
-    ///   the gate;
-    /// - under heads with broad position priors, such as `Unknown`,
-    ///   `Ballistic` and `Orbital`, a newly born track also scores every
-    ///   detection below the `ln(clutter_density)` gate (for example
-    ///   `ln(1e-6) ≈ −13.8`).
+    /// let strategy = AssociationStrategy::Mht {
+    ///     n_scan: 3,
+    ///     k_best: 50,
+    ///     detection_prob: 0.9,
+    ///     clutter_density: 1e-6, // per m³
+    ///     birth_density: 1e-7,   // per m³
+    /// };
+    /// // 5 m of measurement noise per axis, gate 50.
+    /// let mut tracker = MultiObjectTracker::new_cv_position_with_strategy(5.0, 50.0, strategy);
     ///
-    /// Tracks are then not updated by their detections, and each scan starts
-    /// new tracks instead.
+    /// // One target at (5, 3, 0) m/s, seen once per second.
+    /// for scan in 1..=3 {
+    ///     let t = f64::from(scan);
+    ///     let position = DVector::from_column_slice(&[100.0 + 5.0 * t, 200.0 + 3.0 * t, 50.0]);
+    ///     tracker.step(&[position], 1.0);
+    ///     // "False alarm" explains the first two detections best.
+    ///     assert_eq!(tracker.tracks.len(), usize::from(scan == 3));
+    /// }
+    /// let track = &tracker.tracks[0];
+    /// assert_eq!((track.total_hits, track.lifecycle), (3, TrackState::Confirmed));
+    /// ```
     ///
-    /// The rebuild is planned in the OpenSpec change
-    /// `rebuild-native-mht-hypothesis-history`. Until it lands, prefer
-    /// [`AssociationStrategy::Hungarian`] or [`AssociationStrategy::Jpda`].
+    /// # Scores
+    ///
+    /// Each scan adds to the score of a hypothesis:
+    ///
+    /// | Event | Term |
+    /// |---|---|
+    /// | detection assigned to a track | `ln(P_D · N(z) / λ_FA)` |
+    /// | track not detected | `ln(1 − P_D)` |
+    /// | false alarm | `0` |
+    /// | new track | `ln(λ_B / λ_FA)` |
+    ///
+    /// `P_D` is `detection_prob`, `λ_FA` is `clutter_density` and `λ_B` is
+    /// `birth_density`. `N(z)` is the density that the track's prediction
+    /// gives the detection. A detection can be assigned to a track only
+    /// inside the tracker's gate. After each scan, the decisions older than
+    /// `n_scan` scans are fixed to those of the best hypothesis, and the
+    /// hypotheses that decided otherwise are dropped.
+    ///
+    /// # Densities
+    ///
+    /// Both densities are expected counts per scan and per unit volume of the
+    /// measurement space: per m³ for positions in metres. There are no
+    /// defaults, because workable values differ by more than four orders of
+    /// magnitude between classes (see the table below).
+    ///
+    /// Start with the real clutter density and a birth density of 0.01 to 0.1
+    /// of it. In the clutter scene of the tests, with 10 false alarms per scan
+    /// in 10⁸ m³ (1e-7 per m³), both ratios confirmed the target at its third
+    /// scan and kept its ID for 40 scans, in 10 of 10 seeds. Any positive
+    /// birth density is accepted. In that scene a birth density equal to the
+    /// clutter density confirmed the target at scans 4 to 26, and in one
+    /// seed not at all.
+    ///
+    /// A value in another unit is not reported as an error. It shows up as
+    /// tracks that never start: with its densities given per km³ (1e2 and
+    /// 1e1), that scene reported no track at all.
+    ///
+    /// # When a track starts
+    ///
+    /// A detection starts a lasting track only if the best hypothesis labels
+    /// it a new track when its scan is fixed, `n_scan` scans later. A
+    /// detection fixed as a false alarm never starts a track. For a target
+    /// that is detected in each of those scans, the condition is
+    ///
+    /// `ln(λ_B / λ_FA) + Σ ln(P_D · N(zᵢ) / λ_FA) > 0`,
+    ///
+    /// summed over the `n_scan` detections that follow the first.
+    ///
+    /// `N(zᵢ)` depends on the measurement noise and on the class: a new track
+    /// starts at rest, with the velocity variance of its class head. Largest
+    /// `λ_FA` per m³ that meets the condition, for `P_D = 0.9`,
+    /// `λ_B = 0.1 λ_FA`, one second between scans and detections without
+    /// error:
+    ///
+    /// | Class, noise per axis, speed | `n_scan` = 1 | 2 | 3 | 5 |
+    /// |---|---|---|---|---|
+    /// | `Unknown`, 5 m, 30 m/s | 1.1e-7 | 1.5e-6 | 3.8e-6 | 8.1e-6 |
+    /// | `Aircraft`, 5 m, 30 m/s | 1.6e-7 | 1.8e-6 | 5.4e-6 | 1.4e-5 |
+    /// | `Car`, 0.5 m, 15 m/s | 9.7e-6 | 2.9e-4 | 9.1e-4 | 2.2e-3 |
+    /// | `Ballistic`, 5 m, 3 km/s | 1.2e-13 | 1.7e-9 | 5.3e-8 | 8.5e-7 |
+    /// | `Orbital`, 5 m, 7.5 km/s | 1.5e-14 | 6.9e-10 | 3.3e-8 | 9.1e-7 |
+    ///
+    /// Noisy and missed detections lower these values.
+    ///
+    /// **A configuration that never starts a track:** `n_scan = 1` in the
+    /// example above. The detection is fixed one scan later, when its track
+    /// has one update, and for that target the limit is `λ_FA` = 1.6e-7 per
+    /// m³. With 1e-6, every detection is fixed as a false alarm and no track
+    /// is ever reported, although the target is detected without error in
+    /// every scan.
+    ///
+    /// # `k_best`
+    ///
+    /// When `λ_B < λ_FA`, `k_best` must be at least the number of detections
+    /// in a scan plus one, and should be larger. In a first scan, "all false
+    /// alarms" ranks first, followed by one hypothesis per detection that
+    /// starts only that track, all with the same score. A smaller limit
+    /// leaves some detections without a hypothesis that starts their track.
+    /// Their position in the scan decides which, so the same target can lose
+    /// at every scan. With `k_best = 50`, a target listed first among 41
+    /// detections was confirmed at its third scan. Among 50 to 61 detections
+    /// it was confirmed between scans 4 and 36, or not within 40 scans.
+    ///
+    /// # Limits
+    ///
+    /// **Simultaneous targets.** One list of hypotheses covers the whole
+    /// scene. Targets that appear in the same scan compete for it and are
+    /// confirmed one after another. Scans at which all targets were
+    /// confirmed, with 5 m noise, no clutter, `λ_FA` = 1e-6 and `λ_B` = 1e-7
+    /// per m³, `n_scan = 3` and `k_best = 50`, over four seeds:
+    ///
+    /// | Targets | Class | Spacing | All confirmed |
+    /// |---|---|---|---|
+    /// | 5 | `Unknown` | 200 m | at scans 6 to 7 |
+    /// | 10 | `Unknown` | 200 m | at scans 14 to 17 |
+    /// | 20 | `Unknown` | 200 m | at scans 29 to 33 |
+    /// | 10 | `Aircraft` | 200 m | at scans 11 to 13 |
+    /// | 10 | `Unknown` | 20 m | never: 3 to 6 of 10 after 40 scans |
+    /// | 10 | `Aircraft` | 20 m | 7 to 9 of 10 after 40 scans |
+    ///
+    /// Hungarian association confirmed all ten at scan 3 with 200 m spacing,
+    /// and 6 to 9 of ten after 40 scans with 20 m spacing. Use this strategy
+    /// for about ten well-separated targets at most, and for fewer when they
+    /// are close together and of a class with a wide velocity prior, such as
+    /// `Unknown`. The scene is not split into independent groups of targets.
+    ///
+    /// **Measurement noise.** `measurement_noise_sigma` must be the real
+    /// noise of the detections. A new track takes it as its position
+    /// covariance, where the other strategies take the wider value of the
+    /// class head, and every score depends on it. Detections with 50 m of
+    /// noise, given to the tracker of the example above, which was told 5 m,
+    /// started no track in 5 of 5 seeds.
+    ///
+    /// The noise also limits the clutter density. `N(z)` is at most
+    /// `(2π)^(-3/2) / σ³`, about `0.063 / σ³` for a noise of σ per axis, and
+    /// an assignment outscores a miss plus a false alarm only if
+    /// `P_D · N(z) / λ_FA > 1 − P_D`. For σ = 100 m and `P_D = 0.9`, that
+    /// requires `λ_FA` below 5.7e-7 per m³. With 1e-6, no track is ever
+    /// updated. Starting a track needs much less: about 1e-8 for that noise
+    /// with detections without error, and 1e-9 with noisy ones.
+    ///
+    /// **Time per scan.** It grows with the number of detections in a scan,
+    /// false alarms included, and with `k_best`, which has to grow with
+    /// them. One target among 10, 40, 100 and 200 false alarms per scan,
+    /// with `k_best = 250`, took a median of about 1, 2, 6 and 13 ms per scan
+    /// in a release build on an Apple A18 Pro that was also running other
+    /// work. The bench `tracker_step` measures ten targets among ten false
+    /// alarms.
+    ///
+    /// **Ballistic and orbital heads.** No settings have been tuned for
+    /// them. Their velocity priors are 1e7 and about 2e7 m²/s² per axis, so
+    /// they need far lower densities than the other classes, as the table
+    /// above shows for detections without error. One test holds a ballistic
+    /// track through the reentry model, with 50 m noise, `λ_FA` = 1e-12 and
+    /// `λ_B` = 1e-13 per m³. No test tracks an orbital target.
+    ///
+    /// **No IMM.** Tracks are single-model. No constructor combines this
+    /// strategy with IMM tracks: an IMM tracker
+    /// ([`MultiObjectTracker::new_imm_position`]) uses Hungarian association.
+    ///
+    /// # Reported tracks
+    ///
+    /// - [`MultiObjectTracker::tracks`] holds the tracks of the best
+    ///   hypothesis, sorted by ID, and is rebuilt after every scan.
+    /// - **Withdrawn and restored tracks.** When another hypothesis becomes
+    ///   the best one, a track that started within the last `n_scan` scans
+    ///   can disappear, and can come back later with its ID. A track that the
+    ///   best hypothesis deleted comes back in the same way if a hypothesis
+    ///   that kept it becomes the best one. The hit count, the age and the
+    ///   lifecycle are always those of the reported hypothesis.
+    /// - **Empty scans count.** A scan without detections is a full scan:
+    ///   every track is missed, and the oldest decision in the window is
+    ///   fixed. `StreamingTracker` sends empty scans when it lags, so lag
+    ///   uses up the window. In the example above, two detections followed
+    ///   by two empty scans are fixed as false alarms, and the track that
+    ///   starts afterwards does not count them.
+    /// - **Track IDs are not consecutive.** Every detection takes a new ID in
+    ///   every scan, whether or not a track that starts from it is ever
+    ///   reported.
+    ///
+    /// # Checks
+    ///
+    /// [`MultiObjectTracker::new_cv_position_with_strategy`] checks these
+    /// parameters, the gate and the measurement noise, and panics on an
+    /// invalid value. [`MultiObjectTracker::gate_threshold`] and
+    /// [`MultiObjectTracker::measurement_noise`] are public fields and are not
+    /// checked again. A NaN or negative gate, or a NaN noise, that is set
+    /// later makes every assignment infeasible without an error: the tracks
+    /// coast until they are deleted, and no new track gets past its first
+    /// detection. With a birth density above the clutter density, each
+    /// detection is still reported as a tentative track with one hit, for
+    /// one scan.
     Mht {
-        /// N-scan pruning depth.
+        /// Number of scans for which a decision stays open. At least 1.
+        /// With 1, a track starts only at a far lower clutter density: see
+        /// "When a track starts".
         n_scan: usize,
-        /// Maximum number of hypotheses (k-best pruning).
+        /// Number of hypotheses kept after a scan. At least 1, and in
+        /// practice more than the detections in a scan: see "`k_best`".
         k_best: usize,
-        /// Probability that a true target generates a detection.
+        /// Probability `P_D` that a target is detected in a scan. Greater
+        /// than 0 and less than 1.
         detection_prob: f64,
-        /// Spatial density of false alarms (per unit volume).
+        /// Density of false alarms `λ_FA` per scan and unit volume: per m³
+        /// for positions in metres. Finite and positive. There is no
+        /// default.
         clutter_density: f64,
+        /// Density of new targets `λ_B` per scan, in the same unit as
+        /// `clutter_density`. Finite and positive. There is no default.
+        birth_density: f64,
     },
+}
+
+impl AssociationStrategy {
+    /// Checks the parameters of the strategy.
+    ///
+    /// Only [`AssociationStrategy::Mht`] is checked. Its `n_scan` and
+    /// `k_best` must be at least 1, its `detection_prob` must lie strictly
+    /// between 0 and 1, and its `clutter_density` and `birth_density` must be
+    /// finite and positive. The other strategies are accepted as they are.
+    ///
+    /// [`MultiObjectTracker::new_cv_position_with_strategy`] calls this and
+    /// panics on an error.
+    ///
+    /// # Errors
+    ///
+    /// Names the first invalid parameter and its value.
+    pub fn validate(&self) -> Result<(), String> {
+        match *self {
+            Self::Mht {
+                n_scan,
+                k_best,
+                detection_prob,
+                clutter_density,
+                birth_density,
+            } => validate_parameters(
+                n_scan,
+                k_best,
+                detection_prob,
+                clutter_density,
+                birth_density,
+            ),
+            Self::Hungarian | Self::Jpda { .. } => Ok(()),
+        }
+    }
 }
 
 use crate::cost_matrix::{alive_indices, build_cost_matrix, predict_linear};
@@ -128,22 +356,33 @@ use crate::cost_matrix::{build_track_cost_matrix_parallel, predict_all_parallel}
 
 use crate::heads::{HeadModel, HeadRegistry, TrackHead};
 use crate::lifecycle::update_lifecycle;
+use crate::mht::{Hypotheses, ScanModel, validate_gate_and_noise, validate_parameters};
 use crate::track::Track;
 
 /// Main multi-object tracker.
 pub struct MultiObjectTracker {
     /// Active tracks.
+    ///
+    /// Under [`AssociationStrategy::Mht`] this is a view: the tracks of the
+    /// best hypothesis, sorted by ID, rebuilt after every scan. An edit made
+    /// here is lost at the next scan. [`Self::reclassify`] is the supported
+    /// edit: it reaches the track in every hypothesis.
     pub tracks: Vec<Track>,
     /// Class-specific head registry.
     pub heads: HeadRegistry,
     /// Observation matrix H (maps state to measurement).
     pub observation_matrix: DMatrix<f64>,
-    /// Measurement noise R.
+    /// Measurement noise R. Under [`AssociationStrategy::Mht`] it is checked
+    /// at construction only, and it is also the covariance of the measured
+    /// components of a new track.
     pub measurement_noise: DMatrix<f64>,
-    /// Gating threshold (chi-squared).
+    /// Gating threshold (chi-squared). Under [`AssociationStrategy::Mht`] it
+    /// is checked at construction only.
     pub gate_threshold: f64,
-    /// Association strategy (Hungarian, JPDA, or MHT).
-    pub association_strategy: AssociationStrategy,
+    /// Association strategy (Hungarian, JPDA, or MHT). Private so that it
+    /// cannot change after construction: read via
+    /// [`Self::association_strategy`].
+    association_strategy: AssociationStrategy,
     /// Factory function that produces a fresh `ImmConfig` for new tracks.
     /// `None` means single-model KF mode.
     imm_config_factory: Option<Box<dyn Fn() -> ImmConfig>>,
@@ -151,8 +390,15 @@ pub struct MultiObjectTracker {
     imm_filters: HashMap<usize, ImmFilter>,
     /// Next track key for the IMM filter map.
     next_imm_key: usize,
-    /// MHT hypothesis tree (only used when strategy is `Mht`).
-    mht_tree: Option<HypothesisTree>,
+    /// The hypothesis tree of an MHT tracker, from which `tracks` is
+    /// rebuilt after every scan. `None` under the other strategies.
+    ///
+    /// The tree shares track states between hypotheses through `Rc`. No
+    /// public API may hand out one of those `Rc`s, or a `Leaf` or a
+    /// `ScanRecord` that holds some: `StreamingTracker` moves the tracker to
+    /// another thread, which is sound only while every owner of them is
+    /// inside the tracker and moves with it.
+    hypotheses: Option<Hypotheses>,
     /// Accumulated NIS diagnostics from the single-model KF update path
     /// (`eval-consistency-metrics` design Decision 5). Private: read via
     /// [`Self::nis_stats`], cleared via [`Self::reset_nis_stats`].
@@ -185,11 +431,26 @@ impl MultiObjectTracker {
     /// with a specific association strategy.
     ///
     /// Observes [x, y, z] from state [x, vx, y, vy, z, vz].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `strategy` is [`AssociationStrategy::Mht`] and
+    ///
+    /// - [`AssociationStrategy::validate`] rejects it,
+    /// - `gate_threshold` is NaN, zero or negative (infinity is accepted and
+    ///   means no gate), or
+    /// - `measurement_noise_sigma` is not finite and positive, or its square
+    ///   is not: the tracker works with the variance, which underflows to 0
+    ///   for a noise below about 1.6e-162 and overflows above about 1.3e154.
+    ///
+    /// The message names the parameter and its value. With the other
+    /// strategies no argument is checked.
     pub fn new_cv_position_with_strategy(
         measurement_noise_sigma: f64,
         gate_threshold: f64,
         strategy: AssociationStrategy,
     ) -> Self {
+        let hypotheses = checked_hypotheses(&strategy, measurement_noise_sigma, gate_threshold);
         let h = DMatrix::from_row_slice(
             3,
             6,
@@ -199,13 +460,6 @@ impl MultiObjectTracker {
             ],
         );
         let r = DMatrix::identity(3, 3) * (measurement_noise_sigma * measurement_noise_sigma);
-
-        let mht_tree = match &strategy {
-            AssociationStrategy::Mht { n_scan, k_best, .. } => {
-                Some(HypothesisTree::new(*k_best, *n_scan))
-            }
-            _ => None,
-        };
 
         Self {
             tracks: Vec::new(),
@@ -217,7 +471,7 @@ impl MultiObjectTracker {
             imm_config_factory: None,
             imm_filters: HashMap::new(),
             next_imm_key: 0,
-            mht_tree,
+            hypotheses,
             nis_stats: NisStats::default(),
             #[cfg(feature = "learned-imm")]
             learned_classifier_path: None,
@@ -295,7 +549,7 @@ impl MultiObjectTracker {
             imm_config_factory: Some(Box::new(config_factory)),
             imm_filters: HashMap::new(),
             next_imm_key: 0,
-            mht_tree: None,
+            hypotheses: None,
             nis_stats: NisStats::default(),
             #[cfg(feature = "learned-imm")]
             learned_classifier_path: None,
@@ -371,8 +625,70 @@ impl MultiObjectTracker {
         Self::new_cv_position(measurement_noise_sigma, gate_threshold)
     }
 
+    /// The association strategy, which is fixed at construction.
+    ///
+    /// ```
+    /// use thresh_tracker::tracker::{AssociationStrategy, MultiObjectTracker};
+    ///
+    /// let tracker = MultiObjectTracker::new_cv_position(5.0, 50.0);
+    /// assert!(matches!(
+    ///     tracker.association_strategy(),
+    ///     AssociationStrategy::Hungarian
+    /// ));
+    /// ```
+    ///
+    /// There is no setter, and the field is private:
+    ///
+    /// ```compile_fail,E0616
+    /// use thresh_tracker::tracker::{AssociationStrategy, MultiObjectTracker};
+    ///
+    /// let mut tracker = MultiObjectTracker::new_cv_position(5.0, 50.0);
+    /// tracker.association_strategy = AssociationStrategy::Hungarian;
+    /// ```
+    ///
+    /// An IMM tracker ([`Self::new_imm_position`]) always reports
+    /// [`AssociationStrategy::Hungarian`]. MHT with IMM tracks is not
+    /// supported, and no constructor combines them. The same now holds for
+    /// JPDA: that combination was reachable only by assigning this field
+    /// while it was public, and it never updated the IMM bank, because the
+    /// JPDA step writes the track but not its `ImmFilter`.
+    pub fn association_strategy(&self) -> &AssociationStrategy {
+        &self.association_strategy
+    }
+
+    /// The hypothesis tree of an MHT tracker, for the tests of [`crate::mht`]
+    /// that look inside it.
+    #[cfg(test)]
+    pub(crate) fn hypotheses(&self) -> Option<&Hypotheses> {
+        self.hypotheses.as_ref()
+    }
+
     /// Run one tracking cycle: predict all tracks, associate with detections, update.
+    ///
+    /// Under [`AssociationStrategy::Mht`] every hypothesis does this for its
+    /// own tracks, and [`Self::tracks`] becomes the tracks of the best one.
+    /// A detection with a component that is not finite can then only be a
+    /// false alarm.
+    ///
+    /// # Panics
+    ///
+    /// Panics, under every strategy, if a detection does not have one
+    /// component for each row of [`Self::observation_matrix`]: 3 with the
+    /// constructors of this type. The panic comes when the detection is
+    /// compared with a track, so a first scan of such detections still
+    /// returns, and the next one panics. [`Self::step_classed`] takes
+    /// detections of other lengths: it uses the leading position of a longer
+    /// one and skips a shorter one.
     pub fn step(&mut self, detections: &[DVector<f64>], dt: f64) {
+        if self.hypotheses.is_some() {
+            // The tree's detections name the class of the track they start.
+            let unclassed: Vec<(DVector<f64>, TargetClass)> = detections
+                .iter()
+                .map(|position| (position.clone(), TargetClass::Unknown))
+                .collect();
+            self.step_hypotheses(&unclassed, dt);
+            return;
+        }
         self.predict_all_tracks(dt);
         let (associated_tracks, associated_dets) = self.associate_and_update(detections);
         self.apply_lifecycle(&associated_tracks);
@@ -398,6 +714,9 @@ impl MultiObjectTracker {
             .filter(|(d, _)| d.len() >= 3)
             .map(|(d, class)| (DVector::from_column_slice(&[d[0], d[1], d[2]]), *class))
             .collect();
+        if self.step_hypotheses(&classed, dt) {
+            return;
+        }
         let positions: Vec<DVector<f64>> = classed.iter().map(|(d, _)| d.clone()).collect();
         self.predict_all_tracks(dt);
         let (associated_tracks, associated_dets) = self.associate_and_update(&positions);
@@ -440,6 +759,27 @@ impl MultiObjectTracker {
             })
             .collect();
         self.step_classed(&world, dt);
+    }
+
+    /// Runs one scan of an MHT tracker and returns `true`. Returns `false`,
+    /// having done nothing, under the other strategies.
+    ///
+    /// The scan goes to the hypothesis tree before any prediction: every
+    /// hypothesis predicts, updates and starts its own tracks, which the
+    /// shared track list of the other strategies cannot hold. `tracks`
+    /// becomes the tracks of the best hypothesis.
+    fn step_hypotheses(&mut self, detections: &[(DVector<f64>, TargetClass)], dt: f64) -> bool {
+        let Some(hypotheses) = &mut self.hypotheses else {
+            return false;
+        };
+        let model = ScanModel::new(
+            &self.heads,
+            &self.observation_matrix,
+            &self.measurement_noise,
+            dt,
+        );
+        self.tracks = hypotheses.step(&model, detections, self.gate_threshold);
+        true
     }
 
     /// Predict all alive tracks forward by `dt`.
@@ -509,32 +849,24 @@ impl MultiObjectTracker {
                 Some(_) => return None,
             }
         }
-        let model = ConstantVelocity::new(sigma?);
-        Some((model.transition_matrix(dt), model.process_noise(dt)))
+        Some(cv_transition(sigma?, dt))
     }
 
-    /// Per-head predict for mixed-head track sets: `Cv` heads reuse a
-    /// per-class cached `(F, Q)` linear step; nonlinear heads run an
-    /// EKF-style propagation through the head's motion model.
+    /// Per-head predict for mixed-head track sets: each alive track goes
+    /// through [`predict_through_head`], with one `(F, Q)` cache for the
+    /// whole pass.
     fn predict_per_head(&mut self, dt: f64) {
         let heads = self.heads.clone();
-        let mut cv_cache: HashMap<TargetClass, (DMatrix<f64>, DMatrix<f64>)> = HashMap::new();
+        let mut cv_cache = CvTransitionCache::new();
         for track in &mut self.tracks {
             if !track.is_alive() {
                 continue;
             }
             let head = heads.get(track.class);
-            if head.model == HeadModel::Cv {
-                let (f, q) = cv_cache.entry(track.class).or_insert_with(|| {
-                    let model = ConstantVelocity::new(head.process_noise_sigma);
-                    (model.transition_matrix(dt), model.process_noise(dt))
-                });
-                let (state, cov) = predict_linear(&track.state, &track.covariance, f, q);
-                track.state = state;
-                track.covariance = cov;
-            } else {
-                ekf_predict_track(track, head.build_model().as_ref(), dt);
-            }
+            let (state, cov) =
+                predict_through_head(&track.state, &track.covariance, head, dt, &mut cv_cache);
+            track.state = state;
+            track.covariance = cov;
         }
     }
 
@@ -562,21 +894,8 @@ impl MultiObjectTracker {
                     &mut associated_dets,
                 );
             }
-            AssociationStrategy::Mht {
-                detection_prob,
-                clutter_density,
-                ..
-            } => {
-                let p_d = *detection_prob;
-                let clutter = *clutter_density;
-                self.step_mht(
-                    detections,
-                    &alive,
-                    p_d,
-                    clutter,
-                    &mut associated_tracks,
-                    &mut associated_dets,
-                );
+            AssociationStrategy::Mht { .. } => {
+                unreachable!("an MHT tracker hands its scans to the hypothesis tree")
             }
             AssociationStrategy::Hungarian => {
                 self.step_hungarian(
@@ -609,12 +928,12 @@ impl MultiObjectTracker {
     ) {
         let r = &self.measurement_noise;
 
-        // Per-track padded H (see [`Self::observation_for_dim`]) so 7D
+        // Per-track padded H (see [`observation_for_dim`]) so 7D
         // reentry tracks associate and update alongside 6D ones, matching
-        // the Hungarian and MHT paths.
+        // the Hungarian path.
         let observation_matrices: Vec<DMatrix<f64>> = alive
             .iter()
-            .map(|&ti| self.observation_for_dim(self.tracks[ti].state.len()))
+            .map(|&ti| self.observation_for_track(ti))
             .collect();
         let jpda_tracks: Vec<JpdaTrack> = alive
             .iter()
@@ -691,76 +1010,6 @@ impl MultiObjectTracker {
         }
     }
 
-    /// MHT association and update path.
-    fn step_mht(
-        &mut self,
-        detections: &[DVector<f64>],
-        alive: &[usize],
-        p_d: f64,
-        clutter: f64,
-        associated_tracks: &mut [bool],
-        associated_dets: &mut [bool],
-    ) {
-        let is_imm = self.imm_config_factory.is_some();
-        let n_tracks = alive.len();
-        let n_dets = detections.len();
-
-        let likelihoods = self.build_mht_likelihoods(alive, detections, p_d);
-
-        let gate = clutter.ln();
-        let tree = self
-            .mht_tree
-            .get_or_insert_with(|| HypothesisTree::new(100, 3));
-        tree.expand(n_tracks, n_dets, &likelihoods, gate);
-        tree.prune_k_best();
-
-        let assignments = tree.consistent_track_assignments();
-
-        for (track_idx, det_idx) in &assignments {
-            if let Some(dj) = det_idx
-                && *track_idx < n_tracks
-                && *dj < n_dets
-            {
-                associated_tracks[*track_idx] = true;
-                associated_dets[*dj] = true;
-                let ti = alive[*track_idx];
-                self.apply_measurement_update(ti, &detections[*dj], is_imm);
-            }
-        }
-    }
-
-    /// Build MHT log-likelihood matrix from Mahalanobis distances.
-    fn build_mht_likelihoods(
-        &self,
-        alive: &[usize],
-        detections: &[DVector<f64>],
-        p_d: f64,
-    ) -> Vec<Vec<f64>> {
-        let r = &self.measurement_noise;
-        let n_dets = detections.len();
-        let n_tracks = alive.len();
-
-        let mut likelihoods = vec![vec![f64::NEG_INFINITY; n_dets]; n_tracks];
-        for (ai, &ti) in alive.iter().enumerate() {
-            let h = self.observation_for_dim(self.tracks[ti].state.len());
-            let pred_z = &h * &self.tracks[ti].state;
-            let s = &h * &self.tracks[ti].covariance * h.transpose() + r;
-            for (dj, det) in detections.iter().enumerate() {
-                let d2 = mahalanobis_squared(det, &pred_z, &s);
-                if d2 <= self.gate_threshold {
-                    let m = det.nrows() as f64;
-                    let det_s = s.determinant();
-                    if det_s > 0.0 {
-                        let log_norm = -0.5 * (m * (2.0 * std::f64::consts::PI).ln() + det_s.ln());
-                        let log_exp = -0.5 * d2;
-                        likelihoods[ai][dj] = p_d.ln() + log_norm + log_exp;
-                    }
-                }
-            }
-        }
-        likelihoods
-    }
-
     /// Hungarian association and update path.
     fn step_hungarian(
         &mut self,
@@ -815,19 +1064,10 @@ impl MultiObjectTracker {
         alive.iter().all(|&ti| self.tracks[ti].state.len() == cols)
     }
 
-    /// Observation matrix for a track state of dimension `dim`: the
-    /// tracker's H, zero-padded on the right when the state carries
-    /// components beyond the observed kinematic prefix — e.g. the 7D reentry
-    /// state's β column (design Decision 4 of `orbital-ballistic-filter-models`).
-    /// Returned unchanged when `dim` already matches H's columns.
-    fn observation_for_dim(&self, dim: usize) -> DMatrix<f64> {
-        let h = &self.observation_matrix;
-        if dim <= h.ncols() {
-            return h.clone();
-        }
-        let mut padded = DMatrix::zeros(h.nrows(), dim);
-        padded.view_mut((0, 0), h.shape()).copy_from(h);
-        padded
+    /// The tracker's H padded to the state dimension of track `ti` (see
+    /// [`observation_for_dim`]).
+    fn observation_for_track(&self, ti: usize) -> DMatrix<f64> {
+        observation_for_dim(&self.observation_matrix, self.tracks[ti].state.len())
     }
 
     /// Mahalanobis cost matrix for mixed state dimensions: per-track padded
@@ -842,7 +1082,7 @@ impl MultiObjectTracker {
         let mut predicted = Vec::with_capacity(alive.len());
         let mut innovations = Vec::with_capacity(alive.len());
         for &ti in alive {
-            let h = self.observation_for_dim(self.tracks[ti].state.len());
+            let h = self.observation_for_track(ti);
             predicted.push(&h * &self.tracks[ti].state);
             innovations.push(&h * &self.tracks[ti].covariance * h.transpose() + r);
         }
@@ -852,10 +1092,10 @@ impl MultiObjectTracker {
     /// Apply a single measurement update to a track (IMM or KF).
     ///
     /// The observation matrix is padded per track dimension (see
-    /// [`Self::observation_for_dim`]) so 7D reentry tracks update alongside
+    /// [`observation_for_dim`]) so 7D reentry tracks update alongside
     /// 6D ones.
     fn apply_measurement_update(&mut self, ti: usize, detection: &DVector<f64>, is_imm: bool) {
-        let h = self.observation_for_dim(self.tracks[ti].state.len());
+        let h = self.observation_for_track(ti);
         let r = self.measurement_noise.clone();
         if is_imm {
             // NIS is NOT accumulated on the IMM path: the moment-matched
@@ -886,33 +1126,20 @@ impl MultiObjectTracker {
                 }
             }
         } else {
-            let track = &self.tracks[ti];
-            let mut kf = KalmanFilter::new(track.state.clone(), track.covariance.clone());
-            let outcome = kf.update(detection, &h, &r);
-            self.tracks[ti].state = kf.x;
-            self.tracks[ti].covariance = kf.p;
+            let outcome = kalman_update_track(&mut self.tracks[ti], detection, &h, &r);
             self.record_kf_nis(ti, &outcome);
         }
     }
 
     /// Accumulate one single-model KF update's NIS sample into
-    /// [`Self::nis_stats`]. Non-finite samples (a numerically degenerate S)
-    /// are skipped rather than poisoning the running sum, matching the
-    /// eval crate's "never NaN" contract.
-    ///
-    /// Each track's first [`NIS_WARMUP_UPDATES`] updates are also skipped:
-    /// tracks birth with a zero-velocity state and a configured prior, so
-    /// the first innovation contains the target's whole per-step motion —
-    /// an initialization transient, not evidence about R/Q honesty
-    /// (resolves the birth-covariance-warmup open question of the
-    /// `eval-consistency-metrics` design). Lifecycle hits are recorded
-    /// after association, so `total_hits` here still counts only prior
-    /// scans: the first post-birth update sees `total_hits == 1`.
-    fn record_kf_nis(&mut self, ti: usize, outcome: &thresh_filter::UpdateOutcome) {
-        if self.tracks[ti].total_hits <= NIS_WARMUP_UPDATES || !outcome.nis.is_finite() {
+    /// [`Self::nis_stats`], if [`counted_nis`] counts it. Lifecycle hits
+    /// are recorded after association, so the track's `total_hits` here
+    /// still counts only prior scans.
+    fn record_kf_nis(&mut self, ti: usize, outcome: &UpdateOutcome) {
+        let Some(nis) = counted_nis(self.tracks[ti].total_hits, outcome) else {
             return;
-        }
-        self.nis_stats.sum += outcome.nis;
+        };
+        self.nis_stats.sum += nis;
         self.nis_stats.count += 1;
         self.nis_stats.dof = outcome.innovation.len();
     }
@@ -933,14 +1160,28 @@ impl MultiObjectTracker {
     /// therefore reports zero samples, which the benchmark gate treats as
     /// "statistic absent" (fail-loud when a bound is asserted), never as a
     /// silent pass.
+    ///
+    /// Under MHT the statistics follow the best hypothesis: they hold the
+    /// updates on its association history since the last reset. They can
+    /// therefore change by more than the newest scan's updates, and the
+    /// count can fall, when another hypothesis becomes the best one.
     pub fn nis_stats(&self) -> NisStats {
-        self.nis_stats
+        match &self.hypotheses {
+            Some(hypotheses) => hypotheses.nis_stats(self.observation_matrix.nrows()),
+            None => self.nis_stats,
+        }
     }
 
     /// Reset the accumulated NIS statistics to empty (e.g. between
     /// benchmark runs sharing one tracker instance).
+    ///
+    /// Under MHT, only updates of later scans count from here on, whichever
+    /// hypothesis becomes the best one.
     pub fn reset_nis_stats(&mut self) {
         self.nis_stats = NisStats::default();
+        if let Some(hypotheses) = &mut self.hypotheses {
+            hypotheses.reset_nis_stats();
+        }
     }
 
     /// Apply lifecycle updates to all alive tracks based on association results.
@@ -1055,24 +1296,30 @@ impl MultiObjectTracker {
     /// which takes the common state whatever the class (see
     /// [`Self::new_imm_position`], "Class heads"). Returns `false` when no
     /// live track has this `id`.
+    ///
+    /// Under MHT the change applies to the track in every hypothesis that
+    /// holds it, so it survives a change of the best hypothesis. A track
+    /// that is held but not reported at the moment is changed too, and
+    /// `false` means that no hypothesis holds the track.
     pub fn reclassify(&mut self, id: TrackId, new_class: TargetClass) -> bool {
         let head = self.heads.get(new_class).clone();
-        let Some(track) = self.tracks.iter_mut().find(|t| t.id == id && t.is_alive()) else {
-            return false;
-        };
-        track.class = new_class;
-        if track.imm_key.is_none() {
-            adapt_track_dimension(track, &head);
+        let reported = self.tracks.iter_mut().find(|t| t.id == id && t.is_alive());
+        let is_reported = reported.is_some();
+        if let Some(track) = reported {
+            set_class(track, new_class, &head);
         }
-        true
+        match &mut self.hypotheses {
+            // `tracks` is a copy of the best hypothesis and was changed
+            // above, so that it shows the new class before the next scan.
+            Some(hypotheses) => hypotheses.edit_track(id, |t| set_class(t, new_class, &head)),
+            None => is_reported,
+        }
     }
 
     /// Create a new track from a detection.
     fn birth_track(&mut self, detection: &DVector<f64>, class: TargetClass) {
-        let head = self.heads.get(class).clone();
-        let h = self.observation_for_dim(head.state_dim);
-        let mut state = birth_state(detection, &head, &h);
-        let mut cov = birth_covariance(detection, &head);
+        let head = self.heads.get(class);
+        let (mut state, mut cov) = birth_moments(detection, head, &self.observation_matrix);
         // The bank accepts common-space moments only, and the track must
         // report the same state at birth as after its first prediction.
         if self.imm_config_factory.is_some() {
@@ -1123,13 +1370,164 @@ impl MultiObjectTracker {
     }
 }
 
-/// EKF-style predict for one track through a nonlinear head model (design
-/// Decision 6 of `orbital-ballistic-filter-models`): `F = ∂f/∂x` evaluated
-/// at the prior mean, then `x ← f(x, dt)`, `P ← F·P·Fᵀ + Q`.
-fn ekf_predict_track(track: &mut Track, model: &dyn MotionModel, dt: f64) {
-    let f = model.jacobian(&track.state, dt);
-    track.state = model.predict(&track.state, dt);
-    track.covariance = &f * &track.covariance * f.transpose() + model.process_noise(dt);
+/// The empty hypothesis tree of a new MHT tracker, or `None` for the other
+/// strategies, whose trackers are built from any arguments, as before.
+///
+/// An invalid MHT configuration is refused here, before any scan is
+/// processed.
+///
+/// # Panics
+///
+/// Panics with the message of the failed check.
+fn checked_hypotheses(
+    strategy: &AssociationStrategy,
+    measurement_noise_sigma: f64,
+    gate_threshold: f64,
+) -> Option<Hypotheses> {
+    let AssociationStrategy::Mht {
+        n_scan,
+        k_best,
+        detection_prob,
+        clutter_density,
+        birth_density,
+    } = *strategy
+    else {
+        return None;
+    };
+    // The strategy's own parameters are reported before the gate and the
+    // noise, whichever is invalid.
+    let gate_and_noise = validate_gate_and_noise(gate_threshold, measurement_noise_sigma);
+    let built = strategy.validate().and(gate_and_noise).and_then(|()| {
+        Hypotheses::new(
+            n_scan,
+            k_best,
+            detection_prob,
+            clutter_density,
+            birth_density,
+        )
+    });
+    match built {
+        Ok(hypotheses) => Some(hypotheses),
+        Err(message) => panic!("invalid MHT configuration: {message}"),
+    }
+}
+
+/// `(F, Q)` of the constant-velocity heads met during one prediction pass,
+/// by head class, so that tracks of one class share the matrices.
+///
+/// A cache is valid for one [`HeadRegistry`] and one time step: start a new
+/// one whenever either changes.
+pub(crate) type CvTransitionCache = HashMap<TargetClass, (DMatrix<f64>, DMatrix<f64>)>;
+
+/// `(F, Q)` of a constant-velocity head with this process noise over `dt`.
+fn cv_transition(process_noise_sigma: f64, dt: f64) -> (DMatrix<f64>, DMatrix<f64>) {
+    let model = ConstantVelocity::new(process_noise_sigma);
+    (model.transition_matrix(dt), model.process_noise(dt))
+}
+
+/// Single-model prediction of one track's moments over `dt` through its
+/// class head (design Decision 6 of `orbital-ballistic-filter-models`):
+/// the linear step for a `Cv` head, whose `(F, Q)` is taken from
+/// `cv_cache` and added to it on first use, and [`ekf_predict`] through the
+/// head's motion model for the nonlinear orbital and reentry heads.
+///
+/// The state must have the head's dimension. The lifecycle counters of the
+/// track are not touched: prediction changes the moments only.
+pub(crate) fn predict_through_head(
+    state: &DVector<f64>,
+    covariance: &DMatrix<f64>,
+    head: &TrackHead,
+    dt: f64,
+    cv_cache: &mut CvTransitionCache,
+) -> (DVector<f64>, DMatrix<f64>) {
+    if head.model != HeadModel::Cv {
+        return ekf_predict(state, covariance, head.build_model().as_ref(), dt);
+    }
+    let (f, q) = cv_cache
+        .entry(head.class)
+        .or_insert_with(|| cv_transition(head.process_noise_sigma, dt));
+    predict_linear(state, covariance, f, q)
+}
+
+/// EKF-style prediction through a nonlinear motion model: `F = ∂f/∂x`
+/// evaluated at the prior mean, then `x ← f(x, dt)`, `P ← F·P·Fᵀ + Q`.
+fn ekf_predict(
+    state: &DVector<f64>,
+    covariance: &DMatrix<f64>,
+    model: &dyn MotionModel,
+    dt: f64,
+) -> (DVector<f64>, DMatrix<f64>) {
+    let f = model.jacobian(state, dt);
+    let predicted = model.predict(state, dt);
+    let predicted_cov = &f * covariance * f.transpose() + model.process_noise(dt);
+    (predicted, predicted_cov)
+}
+
+/// Observation matrix for a track state of dimension `dim`: `h`,
+/// zero-padded on the right when the state carries components beyond the
+/// observed kinematic prefix — e.g. the 7D reentry state's β column (design
+/// Decision 4 of `orbital-ballistic-filter-models`). Returned unchanged
+/// when `dim` already matches `h`'s columns.
+pub(crate) fn observation_for_dim(h: &DMatrix<f64>, dim: usize) -> DMatrix<f64> {
+    if dim <= h.ncols() {
+        return h.clone();
+    }
+    let mut padded = DMatrix::zeros(h.nrows(), dim);
+    padded.view_mut((0, 0), h.shape()).copy_from(h);
+    padded
+}
+
+/// Kalman measurement update of one single-model track, in place. `h` must
+/// already be padded to the track's state dimension (see
+/// [`observation_for_dim`]).
+///
+/// Only the moments change. The returned outcome carries the innovation and
+/// its NIS, which [`counted_nis`] turns into a consistency sample; the
+/// caller records the hit in the track's lifecycle afterwards.
+pub(crate) fn kalman_update_track(
+    track: &mut Track,
+    detection: &DVector<f64>,
+    h: &DMatrix<f64>,
+    r: &DMatrix<f64>,
+) -> UpdateOutcome {
+    let mut kf = KalmanFilter::new(track.state.clone(), track.covariance.clone());
+    let outcome = kf.update(detection, h, r);
+    track.state = kf.x;
+    track.covariance = kf.p;
+    outcome
+}
+
+/// The NIS sample a single-model Kalman update contributes to
+/// [`NisStats`], or `None` when the update does not count.
+///
+/// `hits_before_update` is the track's `total_hits` before the lifecycle
+/// records this update: the first update after birth sees 1.
+///
+/// Each track's first [`NIS_WARMUP_UPDATES`] updates do not count: tracks
+/// birth with a zero-velocity state and a configured prior, so the first
+/// innovation contains the target's whole per-step motion — an
+/// initialization transient, not evidence about R/Q honesty (resolves the
+/// birth-covariance-warmup open question of the `eval-consistency-metrics`
+/// design). Non-finite samples (a numerically degenerate S) do not count
+/// either, rather than poisoning a running sum, matching the eval crate's
+/// "never NaN" contract.
+pub(crate) fn counted_nis(hits_before_update: usize, outcome: &UpdateOutcome) -> Option<f64> {
+    (hits_before_update > NIS_WARMUP_UPDATES && outcome.nis.is_finite()).then_some(outcome.nis)
+}
+
+/// Birth state and covariance of a single-model track of `head`'s class
+/// from one detection: [`birth_state`] through `observation_matrix` padded
+/// to the head's dimension, and [`birth_covariance`].
+pub(crate) fn birth_moments(
+    detection: &DVector<f64>,
+    head: &TrackHead,
+    observation_matrix: &DMatrix<f64>,
+) -> (DVector<f64>, DMatrix<f64>) {
+    let h = observation_for_dim(observation_matrix, head.state_dim);
+    (
+        birth_state(detection, head, &h),
+        birth_covariance(detection, head),
+    )
 }
 
 /// Initial state for a newborn track: detection components mapped to state
@@ -1142,7 +1540,7 @@ fn birth_state(detection: &DVector<f64>, head: &TrackHead, h: &DMatrix<f64>) -> 
     for i in 0..m_dim.min(head.state_dim) {
         // Map measurement indices to state indices via H
         for j in 0..head.state_dim {
-            if h[(i, j)].abs() > 0.5 {
+            if observes(h, i, j) {
                 state[j] = detection[i];
             }
         }
@@ -1153,6 +1551,12 @@ fn birth_state(detection: &DVector<f64>, head: &TrackHead, h: &DMatrix<f64>) -> 
         state[6] = beta_init;
     }
     state
+}
+
+/// Whether a birth takes state component `component` from measurement row
+/// `row` of the observation matrix `h`.
+pub(crate) fn observes(h: &DMatrix<f64>, row: usize, component: usize) -> bool {
+    h[(row, component)].abs() > 0.5
 }
 
 /// Initial covariance for a newborn track: the head's diagonal prior, with
@@ -1216,6 +1620,15 @@ fn restrict_to_imm_common(
         cov.view((0, 0), (IMM_COMMON_DIM, IMM_COMMON_DIM))
             .into_owned(),
     )
+}
+
+/// Gives a track the class of `head`. A single-model track takes the head's
+/// state dimension as well; an IMM track keeps its bank's.
+fn set_class(track: &mut Track, class: TargetClass, head: &TrackHead) {
+    track.class = class;
+    if track.imm_key.is_none() {
+        adapt_track_dimension(track, head);
+    }
 }
 
 /// Resize a track's state/covariance to a new head's `state_dim` after
@@ -1518,7 +1931,10 @@ mod tests {
     fn new_cv_position_defaults_to_hungarian() {
         let tracker = MultiObjectTracker::new_cv_position(10.0, 50.0);
         assert!(
-            matches!(tracker.association_strategy, AssociationStrategy::Hungarian),
+            matches!(
+                tracker.association_strategy(),
+                AssociationStrategy::Hungarian
+            ),
             "default strategy should be Hungarian"
         );
     }
@@ -1535,79 +1951,9 @@ mod tests {
             },
         );
         assert!(matches!(
-            tracker.association_strategy,
+            tracker.association_strategy(),
             AssociationStrategy::Jpda { .. }
         ));
-    }
-
-    /// 7.9 Integration test: MHT on a dense clutter scenario maintains track
-    /// continuity through high false alarm rates.
-    ///
-    /// A single target moves linearly while 10 false alarms are injected per
-    /// frame. MHT should maintain at least one confirmed track near the true
-    /// target position.
-    #[test]
-    fn mht_dense_clutter_maintains_track() {
-        use rand::rngs::StdRng;
-        use rand::{Rng, SeedableRng};
-
-        // Use a tighter measurement noise and generous gate so the true
-        // target consistently gates while clutter (spread over a large
-        // volume) mostly falls outside.
-        let mut tracker = MultiObjectTracker::new_cv_position_with_strategy(
-            5.0,
-            50.0,
-            AssociationStrategy::Mht {
-                n_scan: 3,
-                k_best: 50,
-                detection_prob: 0.9,
-                clutter_density: 1e-6,
-            },
-        );
-
-        let mut rng = StdRng::seed_from_u64(42);
-
-        // Target moves linearly: starts at (100, 200, 50), velocity (5, 3, 0)
-        let mut target_x = 100.0_f64;
-        let mut target_y = 200.0_f64;
-        let target_z = 50.0_f64;
-
-        for _step in 0..40 {
-            target_x += 5.0;
-            target_y += 3.0;
-
-            let mut dets = vec![DVector::from_column_slice(&[target_x, target_y, target_z])];
-
-            // Add 10 clutter detections uniformly spread over a large surveillance volume.
-            // Because the volume is large (1000x1000x100 = 1e8 m^3), most clutter
-            // detections will be far from the target and will not gate.
-            for _ in 0..10 {
-                let cx: f64 = rng.random::<f64>() * 1000.0;
-                let cy: f64 = rng.random::<f64>() * 1000.0;
-                let cz: f64 = rng.random::<f64>() * 100.0;
-                dets.push(DVector::from_column_slice(&[cx, cy, cz]));
-            }
-
-            tracker.step(&dets, 1.0);
-        }
-
-        // MHT should maintain at least one confirmed track near the true target.
-        // We also accept alive (tentative or coasting) tracks as evidence of
-        // track maintenance, since the M-of-N confirmation window may be
-        // disrupted by occasional clutter-induced mis-associations.
-        let final_target = DVector::from_column_slice(&[target_x, target_y, target_z]);
-        let has_close_track = tracker.tracks.iter().filter(|t| t.is_alive()).any(|t| {
-            let pos = DVector::from_column_slice(&[t.state[0], t.state[2], t.state[4]]);
-            (pos - &final_target).norm() < 150.0
-        });
-        assert!(
-            has_close_track,
-            "MHT should maintain at least one alive track near the true target; \
-             alive={}, confirmed={}, total={}",
-            tracker.alive_count(),
-            tracker.confirmed_count(),
-            tracker.tracks.len()
-        );
     }
 
     /// 7.8 Integration test: JPDA on crossing tracks handles the crossing
@@ -2440,5 +2786,162 @@ mod imm_birth_tests {
         let (state, _) = moments(IMM_COMMON_DIM);
         let (_, cov) = moments(4);
         restrict_to_imm_common(&state, &cov, TargetClass::Car);
+    }
+}
+
+/// Tests of the per-track functions that the association paths share. The
+/// tracker-level behaviour built on them is covered by `tests` above.
+#[cfg(test)]
+mod per_track_tests {
+    use super::*;
+
+    /// The position-only H of [`MultiObjectTracker::new_cv_position`].
+    fn position_h() -> DMatrix<f64> {
+        MultiObjectTracker::new_cv_position(5.0, 50.0).observation_matrix
+    }
+
+    fn diagonal(values: &[f64]) -> DMatrix<f64> {
+        DMatrix::from_diagonal(&DVector::from_column_slice(values))
+    }
+
+    /// A reentering object in the 7D state `[x, vx, y, vy, z, vz, β]`.
+    fn reentry_state() -> DVector<f64> {
+        DVector::from_column_slice(&[6.45e6, -1800.0, 1.0e5, 900.0, 2.0e5, 400.0, 1000.0])
+    }
+
+    #[test]
+    fn observation_matrix_is_padded_with_unobserved_columns() {
+        let h = position_h();
+        assert_eq!(observation_for_dim(&h, 6), h, "matching dimension");
+
+        let padded = observation_for_dim(&h, 7);
+        assert_eq!(padded.shape(), (3, 7));
+        assert_eq!(padded.columns(0, 6), h, "kinematic prefix");
+        assert!(
+            padded.column(6).iter().all(|v| *v == 0.0),
+            "β is unobserved"
+        );
+    }
+
+    #[test]
+    fn cv_head_prediction_is_the_linear_step_with_shared_matrices() {
+        let head = TrackHead::aircraft();
+        let state = DVector::from_column_slice(&[100.0, 10.0, 200.0, -5.0, 50.0, 1.0]);
+        let cov = diagonal(&head.initial_covariance);
+        let dt = 2.0;
+        let mut cache = CvTransitionCache::new();
+
+        let (x, p) = predict_through_head(&state, &cov, &head, dt, &mut cache);
+
+        let model = ConstantVelocity::new(head.process_noise_sigma);
+        let f = model.transition_matrix(dt);
+        assert_eq!(x, &f * &state);
+        assert_eq!(p, &f * &cov * f.transpose() + model.process_noise(dt));
+        assert_eq!(
+            cache.keys().collect::<Vec<_>>(),
+            [&TargetClass::Aircraft],
+            "the head's (F, Q) is kept for the next track of its class"
+        );
+
+        predict_through_head(&x, &p, &head, dt, &mut cache);
+        assert_eq!(cache.len(), 1, "a second track of the class adds nothing");
+        predict_through_head(&state, &cov, &TrackHead::unknown(), dt, &mut cache);
+        assert_eq!(cache.len(), 2, "another class gets its own matrices");
+    }
+
+    #[test]
+    fn nonlinear_head_prediction_is_the_ekf_step() {
+        let head = TrackHead::ballistic();
+        let state = reentry_state();
+        let cov = diagonal(&head.initial_covariance);
+        let dt = 1.0;
+        let mut cache = CvTransitionCache::new();
+
+        let (x, p) = predict_through_head(&state, &cov, &head, dt, &mut cache);
+
+        let model = head.build_model();
+        let f = model.jacobian(&state, dt);
+        assert_eq!(x, model.predict(&state, dt));
+        assert_eq!(p, &f * &cov * f.transpose() + model.process_noise(dt));
+        assert_ne!(
+            x[0],
+            state[0] + dt * state[1],
+            "not a constant-velocity step"
+        );
+        assert!(cache.is_empty(), "no linear matrices for a nonlinear head");
+    }
+
+    #[test]
+    fn kalman_update_changes_the_moments_only() {
+        let head = TrackHead::ballistic();
+        let h = observation_for_dim(&position_h(), head.state_dim);
+        let r = DMatrix::identity(3, 3) * 25.0;
+        let z = DVector::from_column_slice(&[6.45e6 + 40.0, 1.0e5 - 30.0, 2.0e5 + 20.0]);
+        let mut track = Track::new(
+            reentry_state(),
+            diagonal(&head.initial_covariance),
+            head.class,
+        );
+        let before = track.clone();
+
+        let outcome = kalman_update_track(&mut track, &z, &h, &r);
+
+        let mut kf = KalmanFilter::new(before.state.clone(), before.covariance.clone());
+        let want = kf.update(&z, &h, &r);
+        assert_eq!(track.state, kf.x);
+        assert_eq!(track.covariance, kf.p);
+        assert_eq!(outcome.nis, want.nis);
+        assert_eq!(outcome.innovation, want.innovation);
+        assert_ne!(track.state, before.state, "the update moved the state");
+        assert_eq!(
+            (track.id, track.total_hits, track.hit_streak, track.age),
+            (before.id, before.total_hits, before.hit_streak, before.age),
+            "the hit is recorded by the lifecycle, not by the update"
+        );
+        assert_eq!(track.lifecycle, before.lifecycle);
+    }
+
+    #[test]
+    fn nis_counts_after_the_warm_up_and_only_when_finite() {
+        let outcome = |nis: f64| UpdateOutcome {
+            innovation: DVector::zeros(3),
+            innovation_covariance: DMatrix::identity(3, 3),
+            nis,
+        };
+        assert_eq!(counted_nis(1, &outcome(2.5)), None, "first update");
+        assert_eq!(counted_nis(NIS_WARMUP_UPDATES, &outcome(2.5)), None);
+        assert_eq!(
+            counted_nis(NIS_WARMUP_UPDATES + 1, &outcome(2.5)),
+            Some(2.5),
+            "first update past the warm-up"
+        );
+        assert_eq!(counted_nis(10, &outcome(f64::NAN)), None);
+        assert_eq!(counted_nis(10, &outcome(f64::INFINITY)), None);
+    }
+
+    #[test]
+    fn birth_moments_are_the_head_state_and_covariance() {
+        let h = position_h();
+        let z = DVector::from_column_slice(&[6.9e6, 1.0e5, -2.0e5]);
+
+        let ballistic = TrackHead::ballistic();
+        let (x, p) = birth_moments(&z, &ballistic, &h);
+        assert_eq!(
+            x.as_slice(),
+            [6.9e6, 0.0, 1.0e5, 0.0, -2.0e5, 0.0, 1000.0],
+            "position from the detection, zero velocity, β at its prior"
+        );
+        assert_eq!(p, diagonal(&ballistic.initial_covariance));
+
+        let orbital = TrackHead::orbital();
+        let (x, p) = birth_moments(&z, &orbital, &h);
+        assert_eq!(x.as_slice(), [6.9e6, 0.0, 1.0e5, 0.0, -2.0e5, 0.0]);
+        assert_eq!(x, birth_state(&z, &orbital, &h));
+        assert_eq!(p, birth_covariance(&z, &orbital));
+        assert_ne!(
+            p[(1, 1)],
+            orbital.initial_covariance[1],
+            "velocity prior refined from the measured radius"
+        );
     }
 }

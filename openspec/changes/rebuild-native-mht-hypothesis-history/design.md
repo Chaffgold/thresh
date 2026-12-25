@@ -158,6 +158,7 @@ impl<S> MhtTree<S> {
 - The score terms are those of "Hypothesis score model". They are the likelihood ratio against "every detection is a false alarm", which removes the common factor λ_FA^M and leaves score differences unchanged.
 - The gate acts on squared distance only. Today's `ln(λ_FA)` gate is one of the reasons nothing associates.
 - Distance and log density come from one Cholesky factor of S, computed once per distinct prediction. An S without such a factor is infeasible, so the panics in `mahalanobis_squared` and `KalmanFilter::update` cannot be reached from the tree.
+  - *Found on the 2b implementation (2026-12-24):* the factor alone does not keep `KalmanFilter::update` from panicking. It inverts S with `try_inverse`, which for a 3×3 matrix tests the determinant, and with variances of about 1e-108 and below that product underflows to 0 while the factor still exists. A noise of 1e-60 m and two scans at the same time gave "Innovation covariance S is singular". The tracker's model therefore also requires that `try_inverse` succeeds on S, which the update forms by the same expression from the same values; otherwise the track is unassignable in that scan. A unit test in `crates/thresh-tracker/src/mht.rs` covers it.
 - Scores are compared with `total_cmp`. Exact ties fall back to parent index, then the assignment vector. This makes runs repeatable. It is not a canonical order and the documentation says so.
 
 ### 5. Births start with the measurement-noise covariance
@@ -191,6 +192,11 @@ Largest λ_FA per m³ that satisfies it for P_D = 0.9 and λ_B = 0.1 λ_FA, with
 | Car, 0.5 m, 15 m/s [E] | 9.7e-6 | 2.9e-4 | 9.1e-4 | 2.2e-3 |
 | Ballistic, 5 m, constant-velocity stand-in, 3 km/s [P-tree] | not recorded | not recorded | 5e-8 | not recorded |
 | Orbital, 5 m, constant-velocity stand-in, 7.6 km/s [P-tree] | not recorded | not recorded | 3e-8 | not recorded |
+
+**Measured on the 2b implementation (2026-12-24),** through the tracker's public API, by bisection on λ_FA with detections without error:
+- The first three rows are reproduced to the digits shown. The condition, evaluated with a separate Kalman recursion, agrees with the tracker to six digits.
+- With the real reentry and Kepler models in place of the stand-ins, the ballistic row (3 km/s) is 1.2e-13, 1.7e-9, 5.3e-8 and 8.5e-7 for N = 1, 2, 3 and 5, and the orbital row (7.5 km/s) is 1.5e-14, 6.9e-10, 3.3e-8 and 9.1e-7.
+- The rustdoc of `AssociationStrategy::Mht` gives these five rows.
 
 **Condition 2: the hypothesis limit.** When λ_B < λ_FA, `k_best` must be at least the number of detections in a scan plus one, with a margin.
 
@@ -230,6 +236,7 @@ Largest λ_FA per m³ that satisfies it for P_D = 0.9 and λ_B = 0.1 λ_FA, with
 - The gate and the measurement noise are constructor arguments, so `validate()` cannot see them. The constructor checks both, only when the strategy is MHT, so Hungarian and JPDA do not change:
   - **Gate:** must be positive; infinity means "no gate". A NaN or negative gate makes every assignment infeasible and gives no track and no error.
   - **Measurement noise:** must be finite and positive. NaN has the same silent effect. Zero is refused because it gives births a singular covariance.
+    - *Added on the 2b implementation (2026-12-24):* the square of the noise must be finite and positive as well. The tracker works with the variance, and a noise of 1e-170 or 1e160 passed the check above although its variance is 0 or infinite: the first gave tracks a singular covariance, the second tracks that were never updated.
 - `gate_threshold` and `measurement_noise` stay public fields and are not checked again after construction. The rustdoc says so.
 
 ### 10. Conformance tests
@@ -280,6 +287,10 @@ Largest λ_FA per m³ that satisfies it for P_D = 0.9 and λ_B = 0.1 λ_FA, with
 | about 100 | 97 ms | 158 ms |
 
 The original budget covers the first row only. The other rows led to the speed-up pull request, which extends the budget to 50 detections and records its own measurements in Decision 13. The tracker's dynamic matrices will add to these times (task 8.4).
+
+**Measured on the 2b tracker (2026-12-24),** same machine, load average 11 to 19:
+- The bench of task 8.4 (10 targets 20 m apart, 10 false alarms per scan, k = 100, N = 3): a median of 1.0 to 1.6 ms per scan in three runs.
+- One target among 40 false alarms per scan, k = 100: a median of 0.9 to 1.3 ms and a longest scan of 7 ms in two runs. With k = 250 and 10, 40, 100 and 200 false alarms: medians of 0.8 to 1.0, 1.7 to 2.5, 5.0 to 7.6 and 11 to 15 ms. The rustdoc gives the k = 250 values.
 
 - The time budget is measured by a Criterion bench and recorded. It is not a CI gate, because shared runners are too noisy.
 - Two counts are checked in CI: predictions per scan equal the number of distinct track states that the leaves held before the scan (states kept only in records do not count), and assignment solutions per scan are at most `H + k·M`.
@@ -372,6 +383,7 @@ One list of hypotheses covers the whole scene. If ten targets appear together, t
 | Unknown | 20 m | not within 30 scans: 6 to 9 of 10 |
 
 - Hungarian confirmed ten aircraft after 4.3 scans on average [P-tree].
+- *Measured on the 2b implementation (2026-12-24), four seeds, 40 scans, k = 50, with k = 100 in brackets.* Scan at which all ten were confirmed: Aircraft 200 m 11 to 13 (8 to 9), Unknown 200 m 14 to 17 (13 to 14). Confirmed after 40 scans at 20 m: Aircraft 7 to 9 of 10 (7 to 9), Unknown 3 to 6 (5 to 8). Hungarian confirmed all ten at scan 3 at 200 m, and 6 to 9 of 10 after 40 scans at 20 m. Twenty Unknown targets 200 m apart were all confirmed at scans 29 to 33 (28 to 29). The rustdoc gives the k = 50 values.
 - Five Unknown targets 20 m apart, with k = 50, were all confirmed by scans 10 to 12 [R].
 - With births at a tenth of the clutter density, 20 targets were tracked 75 to 84% of the time and 50 targets 23 to 31%, while Hungarian tracked them all. k = 1000 only reached 88% at 20 [P-tracker].
 - Clutter uses the same list. `k_best` must also exceed the number of detections per scan (Decision 6).
@@ -388,6 +400,8 @@ One list of hypotheses covers the whole scene. If ten targets appear together, t
 
 - **Option A (recommended): make it private with a getter.** Code that reads it adds parentheses. Code that assigns it no longer compiles; nothing in this repository does. This removes the only way to combine IMM with MHT, and the hidden fallback that ignores the caller's settings.
 - **Option B: keep it public and return an error or panic at the next scan** when the combination is unsupported. Nothing breaks at compile time, but the failure appears late.
+
+**What else A removes.** JPDA on an IMM tracker also becomes unreachable: that combination was reachable only by assigning the public field, and it never updated the IMM bank, because `step_jpda` writes the track but not its `ImmFilter`.
 
 **About IMM.** Including ordinary IMM tracks looks affordable later: saving and restoring filter states through the existing public API was exact, at about 44 µs per prediction against 1.2 µs [P-tracker]. It is left out because the project has not defined how an IMM track should score a detection, and there is no reference to test it against. The learned IMM needs new API as well.
 **If you choose B:** "Association strategy fixed at construction" is replaced by a runtime check.
@@ -426,6 +440,7 @@ The output is always the currently best explanation. When that changes, a track 
 - **[Prototype code is not reviewed code]** → The implementation is written from this design and must pass the conformance target. No acceptance value depends on the prototype alone, except the clutter scenario's hit count (36 of 40, against 40 of 40 observed in all 20 seeds).
 - **[Extracting shared functions could change Hungarian results]** → Existing tracker tests must pass unedited, and the benchmark CLI that CI runs must print the same metrics for every synthetic, ballistic and orbital scenario before and after the extraction (task 6.1). The `thresh-data` unit tests alone do not compare those scenarios with their baselines.
 - **[Merge conflicts with #176 and #179]** → 2b starts from `develop` after #179; the trial archive is repeated after each rebase.
+  - *State when 2b started (2026-12-24):* #176, #178 and #179 were still open. #179, at `95ea791`, makes the UAV head 6-D and adds one test at the end of `mod tests` in `tracker.rs`. Until it merges, the UAV head is 5-D and panics at its first prediction, so no 2b test uses a UAV-classed track, and 2b adds nothing at the end of that module. The 2b branch also contains #184 (`fix-imm-tracker-class-births`), which `develop` did not have yet.
 
 ## Migration Plan
 
