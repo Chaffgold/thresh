@@ -2,7 +2,7 @@
 //!
 //! [`MhtTree`] keeps one list of hypotheses for the whole scene. The code that
 //! takes a list through a scan is in `scan.rs`, which it shares with
-//! [`MhtForest`](super::MhtTree).
+//! [`MhtForest`](super::MhtForest).
 //!
 //! # References
 //!
@@ -147,6 +147,9 @@ pub struct MhtTreeConfig {
     /// a hypothesis that starts their track.
     ///
     /// The time per scan grows with this limit, see [`MhtTree`].
+    ///
+    /// In an [`MhtForest`](super::MhtForest) the limit applies to each cluster,
+    /// and only the detections that one cluster receives count.
     pub k_best: Option<NonZeroUsize>,
 }
 
@@ -264,7 +267,26 @@ pub struct ScanRecord<S> {
     pub unassigned: Vec<(usize, DetectionLabel)>,
 }
 
+impl<S> Clone for TrackRecord<S> {
+    fn clone(&self) -> Self {
+        Self {
+            state: Rc::clone(&self.state),
+            ..*self
+        }
+    }
+}
+
 impl<S> ScanRecord<S> {
+    /// What the scan added to the score of the hypothesis. `birth` is the score
+    /// of a new track.
+    pub(super) fn score(&self, birth: f64) -> f64 {
+        let is_birth = |label: &DetectionLabel| matches!(label, DetectionLabel::NewTrack(_));
+        let labels = self.unassigned.iter().map(|(_, label)| label);
+        let births = labels.filter(|label| is_birth(label)).count();
+        let tracks = self.tracks.iter().map(|track| track.score);
+        tracks.sum::<f64>() + births as f64 * birth
+    }
+
     /// Whether two hypotheses decided a scan the same way. States are not
     /// compared: they follow from the decisions.
     fn decides_like(&self, other: &Self) -> bool {
@@ -275,7 +297,8 @@ impl<S> ScanRecord<S> {
     }
 }
 
-/// A global hypothesis: one complete explanation of all detections so far.
+/// One hypothesis: a complete explanation of all detections so far, or of those
+/// that belong to one cluster of an [`MhtForest`](super::MhtForest).
 #[derive(Debug)]
 pub struct Leaf<S> {
     pub(super) score: f64,
@@ -284,7 +307,12 @@ pub struct Leaf<S> {
 }
 
 impl<S> Leaf<S> {
-    /// Cumulative score, see [`MhtTreeConfig`]. Always finite.
+    /// Score, see [`MhtTreeConfig`]. Always finite.
+    ///
+    /// In an [`MhtTree`] it is cumulative over all scans. In a cluster of an
+    /// [`MhtForest`](super::MhtForest) it covers the scans of the window, and
+    /// [`MhtForest::committed_score`](super::MhtForest::committed_score) the
+    /// earlier ones.
     pub fn score(&self) -> f64 {
         self.score
     }
@@ -321,7 +349,8 @@ impl<S> Leaf<S> {
 /// # Limits
 ///
 /// One list of hypotheses covers the whole scene. The ambiguities of unrelated
-/// tracks multiply and compete for the same `k_best` places.
+/// tracks multiply and compete for the same `k_best` places. An
+/// [`MhtForest`](super::MhtForest) avoids this.
 ///
 /// A scan with M detections solves one assignment problem per hypothesis and up
 /// to `k_best * M` more. A bound on the score usually rules out most of the
@@ -405,22 +434,30 @@ impl<S> MhtTree<S> {
     ///
     /// `f` runs once per distinct state. Records of past scans keep the states
     /// they had. Returns whether any hypothesis holds the track.
-    pub fn edit_track(&mut self, key: TrackKey, mut f: impl FnMut(&S) -> S) -> bool {
-        // Holding on to the old states keeps their addresses unique.
-        let mut edited: HashMap<*const S, (Rc<S>, Rc<S>)> = HashMap::new();
-        let states = self
-            .leaves
-            .iter_mut()
-            .filter_map(|leaf| leaf.tracks.iter_mut().find(|(k, _)| *k == key))
-            .map(|(_, state)| state);
-        for state in states {
-            let (_, new) = edited
-                .entry(Rc::as_ptr(state))
-                .or_insert_with(|| (Rc::clone(state), Rc::new(f(state))));
-            *state = Rc::clone(new);
-        }
-        !edited.is_empty()
+    pub fn edit_track(&mut self, key: TrackKey, f: impl FnMut(&S) -> S) -> bool {
+        edit_states(self.leaves.iter_mut(), key, f)
     }
+}
+
+/// Replaces the current state of a track in every hypothesis that holds it,
+/// with one call of `f` per distinct state. Returns whether any holds it.
+pub(super) fn edit_states<'l, S: 'l>(
+    leaves: impl Iterator<Item = &'l mut Leaf<S>>,
+    key: TrackKey,
+    mut f: impl FnMut(&S) -> S,
+) -> bool {
+    // Holding on to the old states keeps their addresses unique.
+    let mut edited: HashMap<*const S, (Rc<S>, Rc<S>)> = HashMap::new();
+    let states = leaves
+        .filter_map(|leaf| leaf.tracks.iter_mut().find(|(k, _)| *k == key))
+        .map(|(_, state)| state);
+    for state in states {
+        let (_, new) = edited
+            .entry(Rc::as_ptr(state))
+            .or_insert_with(|| (Rc::clone(state), Rc::new(f(state))));
+        *state = Rc::clone(new);
+    }
+    !edited.is_empty()
 }
 
 impl<S> Leaf<S> {
@@ -447,137 +484,9 @@ fn log_density_ratio(density: f64, reference: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_model::{BASE, Scalar, Walk, assert_near, long_run, pruned};
     use super::*;
-    use std::cell::Cell;
     use std::collections::HashSet;
-    use std::f64::consts::PI;
-
-    /// Counts its live instances through a shared counter.
-    #[derive(Debug)]
-    struct LiveToken(Rc<Cell<usize>>);
-
-    impl LiveToken {
-        fn new(counter: &Rc<Cell<usize>>) -> Self {
-            counter.set(counter.get() + 1);
-            Self(Rc::clone(counter))
-        }
-    }
-
-    impl Drop for LiveToken {
-        fn drop(&mut self) {
-            self.0.set(self.0.get() - 1);
-        }
-    }
-
-    #[derive(Debug)]
-    struct Scalar {
-        mean: f64,
-        variance: f64,
-        /// Misses since the last detection.
-        coasted: usize,
-        _live: LiveToken,
-    }
-
-    impl Scalar {
-        fn values(&self) -> (f64, f64, usize) {
-            (self.mean, self.variance, self.coasted)
-        }
-    }
-
-    /// Scalar random walk that counts the calls the tree makes.
-    struct Walk {
-        process_variance: f64,
-        measurement_variance: f64,
-        /// Misses in a row that end a track.
-        max_coasted: usize,
-        /// A detection that `birth` rejects although it is finite.
-        unusable: Option<f64>,
-        live: Rc<Cell<usize>>,
-        predictions: Cell<usize>,
-        updates: Cell<usize>,
-        misses: Cell<usize>,
-        births: Cell<usize>,
-    }
-
-    impl Default for Walk {
-        fn default() -> Self {
-            Self {
-                process_variance: 0.5,
-                measurement_variance: 0.5,
-                max_coasted: usize::MAX,
-                unusable: None,
-                live: Rc::default(),
-                predictions: Cell::new(0),
-                updates: Cell::new(0),
-                misses: Cell::new(0),
-                births: Cell::new(0),
-            }
-        }
-    }
-
-    impl Walk {
-        fn state(&self, mean: f64, variance: f64, coasted: usize) -> Scalar {
-            Scalar {
-                mean,
-                variance,
-                coasted,
-                _live: LiveToken::new(&self.live),
-            }
-        }
-
-        fn priors(&self, estimates: &[(f64, f64)]) -> Vec<Scalar> {
-            let states = estimates.iter();
-            states.map(|&(m, p)| self.state(m, p, 0)).collect()
-        }
-    }
-
-    fn increment(counter: &Cell<usize>) {
-        counter.set(counter.get() + 1);
-    }
-
-    impl TrackModel for Walk {
-        type State = Scalar;
-        type Prediction = (f64, f64, usize);
-        type Detection = f64;
-
-        fn predict(&self, state: &Scalar) -> Self::Prediction {
-            increment(&self.predictions);
-            let variance = state.variance + self.process_variance;
-            (state.mean, variance, state.coasted)
-        }
-
-        fn innovation(&self, &(mean, p, _): &Self::Prediction, z: &f64) -> Option<Innovation> {
-            let s = p + self.measurement_variance;
-            (s > 0.0).then(|| {
-                let d2 = (z - mean).powi(2) / s;
-                Innovation {
-                    d2,
-                    log_density: -0.5 * (d2 + (2.0 * PI * s).ln()),
-                }
-            })
-        }
-
-        fn update(&self, &(mean, p, _): &Self::Prediction, z: &f64) -> Scalar {
-            increment(&self.updates);
-            let gain = p / (p + self.measurement_variance);
-            self.state(mean + gain * (z - mean), (1.0 - gain) * p, 0)
-        }
-
-        fn miss(&self, &(mean, p, coasted): &Self::Prediction) -> Scalar {
-            increment(&self.misses);
-            self.state(mean, p, coasted + 1)
-        }
-
-        fn birth(&self, z: &f64) -> Option<Scalar> {
-            increment(&self.births);
-            let usable = z.is_finite() && self.unusable != Some(*z);
-            usable.then(|| self.state(*z, self.measurement_variance, 0))
-        }
-
-        fn is_retired(&self, state: &Scalar) -> bool {
-            state.coasted >= self.max_coasted
-        }
-    }
 
     /// Gives every pair of a track and a detection the same comparison.
     struct Constant(Innovation);
@@ -602,26 +511,8 @@ mod tests {
         }
     }
 
-    /// No births and no pruning.
-    const BASE: MhtTreeConfig = MhtTreeConfig {
-        detection_prob: 0.9,
-        false_alarm_density: 0.05,
-        birth_density: 0.0,
-        n_scan: None,
-        k_best: None,
-    };
-
     /// Means and variances of two tracks that compete for detections near 2.
     const TWO_TRACKS: [(f64, f64); 2] = [(0.0, 1.0), (4.0, 1.0)];
-
-    /// `base` with both limits. Zero means no limit.
-    fn pruned(n_scan: usize, k_best: usize, base: MhtTreeConfig) -> MhtTreeConfig {
-        MhtTreeConfig {
-            n_scan: NonZeroUsize::new(n_scan),
-            k_best: NonZeroUsize::new(k_best),
-            ..base
-        }
-    }
 
     fn tree<S>(config: MhtTreeConfig, initial: Vec<S>) -> MhtTree<S> {
         MhtTree::new(config, initial).expect("valid configuration")
@@ -633,13 +524,6 @@ mod tests {
 
     fn holds(leaf: &Leaf<Scalar>, key: TrackKey) -> bool {
         leaf.tracks().iter().any(|(k, _)| *k == key)
-    }
-
-    fn assert_near(actual: f64, expected: f64) {
-        assert!(
-            (actual - expected).abs() <= 1e-10 + 1e-9 * expected.abs(),
-            "actual {actual:?}, expected {expected:?}"
-        );
     }
 
     #[test]
@@ -1222,17 +1106,6 @@ mod tests {
     fn stored_records(tree: &MhtTree<Scalar>) -> usize {
         let records = tree.leaves().iter().flat_map(Leaf::window);
         records.map(Rc::as_ptr).collect::<HashSet<_>>().len()
-    }
-
-    /// Scans with 3 detections each that repeat every 4 scans.
-    fn long_run() -> impl Iterator<Item = [f64; 3]> {
-        let cycle = [
-            [0.1, 4.2, 2.0],
-            [2.2, -0.3, 3.8],
-            [1.8, 2.1, 9.0],
-            [0.4, 3.9, -5.0],
-        ];
-        cycle.into_iter().cycle().take(200)
     }
 
     /// `mht-tracking` scenario "Storage does not grow with time".

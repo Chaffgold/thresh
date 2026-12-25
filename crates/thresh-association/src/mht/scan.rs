@@ -17,6 +17,7 @@
 //! the best child overall is known once each parent's best child is.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 
 use super::kbest::{
@@ -121,8 +122,10 @@ impl<'a, M: TrackModel> ScanWork<'a, M> {
     }
 
     /// Predicts every distinct state of a list once and finds the detections in
-    /// its gate.
-    pub(super) fn predict(&mut self, leaves: &[Leaf<M::State>]) {
+    /// its gate. Returns the positions of the new predictions, for
+    /// [`gated_detections`](Self::gated_detections).
+    pub(super) fn predict(&mut self, leaves: &[Leaf<M::State>]) -> Range<usize> {
+        let first = self.predicted.len();
         for (_, state) in leaves.iter().flat_map(Leaf::tracks) {
             let next = self.predicted.len();
             if *self.index_of.entry(Rc::as_ptr(state)).or_insert(next) == next {
@@ -131,6 +134,17 @@ impl<'a, M: TrackModel> ScanWork<'a, M> {
                 self.predicted.push(Predicted { prediction, gated });
             }
         }
+        first..self.predicted.len()
+    }
+
+    /// Detections that lie in the gate of any of the given predictions. One
+    /// that lies in several gates is repeated.
+    pub(super) fn gated_detections(
+        &self,
+        predictions: Range<usize>,
+    ) -> impl Iterator<Item = usize> {
+        let gated = self.predicted[predictions].iter().map(|p| &p.gated);
+        gated.flatten().map(|&(detection, _)| detection)
     }
 
     /// Takes one list through the scan. `subset` holds the detections that it

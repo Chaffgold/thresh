@@ -15,14 +15,14 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
 
 ## 3. The clustered tree
 
-- [ ] 3.1 In `mht/cluster.rs`, merge lists into their k best combinations and join their windows by scan (design Decision 4). Unit tests:
+- [x] 3.1 In `mht/cluster.rs`, merge lists into their k best combinations and join their windows by scan (design Decision 4). Unit tests:
   - the merged scores equal the k highest of all combinations, on at least 200 seeded cases with 1 to 4 lists, ties included, for several k and without a limit;
   - windows that start at different scans;
   - tracks in the order of `Leaf::tracks`;
   - a combination with a non-finite score is dropped, and the best one survives.
 
   **Verify:** `cargo test -p thresh-association --lib mht::cluster` passes.
-- [ ] 3.2 In the same file, split a list on its kept decisions. Unit tests:
+- [x] 3.2 In the same file, split a list on its kept decisions. Unit tests:
   - a detection in two gates that no kept hypothesis assigns links nothing;
   - a detection that is a false alarm in every hypothesis becomes a part with one hypothesis;
   - a track born in one hypothesis stays with its detection;
@@ -31,7 +31,7 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
   - a list that is one component keeps its records without copying them.
 
   **Verify:** the same command passes.
-- [ ] 3.3 In `mht/forest.rs`, add `MhtForest` and `MhtCluster` with the interface of design Decision 1. Reuse the union-find helpers of `jpda.rs`. Document every public item, including the meaning of `Leaf::score` in a cluster, the storage bound, the limits and the invariant on addresses. Unit tests:
+- [x] 3.3 In `mht/forest.rs`, add `MhtForest` and `MhtCluster` with the interface of design Decision 1. Reuse the union-find helpers of `jpda.rs`. Document every public item, including the meaning of `Leaf::score` in a cluster, the storage bound, the limits and the invariant on addresses. Unit tests:
   - `step` returns a record for every t > N, also for an empty scene;
   - a cluster disappears when its last scan is committed;
   - 60 detections in a first scan with k = 2 give 60 clusters, each with a birth hypothesis;
