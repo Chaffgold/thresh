@@ -165,7 +165,7 @@ under `AssociationStrategy::Mht` and the old hypothesis tree no longer exists.
 - The PyO3 dependency check found nothing, and `cargo build --locked
   --workspace --exclude thresh-py --no-default-features` passed.
 - `cargo test --locked --workspace --exclude thresh-py --no-default-features`
-  passed: 1353 passed, 0 failed, 1 ignored. The ignored test is a `thresh-viz`
+  passed: 1355 passed, 0 failed, 1 ignored. The ignored test is a `thresh-viz`
   doctest, outside the protected targets.
 - The checker's self-test passed with 19 cases, and the gate passed with 186
   required tests across 6 targets and none ignored (44 + 16 + 14 + 85 + 7 + 20,
