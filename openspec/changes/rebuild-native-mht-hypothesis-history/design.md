@@ -158,6 +158,7 @@ impl<S> MhtTree<S> {
 - The score terms are those of "Hypothesis score model". They are the likelihood ratio against "every detection is a false alarm", which removes the common factor λ_FA^M and leaves score differences unchanged.
 - The gate acts on squared distance only. Today's `ln(λ_FA)` gate is one of the reasons nothing associates.
 - Distance and log density come from one Cholesky factor of S, computed once per distinct prediction. An S without such a factor is infeasible, so the panics in `mahalanobis_squared` and `KalmanFilter::update` cannot be reached from the tree.
+  - *Found on the 2b implementation (2026-12-24):* the factor alone does not keep `KalmanFilter::update` from panicking. It inverts S with `try_inverse`, which for a 3×3 matrix tests the determinant, and with variances of about 1e-108 and below that product underflows to 0 while the factor still exists. A noise of 1e-60 m and two scans at the same time gave "Innovation covariance S is singular". The tracker's model therefore also requires that `try_inverse` succeeds on S, which the update forms by the same expression from the same values; otherwise the track is unassignable in that scan. A unit test in `crates/thresh-tracker/src/mht.rs` covers it.
 - Scores are compared with `total_cmp`. Exact ties fall back to parent index, then the assignment vector. This makes runs repeatable. It is not a canonical order and the documentation says so.
 
 ### 5. Births start with the measurement-noise covariance

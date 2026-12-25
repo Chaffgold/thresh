@@ -55,8 +55,9 @@ pub(crate) struct PredictedTrack {
     /// The tracker's H padded to the track's state dimension.
     observation: DMatrix<f64>,
     predicted_measurement: DVector<f64>,
-    /// `None` if the innovation covariance is not positive definite. No
-    /// detection can then be assigned to the track.
+    /// `None` if the innovation covariance is not positive definite, or
+    /// cannot be inverted by the Kalman update. No detection can then be
+    /// assigned to the track.
     likelihood: Option<InnovationLikelihood>,
 }
 
@@ -69,9 +70,19 @@ struct InnovationLikelihood {
 }
 
 impl InnovationLikelihood {
-    /// `None` if `innovation_covariance` has no Cholesky factor.
+    /// `None` if `innovation_covariance` has no Cholesky factor, or if the
+    /// Kalman update could not invert it.
+    ///
+    /// The two can disagree. The update takes S⁻¹ with `try_inverse`, which
+    /// for a 3×3 matrix tests the determinant. With variances of about
+    /// 1e-108 and below, that product underflows to 0 although the factor
+    /// still exists.
+    /// The update forms S by the same expression from the same values, so the
+    /// test here gives the answer it will get, and a track that the update
+    /// would panic on is unassignable instead.
     fn new(innovation_covariance: DMatrix<f64>) -> Option<Self> {
         let dim = innovation_covariance.nrows() as f64;
+        innovation_covariance.clone().try_inverse()?;
         let factor = Cholesky::new(innovation_covariance)?;
         let log_peak = -0.5 * (dim * (2.0 * PI).ln() + factor.ln_determinant());
         Some(Self { factor, log_peak })
@@ -167,8 +178,9 @@ impl TrackModel for ScanModel<'_> {
         Some(likelihood.evaluate(&(position - &prediction.predicted_measurement)))
     }
 
-    /// The tree asks for this only after [`Self::innovation`] found a
-    /// Cholesky factor of S, so the inverse that the update takes exists.
+    /// The tree asks for this only after [`Self::innovation`] returned a
+    /// value, and [`InnovationLikelihood::new`] gives none unless the inverse
+    /// of S that the update takes exists.
     fn update(&self, prediction: &PredictedTrack, (position, _): &Self::Detection) -> MhtTrack {
         let mut track = prediction.track.clone();
         let outcome = kalman_update_track(
@@ -754,6 +766,49 @@ mod tests {
                 assert!(leaf.score().is_finite());
             }
         }
+    }
+
+    /// An innovation covariance that has a Cholesky factor but that the
+    /// Kalman update cannot invert: with a noise of 1e-60 m and no time
+    /// between the scans, S = 2R = 2e-120 · I, and its determinant underflows
+    /// to 0. The track is unassignable, so the scan never reaches the update,
+    /// which panics on such an S.
+    #[test]
+    fn innovation_covariance_the_update_cannot_invert_is_infeasible_without_panic() {
+        let fixture = Fixture::new(1e-60);
+        let model = fixture.model(0.0);
+        let at_track = detection([100.0, 200.0, 50.0], TargetClass::Unknown);
+        let prior = model.birth(&at_track).expect("birth");
+        let s = &fixture.h * &prior.track.covariance * fixture.h.transpose() + &fixture.r;
+        assert_eq!(s, DMatrix::identity(3, 3) * 2e-120);
+        assert!(Cholesky::new(s.clone()).is_some(), "S has a factor");
+        assert!(s.try_inverse().is_none(), "the update's inverse fails");
+
+        let predicted = model.predict(&prior);
+        assert!(model.innovation(&predicted, &at_track).is_none());
+
+        let mut tree = MhtTree::new(clean_target_config(), vec![prior]).expect("tree");
+        tree.step(&model, std::slice::from_ref(&at_track), None);
+        for leaf in tree.leaves() {
+            let record = leaf.window().last().expect("the scan's record");
+            assert_eq!(record.tracks[0].event, TrackEvent::Missed);
+            assert!(leaf.score().is_finite());
+        }
+
+        // The same through the tracker: the first scan starts a track at once,
+        // because births are likelier than false alarms here.
+        let mut tracker = MultiObjectTracker::new_cv_position_with_strategy(
+            1e-60,
+            50.0,
+            mht(|settings| {
+                settings.clutter_density = 1e-8;
+                settings.birth_density = 2e-8;
+            }),
+        );
+        tracker.step(std::slice::from_ref(&at_track.0), 1.0);
+        assert_eq!(tracker.tracks.len(), 1);
+        tracker.step(std::slice::from_ref(&at_track.0), 0.0);
+        assert!(!some_hypothesis_assigned_the_detection(&tracker));
     }
 
     /// The distance and the density are those of N(z; Hx, S) with
