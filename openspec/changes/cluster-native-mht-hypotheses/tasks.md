@@ -54,7 +54,7 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
 
 ## 5. Switch the tracker
 
-- [ ] 5.1 Move `Hypotheses` in `crates/thresh-tracker/src/mht.rs` to `MhtForest`: report, histories, `edit_track`, NIS statistics, and the reset by `MhtForest::scan()`. In existing unit tests, change only how they reach the hypotheses. Add unit tests with two separate targets:
+- [x] 5.1 Move `Hypotheses` in `crates/thresh-tracker/src/mht.rs` to `MhtForest`: report, histories, `edit_track`, NIS statistics, and the reset by `MhtForest::scan()`. In existing unit tests, change only how they reach the hypotheses. Add unit tests with two separate targets:
   - the sample count is the sum of those of two trackers with one target each, and so is the sum of the samples up to rounding, and a reset ends the count for both;
   - reclassifying one leaves the other unchanged;
   - a track that ended is forgotten while the other continues;

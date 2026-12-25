@@ -88,11 +88,12 @@ pub enum AssociationStrategy {
     /// Multi-hypothesis tracking: association decisions are deferred for
     /// `n_scan` scans.
     ///
-    /// The tracker keeps up to `k_best` hypotheses. Each one explains every
-    /// detection so far as belonging to a track, starting a track or being a
-    /// false alarm, and has its own track states. The tracker reports the
-    /// tracks of the best one. The tree behind it is
-    /// [`thresh_association::mht::MhtTree`].
+    /// The scene is divided into independent groups of targets and detections,
+    /// and the tracker keeps up to `k_best` hypotheses for each group. Each one
+    /// explains every detection of its group so far as belonging to a track,
+    /// starting a track or being a false alarm, and has its own track states.
+    /// The tracker reports the tracks of the best hypothesis of every group.
+    /// The groups are the clusters of [`thresh_association::mht::MhtForest`].
     ///
     /// ```
     /// use nalgebra::DVector;
@@ -390,11 +391,11 @@ pub struct MultiObjectTracker {
     imm_filters: HashMap<usize, ImmFilter>,
     /// Next track key for the IMM filter map.
     next_imm_key: usize,
-    /// The hypothesis tree of an MHT tracker, from which `tracks` is
-    /// rebuilt after every scan. `None` under the other strategies.
+    /// The hypotheses of an MHT tracker, from which `tracks` is rebuilt after
+    /// every scan. `None` under the other strategies.
     ///
-    /// The tree shares track states between hypotheses through `Rc`. No
-    /// public API may hand out one of those `Rc`s, or a `Leaf` or a
+    /// They share track states and scan records through `Rc`. No public API
+    /// may hand out one of those `Rc`s, or an `MhtCluster`, a `Leaf` or a
     /// `ScanRecord` that holds some: `StreamingTracker` moves the tracker to
     /// another thread, which is sound only while every owner of them is
     /// inside the tracker and moves with it.
@@ -656,8 +657,8 @@ impl MultiObjectTracker {
         &self.association_strategy
     }
 
-    /// The hypothesis tree of an MHT tracker, for the tests of [`crate::mht`]
-    /// that look inside it.
+    /// The hypotheses of an MHT tracker, for the tests of [`crate::mht`] that
+    /// look inside them.
     #[cfg(test)]
     pub(crate) fn hypotheses(&self) -> Option<&Hypotheses> {
         self.hypotheses.as_ref()
@@ -681,7 +682,7 @@ impl MultiObjectTracker {
     /// one and skips a shorter one.
     pub fn step(&mut self, detections: &[DVector<f64>], dt: f64) {
         if self.hypotheses.is_some() {
-            // The tree's detections name the class of the track they start.
+            // The hypotheses' detections name the class of the track they start.
             let unclassed: Vec<(DVector<f64>, TargetClass)> = detections
                 .iter()
                 .map(|position| (position.clone(), TargetClass::Unknown))
@@ -764,7 +765,7 @@ impl MultiObjectTracker {
     /// Runs one scan of an MHT tracker and returns `true`. Returns `false`,
     /// having done nothing, under the other strategies.
     ///
-    /// The scan goes to the hypothesis tree before any prediction: every
+    /// The scan goes to the hypotheses before any prediction: every
     /// hypothesis predicts, updates and starts its own tracks, which the
     /// shared track list of the other strategies cannot hold. `tracks`
     /// becomes the tracks of the best hypothesis.
@@ -895,7 +896,7 @@ impl MultiObjectTracker {
                 );
             }
             AssociationStrategy::Mht { .. } => {
-                unreachable!("an MHT tracker hands its scans to the hypothesis tree")
+                unreachable!("an MHT tracker hands its scans to its hypotheses")
             }
             AssociationStrategy::Hungarian => {
                 self.step_hungarian(
@@ -1370,7 +1371,7 @@ impl MultiObjectTracker {
     }
 }
 
-/// The empty hypothesis tree of a new MHT tracker, or `None` for the other
+/// The hypotheses of a new MHT tracker, none yet, or `None` for the other
 /// strategies, whose trackers are built from any arguments, as before.
 ///
 /// An invalid MHT configuration is refused here, before any scan is

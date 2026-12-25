@@ -1,15 +1,15 @@
 //! The tracker's side of multi-hypothesis tracking.
 //!
-//! [`MhtTree`] is generic over the tracks. [`ScanModel`] gives it the
+//! [`MhtForest`] is generic over the tracks. [`ScanModel`] gives it the
 //! tracker's own: prediction through the class heads, the Kalman update,
 //! births and the lifecycle policies, all through the functions that Hungarian
 //! association uses. A track therefore behaves the same under both
 //! strategies, except for the position covariance it is born with (see
 //! [`ScanModel::birth`]).
 //!
-//! [`Hypotheses`] owns the tree of an MHT tracker together with what the
-//! tracker reports from it: the tracks of the best hypothesis, their
-//! histories and the innovation statistics.
+//! [`Hypotheses`] owns the clusters of hypotheses of an MHT tracker together
+//! with what the tracker reports from them: the tracks of the best hypothesis,
+//! their histories and the innovation statistics.
 //!
 //! The checks of the MHT configuration are here as well.
 
@@ -21,7 +21,7 @@ use std::rc::Rc;
 
 use nalgebra::{Cholesky, DMatrix, DVector, Dyn};
 use thresh_association::mht::{
-    Innovation, Leaf, MhtTree, MhtTreeConfig, ScanRecord, TrackKey, TrackModel,
+    Innovation, Leaf, MhtCluster, MhtForest, MhtTreeConfig, ScanRecord, TrackKey, TrackModel,
 };
 use thresh_core::track::{TargetClass, TrackId, TrackState};
 
@@ -33,7 +33,7 @@ use crate::tracker::{
     observation_for_dim, observes, predict_through_head,
 };
 
-/// One track of one hypothesis after a scan: the state type of the tree.
+/// One track of one hypothesis after a scan: the state type of the forest.
 #[derive(Debug, Clone)]
 pub(crate) struct MhtTrack {
     /// The track, with an empty [`Track::history`]. Hypotheses that share a
@@ -97,7 +97,7 @@ impl InnovationLikelihood {
     }
 }
 
-/// The tracker's tracks as the hypothesis tree sees them during one scan.
+/// The tracker's tracks as the hypotheses see them during one scan.
 ///
 /// A model is valid for one scan only: it fixes the time step, and it caches
 /// transition matrices that depend on the step and on the registry.
@@ -106,7 +106,7 @@ pub(crate) struct ScanModel<'a> {
     observation_matrix: &'a DMatrix<f64>,
     measurement_noise: &'a DMatrix<f64>,
     dt: f64,
-    /// The tree predicts through a shared reference.
+    /// The forest predicts through a shared reference.
     cv_cache: RefCell<CvTransitionCache>,
 }
 
@@ -128,7 +128,7 @@ impl<'a> ScanModel<'a> {
     }
 
     /// Applies the lifecycle policies of the track's class to one scan and
-    /// wraps the result as a tree state.
+    /// wraps the result as the state of a hypothesis.
     fn close_scan(&self, mut track: Track, detected: bool, counted_nis: Option<f64>) -> MhtTrack {
         let head = self.heads.get(track.class);
         update_lifecycle(&mut track, detected, &head.confirmation, &head.deletion);
@@ -178,7 +178,7 @@ impl TrackModel for ScanModel<'_> {
         Some(likelihood.evaluate(&(position - &prediction.predicted_measurement)))
     }
 
-    /// The tree asks for this only after [`Self::innovation`] returned a
+    /// The forest asks for this only after [`Self::innovation`] returned a
     /// value, and [`InnovationLikelihood::new`] gives none unless the inverse
     /// of S that the update takes exists.
     fn update(&self, prediction: &PredictedTrack, (position, _): &Self::Detection) -> MhtTrack {
@@ -209,7 +209,7 @@ impl TrackModel for ScanModel<'_> {
     /// track's second detection so far that the window commits the first as a
     /// false alarm.
     ///
-    /// Every call issues a new [`TrackId`]. The tree calls this once per
+    /// Every call issues a new [`TrackId`]. The forest calls this once per
     /// detection and scan and shares the result, so all hypotheses that start
     /// a track from one detection report one ID.
     fn birth(&self, (position, class): &Self::Detection) -> Option<MhtTrack> {
@@ -232,18 +232,20 @@ impl TrackModel for ScanModel<'_> {
     }
 }
 
-/// The hypothesis tree of an MHT tracker, and what the tracker keeps beside
-/// it between scans.
+/// The hypotheses of an MHT tracker, and what the tracker keeps beside them
+/// between scans.
 ///
-/// The tree holds every kept hypothesis with its own track states. The
-/// tracker reports the best one. What cannot be read from a single
-/// hypothesis is kept here: the history of each reported track, and the
-/// innovation statistics of the scans that have left the tree's window.
+/// The forest holds one ranked list of hypotheses, each with its own track
+/// states, for every independent cluster of tracks and detections. The best
+/// hypothesis for the scene is the first of every cluster, and the tracker
+/// reports its tracks. What cannot be read from the current hypotheses is kept
+/// here: the history of each reported track, and the innovation statistics of
+/// the scans that have left the window.
 pub(crate) struct Hypotheses {
-    tree: MhtTree<MhtTrack>,
+    forest: MhtForest<MhtTrack>,
     /// States reported for each track that a hypothesis still holds, oldest
-    /// first. Tree states carry no history, see [`MhtTrack::track`]. Only
-    /// looked up by ID, so the map's order never reaches the output.
+    /// first. The forest's states carry no history, see [`MhtTrack::track`].
+    /// Only looked up by ID, so the map's order never reaches the output.
     histories: HashMap<TrackId, Vec<DVector<f64>>>,
     /// Samples of the committed scans since the last reset. Its `dof` is not
     /// used: [`Self::nis_stats`] sets it.
@@ -254,7 +256,7 @@ pub(crate) struct Hypotheses {
 }
 
 impl Hypotheses {
-    /// An empty tree for these parameters of
+    /// No tracks and no scans yet, with these parameters of
     /// [`AssociationStrategy::Mht`](crate::tracker::AssociationStrategy::Mht).
     ///
     /// # Errors
@@ -267,7 +269,7 @@ impl Hypotheses {
         clutter_density: f64,
         birth_density: f64,
     ) -> Result<Self, String> {
-        // Checked first: in the tree's configuration a depth or a limit of 0
+        // Checked first: in the forest's configuration a depth or a limit of 0
         // would mean "none", and a birth density of 0 "no births".
         validate_parameters(
             n_scan,
@@ -284,7 +286,7 @@ impl Hypotheses {
             k_best: NonZeroUsize::new(k_best),
         };
         Ok(Self {
-            tree: MhtTree::new(config, Vec::new())?,
+            forest: MhtForest::new(config, Vec::new())?,
             histories: HashMap::new(),
             committed_nis: NisStats::default(),
             nis_reset_scan: 0,
@@ -301,7 +303,7 @@ impl Hypotheses {
         detections: &[(DVector<f64>, TargetClass)],
         gate: f64,
     ) -> Vec<Track> {
-        let committed = self.tree.step(model, detections, Some(gate));
+        let committed = self.forest.step(model, detections, Some(gate));
         if let Some(record) = committed.filter(|record| record.scan > self.nis_reset_scan) {
             add_nis_samples(&mut self.committed_nis, &record);
         }
@@ -313,8 +315,8 @@ impl Hypotheses {
     /// The tracks of the best hypothesis, sorted by ID. Each takes its
     /// history from the states reported for its ID so far, this one included.
     fn publish(&mut self) -> Vec<Track> {
-        let best = self.best().map(Leaf::tracks).unwrap_or_default();
-        let mut tracks: Vec<Track> = best.iter().map(|(_, s)| s.track.clone()).collect();
+        let best = self.best().flat_map(Leaf::tracks);
+        let mut tracks: Vec<Track> = best.map(|(_, state)| state.track.clone()).collect();
         tracks.sort_by_key(|track| track.id.0);
         for track in &mut tracks {
             let history = self.histories.entry(track.id).or_default();
@@ -324,15 +326,14 @@ impl Hypotheses {
         tracks
     }
 
-    /// Forgets the history of every ID that no hypothesis holds. Such a
-    /// track cannot return: a hypothesis takes its tracks from its parent.
+    /// Forgets the history of every ID that no hypothesis of any cluster holds.
+    /// Such a track cannot return: a hypothesis takes its tracks from its
+    /// parents.
     fn drop_histories_of_ended_tracks(&mut self) {
         if self.histories.is_empty() {
             return;
         }
-        let held: HashSet<TrackId> = held_tracks(self.tree.leaves())
-            .map(|(_, state)| state.track.id)
-            .collect();
+        let held: HashSet<TrackId> = self.held_tracks().map(|(_, s)| s.track.id).collect();
         self.histories.retain(|id, _| held.contains(id));
     }
 
@@ -342,13 +343,11 @@ impl Hypotheses {
     /// The records of past scans keep the states they had, so the innovation
     /// statistics do not change.
     pub(crate) fn edit_track(&mut self, id: TrackId, mut edit: impl FnMut(&mut Track)) -> bool {
-        let key = held_tracks(self.tree.leaves())
-            .find(|(_, state)| state.track.id == id)
-            .map(|&(key, _)| key);
-        let Some(key) = key else {
+        let holder = self.held_tracks().find(|(_, state)| state.track.id == id);
+        let Some(&(key, _)) = holder else {
             return false;
         };
-        self.tree.edit_track(key, |state| {
+        self.forest.edit_track(key, |state| {
             let mut edited = state.clone();
             edit(&mut edited.track);
             edited
@@ -356,8 +355,8 @@ impl Hypotheses {
     }
 
     /// The updates on the association history of the best hypothesis since
-    /// the last reset: those of the committed scans, plus those in the
-    /// window of the best hypothesis.
+    /// the last reset: those of the committed scans, plus those in the windows
+    /// of its parts, one from each cluster.
     ///
     /// Both parts are read from the scan records. An update therefore counts
     /// from the scan at which its history becomes the best one, even if that
@@ -368,8 +367,7 @@ impl Hypotheses {
     /// `measurement_dim` is reported as the degrees of freedom of a sample.
     pub(crate) fn nis_stats(&self, measurement_dim: usize) -> NisStats {
         let mut stats = self.committed_nis;
-        let window = self.best().map(Leaf::window).unwrap_or_default();
-        for record in window {
+        for record in self.best().flat_map(Leaf::window) {
             if record.scan > self.nis_reset_scan {
                 add_nis_samples(&mut stats, record);
             }
@@ -382,25 +380,28 @@ impl Hypotheses {
     /// on, also those of a hypothesis that becomes the best one later.
     pub(crate) fn reset_nis_stats(&mut self) {
         self.committed_nis = NisStats::default();
-        self.nis_reset_scan = self.newest_scan();
+        // Not the newest record of a window: a scene without tracks and
+        // detections has no cluster, and so no window.
+        self.nis_reset_scan = self.forest.scan();
     }
 
-    /// Number of the last processed scan; 0 before the first.
-    fn newest_scan(&self) -> usize {
-        let newest = self.best().and_then(|best| best.window().last());
-        newest.map_or(0, |record| record.scan)
+    /// The highest-scoring hypothesis for the scene, in parts: the first
+    /// hypothesis of every cluster.
+    fn best(&self) -> impl Iterator<Item = &Leaf<MhtTrack>> {
+        let clusters = self.forest.clusters().iter();
+        clusters.filter_map(|cluster| cluster.leaves().first())
     }
 
-    /// The highest-scoring hypothesis. The tree always keeps one.
-    fn best(&self) -> Option<&Leaf<MhtTrack>> {
-        self.tree.leaves().first()
+    /// Every kept hypothesis of every cluster.
+    fn leaves(&self) -> impl Iterator<Item = &Leaf<MhtTrack>> {
+        self.forest.clusters().iter().flat_map(MhtCluster::leaves)
     }
-}
 
-/// Every track of every hypothesis. A track that several hypotheses hold
-/// appears once for each.
-fn held_tracks(leaves: &[Leaf<MhtTrack>]) -> impl Iterator<Item = &(TrackKey, Rc<MhtTrack>)> {
-    leaves.iter().flat_map(Leaf::tracks)
+    /// Every track of every hypothesis. A track that several hypotheses hold
+    /// appears once for each.
+    fn held_tracks(&self) -> impl Iterator<Item = &(TrackKey, Rc<MhtTrack>)> {
+        self.leaves().flat_map(Leaf::tracks)
+    }
 }
 
 /// Appends the reported state of `track` to the history of its ID and
@@ -459,7 +460,7 @@ fn set_measured_covariance(
 /// Checks the parameters of
 /// [`AssociationStrategy::Mht`](crate::tracker::AssociationStrategy::Mht).
 ///
-/// The birth density must be positive although the tree accepts 0: an MHT
+/// The birth density must be positive although the forest accepts 0: an MHT
 /// tracker has no other way to start a track.
 pub(crate) fn validate_parameters(
     n_scan: usize,
@@ -524,7 +525,7 @@ fn require_finite_positive(name: &str, value: f64) -> Result<(), String> {
 mod tests {
     use std::num::NonZeroUsize;
 
-    use thresh_association::mht::{DetectionLabel, TrackEvent};
+    use thresh_association::mht::{DetectionLabel, MhtTree, TrackEvent};
     use thresh_filter::imm::ImmConfig;
     use thresh_filter::models::cv::ConstantVelocity;
     use thresh_filter::traits::{LinearModel, MotionModel};
@@ -1221,7 +1222,7 @@ mod tests {
         }
     }
 
-    fn tree_of(tracker: &MultiObjectTracker) -> &Hypotheses {
+    fn hypotheses_of(tracker: &MultiObjectTracker) -> &Hypotheses {
         tracker.hypotheses().expect("an MHT tracker")
     }
 
@@ -1323,8 +1324,8 @@ mod tests {
     /// Whether any kept hypothesis assigned the only detection of the last
     /// scan to a track.
     fn some_hypothesis_assigned_the_detection(tracker: &MultiObjectTracker) -> bool {
-        let leaves = tree_of(tracker).tree.leaves();
-        let newest = leaves.iter().filter_map(|leaf| leaf.window().last());
+        let leaves = hypotheses_of(tracker).leaves();
+        let newest = leaves.filter_map(|leaf| leaf.window().last());
         newest
             .flat_map(|record| &record.tracks)
             .any(|track| track.event == TrackEvent::Detected(0))
@@ -1343,7 +1344,7 @@ mod tests {
         let mut offset = clean_target_position(2);
         offset[2] += 100.0;
         let distance_to_the_birth = |tracker: &MultiObjectTracker| {
-            let held: Vec<_> = held_tracks(tree_of(tracker).tree.leaves()).collect();
+            let held: Vec<_> = hypotheses_of(tracker).held_tracks().collect();
             let [(_, birth)] = held.as_slice() else {
                 panic!("one hypothesis holds one track, got {}", held.len());
             };
@@ -1402,9 +1403,17 @@ mod tests {
     /// The detection that the best hypothesis assigned its only track at
     /// `scan`, which must still be in the window.
     fn assigned_at(tracker: &MultiObjectTracker, scan: usize) -> TrackEvent {
-        let best = &tree_of(tracker).tree.leaves()[0];
-        let record = best.window().iter().find(|record| record.scan == scan);
-        record.expect("the scan is in the window").tracks[0].event
+        let best = hypotheses_of(tracker).best();
+        let records = best.flat_map(Leaf::window);
+        let records = records.filter(|record| record.scan == scan);
+        let tracks: Vec<_> = records.flat_map(|record| &record.tracks).collect();
+        let [track] = tracks.as_slice() else {
+            panic!(
+                "one track at scan {scan} in the window, got {}",
+                tracks.len()
+            );
+        };
+        track.event
     }
 
     /// Spec "Reclassification survives a change of hypothesis".
@@ -1439,7 +1448,8 @@ mod tests {
             (TargetClass::Ballistic, 7),
             "the report shows the new class before the next scan"
         );
-        let holders = held_tracks(tree_of(&tracker).tree.leaves())
+        let holders = hypotheses_of(&tracker)
+            .held_tracks()
             .filter(|(_, state)| state.track.id == id)
             .map(|(_, state)| (state.track.class, state.track.state.len()))
             .collect::<Vec<_>>();
@@ -1522,7 +1532,7 @@ mod tests {
         assert_eq!(reported.len(), 6, "reported from scan 3");
         let id = tracker.tracks[0].id;
         assert_eq!(
-            tree_of(&tracker).histories.keys().collect::<Vec<_>>(),
+            hypotheses_of(&tracker).histories.keys().collect::<Vec<_>>(),
             [&id]
         );
 
@@ -1532,7 +1542,126 @@ mod tests {
         }
         tracker.step(&[], 1.0);
         assert!(tracker.tracks.is_empty(), "deleted at the fifth miss");
-        assert!(tree_of(&tracker).histories.is_empty());
+        assert!(hypotheses_of(&tracker).histories.is_empty());
+    }
+
+    // -- two separate targets ------------------------------------------------
+
+    /// Detections of the clean target and of a second one 10 km beside it,
+    /// each displaced by up to 3 m, so that updates have an innovation.
+    /// `seen` says which of the two are detected.
+    fn separate_targets(scan: usize, seen: [bool; 2]) -> Vec<DVector<f64>> {
+        let mut near = clean_target_position(scan);
+        near[0] += 3.0 * (scan as f64).sin();
+        let mut far = clean_target_position(scan);
+        far[1] += 10_000.0 + 3.0 * (2.0 * scan as f64).cos();
+        let both = [near, far].into_iter().zip(seen);
+        both.filter(|&(_, seen)| seen).map(|(z, _)| z).collect()
+    }
+
+    /// The statistics cover all clusters, committed scans and open ones, and
+    /// so does a reset.
+    #[test]
+    fn nis_of_separate_targets_is_the_sum_over_both() {
+        let sightings = [[true, true], [true, false], [false, true]];
+        let mut trackers = sightings.map(|_| clean_target_tracker(|_| ()));
+        for scan in 1..=20 {
+            for (tracker, seen) in trackers.iter_mut().zip(sightings) {
+                tracker.step(&separate_targets(scan, seen), 1.0);
+                if scan == 12 {
+                    tracker.reset_nis_stats();
+                    assert_eq!(tracker.nis_stats(), NisStats::default());
+                }
+            }
+
+            let [both, near, far] = trackers.each_ref().map(MultiObjectTracker::nis_stats);
+            // The first count is at scan 4, see `nis_counts_the_updates_of_the_clean_target`.
+            let counted = scan - if scan < 12 { scan.min(3) } else { 12 };
+            assert_eq!([near.count, far.count], [counted; 2], "scan {scan}");
+            assert_eq!(both.count, near.count + far.count, "scan {scan}");
+            let sum = near.sum + far.sum;
+            assert!((both.sum - sum).abs() <= 1e-9 * sum, "{both:?} {sum}");
+            assert_eq!(sum > 0.0, counted > 0, "scan {scan}: {sum}");
+        }
+        let clusters = hypotheses_of(&trackers[0]).forest.clusters();
+        assert!(clusters.len() >= 2, "the targets must be separate");
+    }
+
+    /// The second track continues bit for bit as in a tracker whose first
+    /// track was not reclassified.
+    #[test]
+    fn reclassification_leaves_a_separate_target_unchanged() {
+        let mut trackers = [(); 2].map(|()| clean_target_tracker(|_| ()));
+        for scan in 1..=12 {
+            for tracker in &mut trackers {
+                tracker.step(&separate_targets(scan, [true, true]), 1.0);
+            }
+            if scan == 6 {
+                let id = trackers[0].tracks[0].id;
+                assert!(trackers[0].reclassify(id, TargetClass::Aircraft));
+                let held: HashSet<_> = hypotheses_of(&trackers[0])
+                    .held_tracks()
+                    .map(|(_, state)| (state.track.id == id, state.track.class))
+                    .collect();
+                let expected = [(true, TargetClass::Aircraft), (false, TargetClass::Unknown)];
+                assert_eq!(held, HashSet::from(expected));
+            }
+        }
+
+        let [edited, unedited] = trackers.each_ref().map(|t| t.tracks.as_slice());
+        assert_eq!((edited.len(), unedited.len()), (2, 2));
+        assert_eq!(edited[0].class, TargetClass::Aircraft);
+        assert_eq!(edited[0].total_hits, 12);
+        assert_eq!(edited[1].class, TargetClass::Unknown);
+        assert_eq!(edited[1].state, unedited[1].state);
+        assert_eq!(edited[1].covariance, unedited[1].covariance);
+        assert_eq!(edited[1].history, unedited[1].history);
+    }
+
+    /// An ID ends when no hypothesis of any cluster holds it, whatever the
+    /// other clusters do.
+    #[test]
+    fn a_track_that_ended_is_forgotten_while_a_separate_one_continues() {
+        let mut tracker = clean_target_tracker(|_| ());
+        for scan in 1..=8 {
+            tracker.step(&separate_targets(scan, [true, true]), 1.0);
+        }
+        let [ended, other] = [0, 1].map(|index| tracker.tracks[index].id);
+        assert_eq!(hypotheses_of(&tracker).histories.len(), 2);
+
+        for scan in 9..=13 {
+            tracker.step(&separate_targets(scan, [false, true]), 1.0);
+            let held = scan < 13;
+            let hypotheses = hypotheses_of(&tracker);
+            assert_eq!(hypotheses.histories.contains_key(&ended), held, "{scan}");
+            assert!(hypotheses.histories.contains_key(&other), "scan {scan}");
+        }
+        assert!(!tracker.reclassify(ended, TargetClass::Aircraft));
+        let [track] = tracker.tracks.as_slice() else {
+            panic!("one track, got {}", tracker.tracks.len());
+        };
+        assert_eq!((track.id, track.total_hits), (other, 13));
+        assert_eq!(track.history.len(), 11, "reported from scan 3");
+    }
+
+    /// Once the last track has ended and its records are committed, there is
+    /// no cluster. The samples remain, a reset removes them, and every later
+    /// update counts.
+    #[test]
+    fn nis_survives_a_scene_without_clusters_and_can_be_reset_in_it() {
+        let mut tracker = clean_target_tracker(|_| ());
+        track_clean_target(&mut tracker, 1, 10);
+        for _ in 0..8 {
+            tracker.step(&[], 1.0);
+        }
+        assert!(hypotheses_of(&tracker).forest.clusters().is_empty());
+        assert!(tracker.tracks.is_empty());
+        assert_eq!(tracker.nis_stats().count, 7);
+
+        tracker.reset_nis_stats();
+        assert_eq!(tracker.nis_stats(), NisStats::default());
+        track_clean_target(&mut tracker, 19, 38);
+        assert_eq!(tracker.nis_stats().count, 17);
     }
 
     #[test]
@@ -1557,7 +1686,7 @@ mod tests {
         assert!(history.is_empty(), "a limit of 0 keeps nothing");
     }
 
-    /// Invalid parameters are refused before the tree is configured, where a
+    /// Invalid parameters are refused before the forest is configured, where a
     /// depth or a limit of 0 would silently mean "none".
     #[test]
     fn hypotheses_refuse_invalid_parameters() {
