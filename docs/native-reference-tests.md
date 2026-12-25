@@ -185,8 +185,9 @@ cargo test -p thresh-association --test mht_conformance -- --nocapture
 `mht_tracker` compares with no reference, so it has no residual. Its two
 `characterisation_*` tests print what they measured (`-- --nocapture`): ten
 targets 200 m apart were all confirmed at scan 14, 5 of ten targets 20 m apart
-were confirmed after 40 scans, and in the crossing scene with clutter MHT kept
-both IDs in 6 of 10 seeds and Hungarian association in none.
+were confirmed after 40 scans, and in the crossing scene MHT kept both IDs in 6
+of 10 seeds and Hungarian association in none with 9 false alarms per scan, and
+in 7 and 3 with 1 per scan.
 
 This is local verification, not a claim that a GitHub PR or remote CI has
 completed.

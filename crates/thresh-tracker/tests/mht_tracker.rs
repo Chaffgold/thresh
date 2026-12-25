@@ -307,6 +307,19 @@ fn deleted_track_is_restored_by_a_rival_hypothesis() {
         let error = position_error(track, [x, y, z + 80.0]);
         assert!(error < 15.0, "scan {scan}: {error} m from the target");
     }
+    // The history belongs to the ID, and the ID was not retired at scan 13.
+    // Dropping the history when the best hypothesis stops reporting the track
+    // would leave the restored track with the state of scan 14 alone.
+    let reported_states: Vec<_> = (3..=12)
+        .chain([14])
+        .map(|scan| only_track(&reports[scan - 1], scan).state.clone())
+        .collect();
+    assert_eq!(
+        only_track(&reports[13], 14).history,
+        reported_states,
+        "scan 14: the history is every state reported for the ID, before and after the scan \
+         without it"
+    );
 }
 
 /// Everything a report says about a track, with the ID replaced by the order
@@ -323,15 +336,15 @@ struct ReportedTrack {
     history: Vec<DVector<f64>>,
 }
 
-/// The reports of one run of the clutter scene in comparable form, and the
-/// innovation statistics after each scan.
-fn clutter_run() -> (Vec<Vec<ReportedTrack>>, Vec<NisStats>) {
+/// The reports of one run of a scene in comparable form, and the innovation
+/// statistics after each scan.
+fn comparable_run(scene: &[Vec<DVector<f64>>]) -> (Vec<Vec<ReportedTrack>>, Vec<NisStats>) {
     let mut tracker = mht_tracker(clean_target_strategy());
     let mut seen: Vec<TrackId> = Vec::new();
     let mut reports = Vec::new();
     let mut statistics = Vec::new();
-    for detections in clutter_scene() {
-        tracker.step(&detections, 1.0);
+    for detections in scene {
+        tracker.step(detections, 1.0);
         let report = tracker.tracks.iter().map(|track| {
             let known = seen.iter().position(|id| *id == track.id);
             let appearance = known.unwrap_or_else(|| {
@@ -359,26 +372,47 @@ fn clutter_run() -> (Vec<Vec<ReportedTrack>>, Vec<NisStats>) {
     (reports, statistics)
 }
 
-/// `mht-tracking` "Repeated runs agree", for what the tracker reports: the
-/// same scans give the same tracks after every scan, bit for bit, apart from
-/// the values of the IDs.
-///
-/// The scene has hypotheses with equal scores at every scan: each of the
-/// eleven detections of a scan can start a track alone, at the same score.
-#[test]
-fn clutter_scene_is_repeatable_apart_from_id_values() {
-    let (first, first_statistics) = clutter_run();
-    let (second, second_statistics) = clutter_run();
+/// Runs a scene twice, requires the same reports and innovation statistics
+/// after every scan, and returns the reports.
+fn repeatable_reports(scene: &[Vec<DVector<f64>>]) -> Vec<Vec<ReportedTrack>> {
+    let (first, first_statistics) = comparable_run(scene);
+    let (second, second_statistics) = comparable_run(scene);
 
-    assert_eq!(first.len(), 40);
+    assert_eq!(first.len(), scene.len());
     for (scan, (a, b)) in first.iter().zip(&second).enumerate() {
         assert_eq!(a, b, "the reports differ after scan {}", scan + 1);
     }
     assert_eq!(first_statistics, second_statistics);
-    let reported: usize = first.iter().map(Vec::len).sum();
+    first
+}
+
+/// `mht-tracking` "Repeated runs agree", for what the tracker reports: the
+/// same scans give the same tracks after every scan, bit for bit, apart from
+/// the values of the IDs.
+///
+/// Both scenes have hypotheses with equal scores at every scan: each
+/// detection of a scan can start a track alone, at the same score.
+///
+/// The clutter scene never reports more than one track, so it cannot show an
+/// order of the report, or a pairing of IDs between the runs, that differs
+/// from run to run. The crossing scene reports several tracks in most scans.
+#[test]
+fn clutter_scene_is_repeatable_apart_from_id_values() {
+    let one_target = repeatable_reports(&clutter_scene());
+    let reported: usize = one_target.iter().map(Vec::len).sum();
     assert!(
         reported >= 38,
         "the comparison must not be of empty reports"
+    );
+
+    let two_targets = repeatable_reports(&crossing_scene(1, 9));
+    let with_several = two_targets.iter().filter(|report| report.len() >= 2);
+    let with_several = with_several.count();
+    assert!(
+        with_several > two_targets.len() / 2,
+        "the comparison must be of reports with several tracks: only {with_several} of {} scans \
+         have them",
+        two_targets.len()
     );
 }
 
@@ -775,10 +809,11 @@ fn crossing_positions(scan: usize) -> [[f64; 3]; 2] {
 }
 
 /// 30 scans of the crossing targets, each detected with 5 m of noise at
-/// every scan, followed in each scan by 9 false alarms that are uniform over
-/// [-50, 350] × [-50, 170] × [0, 100] m. That box has 8.8e6 m³, so the false
-/// alarms have the density of the clean-target configuration, 1e-6 per m³.
-fn crossing_scene(seed: u64) -> Vec<Vec<DVector<f64>>> {
+/// every scan, followed in each scan by `false_alarms` false alarms that are
+/// uniform over [-50, 350] × [-50, 170] × [0, 100] m. That box has 8.8e6 m³,
+/// so 9 false alarms have the density of the clean-target configuration,
+/// 1e-6 per m³.
+fn crossing_scene(seed: u64, false_alarms: usize) -> Vec<Vec<DVector<f64>>> {
     let mut rng = StdRng::seed_from_u64(seed);
     let noise = Normal::new(0.0, NOISE_SIGMA_M).expect("a valid deviation");
     (1..=30)
@@ -787,7 +822,7 @@ fn crossing_scene(seed: u64) -> Vec<Vec<DVector<f64>>> {
                 .iter()
                 .map(|truth| detection(truth.map(|c| c + noise.sample(&mut rng))))
                 .collect();
-            for _ in 0..9 {
+            for _ in 0..false_alarms {
                 let x = -50.0 + 400.0 * rng.random::<f64>();
                 let y = -50.0 + 220.0 * rng.random::<f64>();
                 let z = 100.0 * rng.random::<f64>();
@@ -820,22 +855,14 @@ fn keeps_both_ids(mut tracker: MultiObjectTracker, scene: &[Vec<DVector<f64>>]) 
     before.iter().all(Option::is_some) && before == after
 }
 
-/// Characterisation, not a requirement: two targets that cross in clutter,
-/// under multi-hypothesis tracking and under Hungarian association, on the
-/// same detections for 10 seeds.
-///
-/// Asserted is only that multi-hypothesis tracking keeps both IDs through the
-/// crossing in at least as many runs as Hungarian association. Both counts
-/// are printed (`cargo test -- --nocapture`). Multi-hypothesis tracking does
-/// not keep them in every run: while the targets are closer than the noise,
-/// the detections do not say which is which.
-#[test]
-fn characterisation_crossing_targets_in_clutter() {
-    let seeds = 1..=10_u64;
+/// The seeds, of 1 to 10, of the crossing scenes in which a tracker keeps both
+/// IDs: under multi-hypothesis tracking, and under Hungarian association on
+/// the same detections.
+fn crossing_seeds_kept(false_alarms: usize) -> (Vec<u64>, Vec<u64>) {
     let mut mht_kept = Vec::new();
     let mut hungarian_kept = Vec::new();
-    for seed in seeds {
-        let scene = crossing_scene(seed);
+    for seed in 1..=10_u64 {
+        let scene = crossing_scene(seed, false_alarms);
         if keeps_both_ids(mht_tracker(clean_target_strategy()), &scene) {
             mht_kept.push(seed);
         }
@@ -844,16 +871,45 @@ fn characterisation_crossing_targets_in_clutter() {
             hungarian_kept.push(seed);
         }
     }
-    println!(
-        "crossing in clutter, seeds 1 to 10: both IDs kept under MHT in {} runs (seeds \
-         {mht_kept:?}), under Hungarian in {} runs (seeds {hungarian_kept:?})",
-        mht_kept.len(),
-        hungarian_kept.len()
-    );
-    assert!(
-        mht_kept.len() >= hungarian_kept.len(),
-        "MHT kept both IDs in {} of 10 runs, Hungarian in {}",
-        mht_kept.len(),
-        hungarian_kept.len()
-    );
+    (mht_kept, hungarian_kept)
+}
+
+/// Characterisation, not a requirement: two targets that cross in clutter,
+/// under multi-hypothesis tracking and under Hungarian association, on the
+/// same detections for 10 seeds, with 1 and with 9 false alarms per scan.
+///
+/// Asserted is that multi-hypothesis tracking keeps both IDs through the
+/// crossing in at least as many runs as Hungarian association, and in at
+/// least one. Both counts are printed (`cargo test -- --nocapture`).
+/// Multi-hypothesis tracking does not keep them in every run: while the
+/// targets are closer than the noise, the detections do not say which is
+/// which.
+///
+/// With 9 false alarms per scan, the density the tracker is configured for,
+/// Hungarian association keeps both IDs in no run. That comparison alone
+/// would hold for a tracker that reports nothing, hence the scene with 1
+/// false alarm per scan, where Hungarian association keeps them in some runs.
+#[test]
+fn characterisation_crossing_targets_in_clutter() {
+    for false_alarms in [1, 9] {
+        let (mht_kept, hungarian_kept) = crossing_seeds_kept(false_alarms);
+        println!(
+            "crossing, false alarms per scan: {false_alarms}, seeds 1 to 10: both IDs kept under \
+             MHT in {} runs (seeds {mht_kept:?}), under Hungarian in {} runs (seeds \
+             {hungarian_kept:?})",
+            mht_kept.len(),
+            hungarian_kept.len()
+        );
+        assert!(
+            mht_kept.len() >= hungarian_kept.len(),
+            "false alarms per scan: {false_alarms}: MHT kept both IDs in {} of 10 runs, \
+             Hungarian in {}",
+            mht_kept.len(),
+            hungarian_kept.len()
+        );
+        assert!(
+            !mht_kept.is_empty(),
+            "false alarms per scan: {false_alarms}: MHT kept both IDs in no run"
+        );
+    }
 }
