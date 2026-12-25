@@ -24,7 +24,8 @@
 //!
 //! The module `clustered` checks [`MhtForest`]. It writes out the hypotheses
 //! that the clusters represent, one from each, and compares them with the same
-//! reference.
+//! reference. The module `generated` compares it with [`MhtTree`] on generated
+//! scenes, and checks what must hold under a hypothesis limit.
 //!
 //! The tracker has a track model of its own, so nothing here is evidence about
 //! `AssociationStrategy::Mht`. The `mht_tracker` target of `thresh-tracker`
@@ -36,6 +37,8 @@ mod support;
 
 #[path = "mht_conformance/clustered.rs"]
 mod clustered;
+#[path = "mht_conformance/generated.rs"]
+mod generated;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::f64::consts::PI;

@@ -9,16 +9,16 @@ use super::*;
 
 /// One hypothesis from every cluster, put together independently of the code
 /// that merges clusters.
-struct Global<S> {
-    score: f64,
-    tracks: Vec<(TrackKey, Rc<S>)>,
+pub(super) struct Global<S> {
+    pub(super) score: f64,
+    pub(super) tracks: Vec<(TrackKey, Rc<S>)>,
     /// One record per scan of the window. Clusters can be younger than it, and
     /// a scene can have no cluster at all.
-    window: Vec<ScanRecord<S>>,
+    pub(super) window: Vec<ScanRecord<S>>,
 }
 
 /// Every combination. The first one takes the first hypothesis of each cluster.
-fn combinations<S>(forest: &MhtForest<S>, committed: usize) -> Vec<Global<S>> {
+pub(super) fn combinations<S>(forest: &MhtForest<S>, committed: usize) -> Vec<Global<S>> {
     let mut picks: Vec<Vec<&Leaf<S>>> = vec![Vec::new()];
     for cluster in forest.clusters() {
         let extend = |pick: &Vec<_>, leaf| pick.iter().copied().chain([leaf]).collect();
@@ -60,13 +60,13 @@ fn joined<S>(scan: usize, parts: &[&Leaf<S>]) -> ScanRecord<S> {
     }
 }
 
-fn list_lengths<S>(forest: &MhtForest<S>) -> Vec<usize> {
+pub(super) fn list_lengths<S>(forest: &MhtForest<S>) -> Vec<usize> {
     let lists = forest.clusters().iter();
     lists.map(|cluster| cluster.leaves().len()).collect()
 }
 
 /// `config` with both limits. Zero means no limit.
-fn limited(n_scan: usize, k_best: usize, config: MhtTreeConfig) -> MhtTreeConfig {
+pub(super) fn limited(n_scan: usize, k_best: usize, config: MhtTreeConfig) -> MhtTreeConfig {
     MhtTreeConfig {
         n_scan: NonZeroUsize::new(n_scan),
         k_best: NonZeroUsize::new(k_best),
@@ -80,7 +80,7 @@ fn limited(n_scan: usize, k_best: usize, config: MhtTreeConfig) -> MhtTreeConfig
 
 /// Runs all scans of a fixture. `n_scan` and `k_best` are off when zero.
 /// Returns the global hypotheses and the lengths of the lists after each scan.
-fn run_clustered<const N: usize, const M: usize>(
+pub(super) fn run_clustered<const N: usize, const M: usize>(
     scene: &Scene<N, M>,
     n_scan: usize,
     k_best: usize,
