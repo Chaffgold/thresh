@@ -146,16 +146,16 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
 
 ## 10. PR 2b: integrated verification
 
-- [ ] 10.1 Run the CI lanes locally. **Verify** that each passes:
+- [x] 10.1 Run the CI lanes locally. **Verify** that each passes:
   - the checks of 5.5, except its last item; `git diff develop -- Cargo.lock` prints nothing
   - `PYO3_NO_PYTHON=1 cargo test --locked --workspace --exclude thresh-py --no-default-features`
   - `cargo test -p thresh-tracker --features parallel`, `--features streaming` and `--features learned-imm`
   - `cargo test -p thresh --features training-export`
   - `cargo test -p thresh-data benchmark --release`, with no edited expected value
   - the benchmark CLI runs of 6.1, with every scenario passing its regression check and the same metrics as before 6.1
-- [ ] 10.2 In the PR description, map every scenario of this change's deltas to the test that covers it, including the scenarios restated in MODIFIED blocks ("Expanding hypotheses at a new scan", "Retaining top 50 hypotheses"). Also map the unchanged live scenario "Extracting confirmed tracks". Map "Track identity across hypotheses" to the tracker test **withdrawn and restored** as well as to the tree test of 5.2. **Verify:** no scenario is unmapped except "Multi-sensor corroborated initialization", which is marked as existing and not implemented.
+- [x] 10.2 In the PR description, map every scenario of this change's deltas to the test that covers it, including the scenarios restated in MODIFIED blocks ("Expanding hypotheses at a new scan", "Retaining top 50 hypotheses"). Also map the unchanged live scenario "Extracting confirmed tracks". Map "Track identity across hypotheses" to the tracker test **withdrawn and restored** as well as to the tree test of 5.2. **Verify:** no scenario is unmapped except "Multi-sensor corroborated initialization", which is marked as existing and not implemented.
 - [ ] 10.3 Confirm the SonarCloud gate on the PR. **Verify:** it reports "Passed" with no new `rust:S3776` issue, and the link is in the PR.
-- [ ] 10.4 Repeat 1.2's check that the deltas apply to the current live specs. **Verify:** the trial archive on a temporary copy succeeds, and `openspec validate --all --strict --no-interactive` passes there.
+- [x] 10.4 Repeat 1.2's check that the deltas apply to the current live specs. **Verify:** the trial archive on a temporary copy succeeds, and `openspec validate --all --strict --no-interactive` passes there.
 
 **PR 2b ends here.**
 
