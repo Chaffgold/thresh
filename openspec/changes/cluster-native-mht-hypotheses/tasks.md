@@ -77,7 +77,7 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
   - storage per cluster.
 
   Remove the sentences that say that one list covers the scene. Use only measured values. **Verify:** `grep -rn "One list of hypotheses covers\|not split into independent groups\|about ten well-separated" crates/thresh-tracker` prints nothing, `RUSTDOCFLAGS=-Dwarnings cargo doc --workspace --no-deps` and `cargo test -p thresh-tracker --doc` pass, and the measured values are listed for the pull request.
-- [ ] 7.2 Update the module docs of `mht/mod.rs` and "Limits" of `MhtTree`, which point to `MhtForest` for larger scenes. Update `docs/native-reference-tests.md`: counts, descriptions and a dated run record. Update `CHANGELOG.md` under `[Unreleased]` only. **Verify:** the documented total equals `grep -Evc '^(#|$)' scripts/native-reference-manifest.txt`, and `git diff develop -- CHANGELOG.md` touches only `[Unreleased]`.
+- [x] 7.2 Update the module docs of `mht/mod.rs` and "Limits" of `MhtTree`, which point to `MhtForest` for larger scenes. Update `docs/native-reference-tests.md`: counts, descriptions and a dated run record. Update `CHANGELOG.md` under `[Unreleased]` only. **Verify:** the documented total equals `grep -Evc '^(#|$)' scripts/native-reference-manifest.txt`, and `git diff develop -- CHANGELOG.md` touches only `[Unreleased]`.
 
 ## 8. Integrated verification
 
