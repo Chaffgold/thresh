@@ -247,9 +247,9 @@ def main() -> int:
         return 1
     print(f"Boundary gate PASSED: {count} required tests across {len(targets)} targets; zero ignored.")
     print("Boundary and bounded linear-Gaussian JPDA/GM-PHD reference checks only; the bridge "
-          "provides no MHT/IMM reference (native mht-tracking and imm-estimation contracts, "
-          "with interim gaps). Whole-track accuracy and linked-library deployment remain "
-          "separate gaps.")
+          "provides no MHT/IMM reference (native mht-tracking and imm-estimation contracts; "
+          "the IMM maneuvering-detection requirement is deferred). Whole-track accuracy and "
+          "linked-library deployment remain separate gaps.")
     return 0
 
 

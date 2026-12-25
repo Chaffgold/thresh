@@ -93,5 +93,5 @@ are unchanged. Passing these examples certifies only boundary construction.
 Separate [linear-Gaussian JPDA/GM-PHD reference checks](bridge-references.md) do
 not certify these nonlinear models' algorithm results. The bridge provides JPDA
 and GM-PHD references only; MHT and IMM contracts are native (`mht-tracking`,
-`imm-estimation`) and have interim gaps. The missing-shared-library deployment
-gap remains unresolved.
+`imm-estimation`). The IMM's maneuvering-detection requirement is deferred. The
+missing-shared-library deployment gap remains unresolved.

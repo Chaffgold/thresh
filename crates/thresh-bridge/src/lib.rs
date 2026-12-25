@@ -3,7 +3,8 @@
 //! The bridge provides JPDA and GM-PHD references only; it has no MHT or IMM
 //! entry point. Those contracts are native, in the `mht-tracking`
 //! (`thresh-association`, `thresh-tracker`) and `imm-estimation`
-//! (`thresh-filter`) capabilities, and both have open interim gaps.
+//! (`thresh-filter`) capabilities. The IMM's maneuvering-detection requirement
+//! is deferred.
 //!
 //! All modules are gated behind the `stonesoup` Cargo feature which pulls in
 //! `pyo3`.  When the feature is disabled, this crate is intentionally empty
