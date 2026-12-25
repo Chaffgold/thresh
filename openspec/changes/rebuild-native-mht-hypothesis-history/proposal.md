@@ -8,7 +8,7 @@ The archived change `resolve-stonesoup-mht-imm-claims` made native `mht-tracking
 
 ## What Changes
 
-One OpenSpec change, delivered as two implementation pull requests and one archive pull request.
+One OpenSpec change, delivered as three implementation pull requests and one archive pull request.
 
 **PR 2a: a new hypothesis tree in `thresh-association`, tested against the reference.** The tracker does not use it yet.
 - Every global hypothesis carries its own track states, so an assignment is scored against that hypothesis's own history.
@@ -18,6 +18,10 @@ One OpenSpec change, delivered as two implementation pull requests and one archi
 - The k best children are found directly, by ranked assignment across all parents. Generating every child first is not feasible at tracker sizes.
 - Bounded memory, non-finite input handled without a panic, and repeatable results.
 - A new protected test target, `mht_conformance`, compares the tree with the exhaustive reference after every scan. The reference gains a five-scan fixture, a two-dimensional crossing fixture and the N-scan rule.
+
+**Speed-up PR, between 2a and 2b: faster ranked assignment.** No behaviour, public API or requirement changes.
+- The tree of PR 2a needs about 20 ms per scan for 50 detections and 100 ms for 100. The target is a median of at most 10 ms at 50.
+- The kept hypotheses, their order and their scores stay the same, bit for bit (design Decision 13).
 
 **PR 2b: the tracker uses the new tree.**
 - **BREAKING (behaviour):** under `AssociationStrategy::Mht` the tree owns the track states. `MultiObjectTracker::tracks` becomes a view of the best hypothesis, rewritten at every scan.

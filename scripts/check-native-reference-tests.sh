@@ -20,7 +20,7 @@ DEFAULT_MANIFEST="$REPO_ROOT/scripts/native-reference-manifest.txt"
 
 # Protected targets: each must keep at least one manifest entry, so a target
 # cannot silently leave the gate by having all of its lines deleted.
-REQUIRED_TARGETS="thresh-association/mht_reference thresh-association/mht_conformance thresh-filter/imm_reference thresh-filter/imm_current_policy thresh-filter/imm_maneuvering_criterion"
+REQUIRED_TARGETS="thresh-association/mht_reference thresh-association/mht_conformance thresh-tracker/mht_tracker thresh-filter/imm_reference thresh-filter/imm_current_policy thresh-filter/imm_maneuvering_criterion"
 
 WORK_DIR=""
 cleanup() {
@@ -308,6 +308,7 @@ valid_manifest_body() {
     echo
     echo "thresh-association mht_reference c1_enumerates_27_hypotheses"
     echo "thresh-association mht_conformance crossing_fixture_conforms_unpruned"
+    echo "thresh-tracker mht_tracker clean_target_is_reported_at_scan_three_under_one_id"
     echo "thresh-filter imm_reference asymmetric_mixing_matches_exact_rationals  # trailing comment"
     echo "thresh-filter imm_current_policy current_policy_default_floor"
     echo "thresh-filter imm_maneuvering_criterion current_policy_maneuvering_b1_0m_0p05"

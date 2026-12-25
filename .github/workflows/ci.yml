@@ -169,7 +169,8 @@ jobs:
   stonesoup-boundary:
     # Required on every PR, including PRs to develop; never path-filter this lane.
     # The bridge provides bounded JPDA/GM-PHD references only, not whole-track acceptance.
-    # MHT/IMM contracts are native (mht-tracking, imm-estimation), with interim gaps.
+    # MHT/IMM contracts are native (mht-tracking, imm-estimation); the IMM's
+    # maneuvering-detection requirement is deferred.
     name: Stone Soup boundary
     runs-on: ubuntu-latest
     steps:
