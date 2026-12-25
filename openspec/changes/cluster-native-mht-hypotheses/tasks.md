@@ -81,7 +81,7 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
 
 ## 8. Integrated verification
 
-- [ ] 8.1 Run the CI lanes locally. **Verify** that each passes:
+- [x] 8.1 Run the CI lanes locally. **Verify** that each passes:
   - `cargo fmt --all -- --check`
   - `cargo clippy --workspace --all-targets -- -D warnings`, and the same with `cargo +1.101.0`
   - `cargo test --workspace --exclude thresh-py`
@@ -92,8 +92,8 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
   - the gate and its `--self-test`
   - `openspec validate --all --strict --no-interactive`
   - `git diff develop -- Cargo.lock '*Cargo.toml'` prints nothing
-- [ ] 8.2 Map every scenario of the delta to the test that covers it, including the restated ones, and list CD1 to CD3 for the maintainer. **Verify:** no scenario is unmapped, and the list is in the pull request.
-- [ ] 8.3 Archive the change on a temporary copy, deleted afterwards. **Verify:** only `mht-tracking` changes, with 6 requirements added and 7 modified, and `openspec validate --all --strict --no-interactive` passes there.
+- [x] 8.2 Map every scenario of the delta to the test that covers it, including the restated ones, and list CD1 to CD3 for the maintainer. **Verify:** no scenario is unmapped. The map is design Decision 9, and CD1 to CD3 are at the end of the design. The pull request links to both.
+- [x] 8.3 Archive the change on a temporary copy, deleted afterwards. **Verify:** only `mht-tracking` changes, with 6 requirements added and 7 modified, and `openspec validate --all --strict --no-interactive` passes there.
 
 ## Workflow follow-up
 

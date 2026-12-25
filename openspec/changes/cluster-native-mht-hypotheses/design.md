@@ -222,6 +222,34 @@ Median per scan in a release build on the maintainer's machine, N = 3:
 - **Generated scenes** compare `MhtForest` with `MhtTree` without a limit (Decision 2). They also count merges, splits, births and one-sided retirements, so that they cannot pass without exercising them.
 - **With a limit**, every combination of the lists is looked up in the exhaustive enumeration.
 
+### 9. Scenarios and the tests that cover them
+
+Test targets: **conf** is `mht_conformance`, **unit** the unit tests of `thresh-association` under `mht::`, **tracker** is `mht_tracker`.
+
+| Scenario | Tests |
+|---|---|
+| Two distant groups have separate lists | conf `clustered::c7_groups_never_share_a_list` |
+| A rival hypothesis links two clusters | conf `clustered::c8_groups_meet_and_separate` |
+| Clusters of different age merge | conf `clustered::c9_clusters_of_different_age_merge` |
+| Merging under a limit is exact | unit `cluster::a_merge_keeps_the_best_of_all_combinations` |
+| Groups separate once their shared detection is committed | conf `clustered::c8_groups_meet_and_separate` |
+| Detection that every hypothesis calls a false alarm | unit `cluster::a_false_alarm_in_every_hypothesis_becomes_a_part_of_its_own`, `forest::a_cluster_disappears_when_its_last_decision_is_committed` |
+| Conformance with the exhaustive reference | conf `clustered::clusters_conform_for_c1_to_c5_at_each_depth`, `..._for_c6_...`, `..._for_the_crossing_fixture_...`, and the three tests of C7 to C9 |
+| Agreement with the single list on generated scenes | conf `generated::clusters_agree_with_one_list_at_depth_1`, `_2`, `_3` and `..._without_n_scan_pruning` |
+| Represented hypotheses are feasible | conf `generated::hypotheses_kept_under_a_limit_are_in_the_full_enumeration` |
+| Fifty targets appear together | tracker `fifty_targets_that_appear_together_are_all_confirmed` |
+| Twenty targets in clutter | tracker `twenty_targets_in_clutter_are_all_confirmed` |
+| Expanding hypotheses at a new scan | unit `kbest::k_best_children_equal_full_enumeration_for_every_k`, `tree::each_scan_adds_the_recorded_terms_to_the_score_of_the_parent` |
+| Retaining top 50 hypotheses | conf `crossing_fixture_keeps_the_50_best_of_650_children`; storage: unit `tree::storage_is_released_when_tracks_are_born_and_retired` |
+| N-scan pruning precedes k-best pruning | conf `c2_applies_n_scan_pruning_before_the_limit` |
+| A small limit can lose the best history | conf `c1_with_a_small_limit_can_lose_the_best_history` |
+| Agreement with full enumeration | conf `kept_scores_equal_the_highest_of_the_full_enumeration` |
+| Repeated runs agree | conf `repeated_runs_of_c4_are_identical_despite_ties`, tracker `clutter_scene_is_repeatable_apart_from_id_values` |
+| Repeated runs with merging and splitting clusters agree | conf `generated::repeated_runs_give_the_same_clusters_in_the_same_order` |
+| Storage does not grow with time | unit `forest::storage_does_not_grow_with_time`, `tree::storage_does_not_grow_with_time` |
+| The hypothesis limit covers every first-scan birth | unit `tree::a_limit_of_one_more_than_the_detections_keeps_every_first_scan_birth` |
+| A small limit covers the first scan of a large scene | unit `forest::a_limit_of_two_covers_every_birth_of_a_first_scan` |
+
 ## Decisions for the maintainer to confirm
 
 These were taken so that the work could start. Please confirm each in the pull request.
