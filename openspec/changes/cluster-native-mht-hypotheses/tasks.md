@@ -61,7 +61,7 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
   - a reset in a scene without clusters excludes nothing later.
 
   **Verify:** `cargo test -p thresh-tracker` passes, and `git diff develop -- crates/thresh-tracker/tests/mht_tracker.rs` prints nothing at this point.
-- [ ] 5.2 Add two acceptance tests to `crates/thresh-tracker/tests/mht_tracker.rs` for the scenarios "Fifty targets appear together" and "Twenty targets in clutter", with seed 42. Update the comments there that say that one list covers the scene. Add the tests to the manifest. **Verify:** `cargo test -p thresh-tracker --test mht_tracker` passes in under 30 s in a debug build, the gate passes, and both new tests fail against `develop`'s tracker. Record the values of that failure.
+- [x] 5.2 Add two acceptance tests to `crates/thresh-tracker/tests/mht_tracker.rs` for the scenarios "Fifty targets appear together" and "Twenty targets in clutter", with seed 42, and one for two formations that pass each other and keep their IDs. Update the comments there that say that one list covers the scene. Add the tests to the manifest. **Verify:** `cargo test -p thresh-tracker --test mht_tracker` passes in under 30 s in a debug build, the gate passes, and the two scenario tests fail against `develop`'s tracker. Recorded: there, 14 of 50 targets were confirmed after scan 40, and all 20 targets in clutter only at scan 24. The clustered tracker confirmed all at scans 7 and 4.
 
 ## 6. Time per scan
 

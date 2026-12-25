@@ -1559,6 +1559,41 @@ mod tests {
         both.filter(|&(_, seen)| seen).map(|(z, _)| z).collect()
     }
 
+    /// Two targets that pass 30 m from each other at scan 20 are in one cluster
+    /// while a detection of one can be the other's, and in two before and after.
+    #[test]
+    fn passing_targets_share_a_cluster_only_while_they_are_close() {
+        let mut tracker = clean_target_tracker(|_| ());
+        let mut ids = None;
+        let mut together = Vec::new();
+        for scan in 1..=40 {
+            let x = 10.0 * (scan as f64 - 20.0);
+            let positions = [[x, 0.0, 50.0], [-x, 30.0, 50.0]];
+            let detections = positions.map(|z| DVector::from_column_slice(&z));
+            tracker.step(&detections, 1.0);
+            if scan < 10 {
+                continue;
+            }
+            let [first, second] = tracker.tracks.as_slice() else {
+                panic!("scan {scan}: {} tracks", tracker.tracks.len());
+            };
+            let pair = [first.id, second.id];
+            assert_eq!(*ids.get_or_insert(pair), pair, "scan {scan}");
+            let clusters = hypotheses_of(&tracker).forest.clusters();
+            let shared = clusters.iter().any(|cluster| {
+                let tracks = cluster.leaves().iter().flat_map(Leaf::tracks);
+                let held: HashSet<_> = tracks.map(|(_, state)| state.track.id).collect();
+                pair.iter().all(|id| held.contains(id))
+            });
+            if shared {
+                together.push(scan);
+            }
+        }
+        println!("in one cluster after scans {together:?}");
+        assert!(together.contains(&20));
+        assert!(together.first() > Some(&14) && together.last() < Some(&30));
+    }
+
     /// The statistics cover all clusters, committed scans and open ones, and
     /// so does a reset.
     #[test]
