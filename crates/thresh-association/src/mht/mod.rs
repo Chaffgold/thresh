@@ -6,6 +6,7 @@
 //! likelihood, update and birth.
 
 mod kbest;
+mod scan;
 mod tree;
 
 pub use tree::{

@@ -10,8 +10,8 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
 
 ## 2. Share the scan code
 
-- [ ] 2.1 Move `ScanWork` and its helpers from `mht/tree.rs` to `mht/scan.rs`, so that one scan serves several lists and one list advances with a subset of the detections. Add `score` to `TrackRecord`. `MhtTree` keeps its public behaviour. **Verify:** `cargo test -p thresh-association` passes, and `git diff develop -- crates/thresh-association/tests/mht_conformance.rs crates/thresh-association/src/mht/kbest` prints nothing. Existing unit tests of `tree.rs` are not edited, except where a moved private name forces it.
-- [ ] 2.2 Add a unit test that, after every scan, the score of a hypothesis equals its parent's score plus the terms in its newest record. **Verify:** `cargo test -p thresh-association --lib mht::` passes.
+- [x] 2.1 Move `ScanWork` and its helpers from `mht/tree.rs` to `mht/scan.rs`, so that one scan serves several lists and one list advances with a subset of the detections. Add `score` to `TrackRecord`. `MhtTree` keeps its public behaviour. **Verify:** `cargo test -p thresh-association` passes, and `git diff develop -- crates/thresh-association/tests/mht_conformance.rs crates/thresh-association/src/mht/kbest` prints nothing. Existing unit tests of `tree.rs` are not edited, except where a moved private name forces it.
+- [x] 2.2 Add a unit test that, after every scan, the score of a hypothesis equals its parent's score plus the terms in its newest record. **Verify:** `cargo test -p thresh-association --lib mht::` passes.
 
 ## 3. The clustered tree
 
