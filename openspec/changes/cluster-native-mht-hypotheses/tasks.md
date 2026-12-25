@@ -6,7 +6,7 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
 
 ## 1. Extend the exhaustive reference
 
-- [ ] 1.1 Add the fixtures C7 (two separate groups), C8 (meeting groups) and C9 (joining birth) to `crates/thresh-association/tests/support/mht_fixtures.rs`, with the values of the spec scenarios. In `tests/mht_reference.rs`, assert the hypothesis counts of the spec's table and the final best scores of design Decision 8 without pruning and at N = 1 and N = 2, on both enumeration orders. For C7, assert that the maximum score is the sum of C2's and C3's. Add the tests to the manifest. **Verify:** `cargo test -p thresh-association --test mht_reference` passes in under 30 s in a debug build, and the gate passes.
+- [x] 1.1 Add the fixtures C7 (two separate groups), C8 (meeting groups) and C9 (joining birth) to `crates/thresh-association/tests/support/mht_fixtures.rs`, with the values of the spec scenarios. In `tests/mht_reference.rs`, assert the hypothesis counts of the spec's table and the final best scores of design Decision 8 without pruning and at N = 1 and N = 2, on both enumeration orders. For C7, assert that the maximum score is the sum of C2's and C3's. Add the tests to the manifest. **Verify:** `cargo test -p thresh-association --test mht_reference` passes in under 30 s in a debug build, and the gate passes.
 
 ## 2. Share the scan code
 
