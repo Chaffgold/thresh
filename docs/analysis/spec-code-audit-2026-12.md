@@ -19,8 +19,8 @@ pass. The rest are single-pass findings and should be confirmed before acting.
 
 ## Likely code defects
 
-Status at `develop` `ad8dddf`: the synthetic ADS-B, SBS timestamp and UAV track
-head rows have fixes proposed in #179; the other rows are open.
+Status at `develop` `0c791fb`: the synthetic ADS-B, SBS timestamp and UAV track
+head rows were fixed by #179; the other rows are open.
 
 | Area | Finding | Evidence |
 |---|---|---|
