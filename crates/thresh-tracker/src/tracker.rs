@@ -289,7 +289,10 @@ pub enum AssociationStrategy {
     /// [`MultiObjectTracker::measurement_noise`] are public fields and are not
     /// checked again. A NaN or negative gate, or a NaN noise, that is set
     /// later makes every assignment infeasible without an error: the tracks
-    /// coast until they are deleted, and none starts.
+    /// coast until they are deleted, and no new track gets past its first
+    /// detection. With a birth density above the clutter density, each
+    /// detection is still reported as a tentative track with one hit, for
+    /// one scan.
     Mht {
         /// Number of scans for which a decision stays open. At least 1.
         /// With 1, a track starts only at a far lower clutter density: see
@@ -389,6 +392,12 @@ pub struct MultiObjectTracker {
     next_imm_key: usize,
     /// The hypothesis tree of an MHT tracker, from which `tracks` is
     /// rebuilt after every scan. `None` under the other strategies.
+    ///
+    /// The tree shares track states between hypotheses through `Rc`. No
+    /// public API may hand out one of those `Rc`s, or a `Leaf` or a
+    /// `ScanRecord` that holds some: `StreamingTracker` moves the tracker to
+    /// another thread, which is sound only while every owner of them is
+    /// inside the tracker and moves with it.
     hypotheses: Option<Hypotheses>,
     /// Accumulated NIS diagnostics from the single-model KF update path
     /// (`eval-consistency-metrics` design Decision 5). Private: read via
@@ -660,6 +669,16 @@ impl MultiObjectTracker {
     /// own tracks, and [`Self::tracks`] becomes the tracks of the best one.
     /// A detection with a component that is not finite can then only be a
     /// false alarm.
+    ///
+    /// # Panics
+    ///
+    /// Panics, under every strategy, if a detection does not have one
+    /// component for each row of [`Self::observation_matrix`]: 3 with the
+    /// constructors of this type. The panic comes when the detection is
+    /// compared with a track, so a first scan of such detections still
+    /// returns, and the next one panics. [`Self::step_classed`] takes
+    /// detections of other lengths: it uses the leading position of a longer
+    /// one and skips a shorter one.
     pub fn step(&mut self, detections: &[DVector<f64>], dt: f64) {
         if self.hypotheses.is_some() {
             // The tree's detections name the class of the track they start.
