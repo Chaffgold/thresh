@@ -30,6 +30,9 @@ use super::tree::{
 /// Children kept of one list, best first, and the scan that the list commits.
 pub(super) type Advanced<S> = (Vec<Leaf<S>>, Option<Rc<ScanRecord<S>>>);
 
+/// A current track of a hypothesis.
+type Track<S> = (TrackKey, Rc<S>);
+
 /// A state produced by the current scan.
 struct Outcome<S> {
     state: Rc<S>,
@@ -48,7 +51,7 @@ impl<S> Outcome<S> {
     }
 
     /// The track as it enters the next scan, unless it retired.
-    fn survivor(&self, key: TrackKey) -> Option<(TrackKey, Rc<S>)> {
+    fn survivor(&self, key: TrackKey) -> Option<Track<S>> {
         (!self.retired).then(|| (key, Rc::clone(&self.state)))
     }
 }
@@ -157,7 +160,7 @@ impl<'a, M: TrackModel> ScanWork<'a, M> {
         let committed_scans = usize::from(committed.is_some());
         let children = kept.iter().map(|child| {
             let (parent, predictions) = (&leaves[child.parent], &predictions[child.parent]);
-            let (tracks, record) = self.follow(parent, predictions, child, subset);
+            let (tracks, record) = self.follow(&parent.tracks, predictions, child, subset);
             let mut window = parent.window[committed_scans..].to_vec();
             window.push(Rc::new(record));
             Leaf {
@@ -263,15 +266,16 @@ impl<'a, M: TrackModel> ScanWork<'a, M> {
     }
 
     /// Computes the tracks of a kept child and the record of what it decided.
+    /// `parents` holds the tracks of its parent.
     fn follow(
         &mut self,
-        parent: &Leaf<M::State>,
+        parents: &[Track<M::State>],
         predictions: &[usize],
         child: &Child,
         subset: &[usize],
-    ) -> (Vec<(TrackKey, Rc<M::State>)>, ScanRecord<M::State>) {
+    ) -> (Vec<Track<M::State>>, ScanRecord<M::State>) {
         let scan = self.scan;
-        let mut events = vec![TrackEvent::Missed; parent.tracks.len()];
+        let mut events = vec![TrackEvent::Missed; parents.len()];
         let mut unassigned = Vec::new();
         let mut born = Vec::new();
         for (&detection, &choice) in subset.iter().zip(&child.choices) {
@@ -289,7 +293,7 @@ impl<'a, M: TrackModel> ScanWork<'a, M> {
 
         let mut tracks = Vec::with_capacity(events.len() + born.len());
         let mut records = Vec::with_capacity(events.len());
-        for ((&(key, _), &prediction), event) in parent.tracks.iter().zip(predictions).zip(events) {
+        for ((&(key, _), &prediction), event) in parents.iter().zip(predictions).zip(events) {
             let outcome = self.outcome(prediction, event);
             tracks.extend(outcome.survivor(key));
             records.push(TrackRecord {

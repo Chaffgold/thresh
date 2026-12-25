@@ -1046,6 +1046,8 @@ mod tests {
         };
         let (miss, birth) = (0.1_f64.ln(), (0.02_f64 / 0.05).ln());
         let mut tree = tree(config, model.priors(&[(0.0, 1.0)]));
+        // Births, and hypotheses in which a track retired.
+        let mut seen = (0, 0);
         for scan in [&[0.2, 5.0][..], &[], &[5.2], &[5.0]] {
             let parents: HashMap<Vec<_>, f64> = tree
                 .leaves()
@@ -1060,6 +1062,8 @@ mod tests {
                     matches!(label.1, DetectionLabel::NewTrack(_))
                 };
                 let births = newest.unassigned.iter().filter(new_track).count();
+                seen.0 += births;
+                seen.1 += usize::from(leaf.tracks().len() < newest.tracks.len() + births);
                 let terms: f64 = newest.tracks.iter().map(|track| track.score).sum();
                 assert_near(
                     leaf.score(),
@@ -1071,7 +1075,7 @@ mod tests {
                 }
             }
         }
-        assert!(tree.leaves().len() > 50, "the case must branch");
+        assert!(seen.0 > 0 && seen.1 > 0, "the case must occur: {seen:?}");
     }
 
     /// `mht-tracking` scenario "The hypothesis limit covers every first-scan birth".
