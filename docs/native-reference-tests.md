@@ -10,10 +10,11 @@ exact-name gate.
 |---|---|---|---|
 | `thresh-association` | `mht_reference` | 44 | `mht-tracking` "Exhaustive reference verification": a std-only exhaustive enumerator of global association hypotheses (scalar fixtures C1–C6 and a planar crossing fixture with constant-velocity states), checked against a second enumeration order and hand-derived anchors. It also replays the "N-scan pruning" rule over both enumerations and pins the kept counts and final best scores, and for C1–C6 the committed decisions. It asserts no native output. |
 | `thresh-association` | `mht_conformance` | 16 | `mht-tracking` "Native conformance with the exhaustive reference" (requirement of the change `rebuild-native-mht-hypothesis-history`): the native `MhtTree`, run with a track model of its own, compared with `mht_reference`'s enumeration after every scan. It compares kept histories, cumulative scores, best history and committed decisions for every fixture without pruning, for C1–C5 at N = 1 and 2, and for C6 and the crossing fixture at N = 1, 2 and 3. It also covers k-best pruning against full enumeration, history-dependent scores, a change of units, repeated runs and the identity of a withdrawn birth. |
+| `thresh-tracker` | `mht_tracker` | 14 | The tracker under `AssociationStrategy::Mht`, through its public API: the tracker scenarios of `mht-tracking` (track initiation in and out of clutter, a window too short to start a track, a birth withdrawn and restored, a deleted track restored by a rival hypothesis, repeated runs) and of `track-management` (reported births, identity through a gap), with class heads, a 7-D ballistic track through the reentry model, a moving platform and deletion. It compares with no reference: the expected values are those of the scenarios. Two tests (`characterisation_*`) are not requirements: ten simultaneous targets, and crossing targets in clutter against Hungarian association. |
 | `thresh-filter` | `imm_reference` | 85 | `imm-estimation`: exact-rational and given-likelihood cases, an independent nalgebra-only oracle (mixing, carried components, exclusion, posterior, floor, prediction and coasting, numerical failures), native conformance on configurations that depend on no unspecified policy, native property tests of the preset turn modes, and configuration validation. |
 | `thresh-filter` | `imm_current_policy` | 7 | Current-policy characterisation (`current_policy_*`) of policies `imm-estimation` leaves unspecified: the transition matrix's elapsed-time dependence, shared components, low-speed CTRV and the `cv_ctrv` turn response. Not cited as verification. |
 | `thresh-filter` | `imm_maneuvering_criterion` | 20 | Current-policy characterisation: the preregistered maneuvering criterion, run with its values unchanged, with its measured verdicts pinned (`current_policy_maneuvering_*`) and its harness self-tested (`harness_*`). Not a requirement. |
-| **Total** | | **172** | |
+| **Total** | | **186** | |
 
 The references share no code with the production code they check: each oracle
 source, including every file of the MHT support module, is scanned by an
@@ -21,13 +22,15 @@ source, including every file of the MHT support module, is scanned by an
 a second test rejects inline paths to the package's other dependencies and code
 included from elsewhere, and a third compares the list of scanned files with the
 directory.
-Neither reference certifies native MHT conformance by itself; see the
-`mht-tracking` scenario "Reference evidence is not native conformance".
+By itself, `mht_reference` certifies only its own enumeration; see the
+`mht-tracking` scenario "Reference evidence is not native conformance". Native
+MHT is verified by the two targets that assert native output:
 
-For native MHT, `mht_conformance` supplies that evidence, and only for the
-generic tree `thresh_association::mht::MhtTree`. **The tracker does not use this
-tree yet:** `AssociationStrategy::Mht` still runs the old code, which no
-reference verifies.
+- `mht_conformance` compares the generic tree `thresh_association::mht::MhtTree`
+  with that enumeration after every scan.
+- `mht_tracker` checks the tracker, which runs that tree under
+  `AssociationStrategy::Mht` with its own track model, against the tracker
+  scenarios of the specs. No reference enumerates the tracker's scenes.
 
 ## The gate
 
@@ -151,3 +154,40 @@ Each item of the three coverage requirements maps to protected tests in
 | "Native property tests of the library's turn modes" | vertical-translation invariance and each turn mode's own vertical moments | `native_preset_turn_modes_report_own_altitude`, `native_vertical_translation_invariance_cv_ctrv`, `native_vertical_translation_invariance_cv_ca_ctrv_ct`, `native_presets_keep_parameters_and_mode_order` |
 | "Native property tests of the library's turn modes" | the clause of "Carried components of speed-and-heading modes" | `native_ctrv_uncorrelated_turn_rate_kept_by_interaction_and_update` |
 | "Native property tests of the library's turn modes" | the fixed initial values at construction, never re-created later | `native_construction_is_the_only_reset` |
+
+## Run record: `rebuild-native-mht-hypothesis-history` (2026-12-24)
+
+The native lane was run locally on macOS in CI's environment:
+`RUSTFLAGS=-Dwarnings`, `PYO3_NO_PYTHON=1` and Python discovery disabled. It is
+the first record in which the tracker runs `thresh_association::mht::MhtTree`
+under `AssociationStrategy::Mht` and the old hypothesis tree no longer exists.
+
+- The PyO3 dependency check found nothing, and `cargo build --locked
+  --workspace --exclude thresh-py --no-default-features` passed.
+- `cargo test --locked --workspace --exclude thresh-py --no-default-features`
+  passed: 1355 passed, 0 failed, 1 ignored. The ignored test is a `thresh-viz`
+  doctest, outside the protected targets.
+- The checker's self-test passed with 19 cases, and the gate passed with 186
+  required tests across 6 targets and none ignored (44 + 16 + 14 + 85 + 7 + 20,
+  equal to the manifest's counts).
+- Marking one `mht_tracker` test `#[ignore]` made the gate fail
+  (`13 passed; 0 failed; 1 ignored`). The change was reverted.
+
+Largest difference between a native cumulative score and the reference's, over
+the 23 runs of `mht_conformance` that compare every scan (seven fixtures, each
+without pruning and at its N-scan depths): 1.1e-14, on the crossing fixture.
+The tolerance is `atol = 1e-10` plus `rtol = 1e-9`. To reproduce:
+
+```sh
+cargo test -p thresh-association --test mht_conformance -- --nocapture
+```
+
+`mht_tracker` compares with no reference, so it has no residual. Its two
+`characterisation_*` tests print what they measured (`-- --nocapture`): ten
+targets 200 m apart were all confirmed at scan 14, 5 of ten targets 20 m apart
+were confirmed after 40 scans, and in the crossing scene MHT kept both IDs in 6
+of 10 seeds and Hungarian association in none with 9 false alarms per scan, and
+in 7 and 3 with 1 per scan.
+
+This is local verification, not a claim that a GitHub PR or remote CI has
+completed.

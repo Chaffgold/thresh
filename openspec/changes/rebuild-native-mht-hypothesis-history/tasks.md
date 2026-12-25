@@ -1,6 +1,6 @@
 # Tasks
 
-Groups 1–5 are **PR 2a**. Groups 6–10 are **PR 2b**. Every group leaves the workspace building and its tests passing. Paths are relative to the repository root. Run Cargo commands with `RUSTFLAGS=-Dwarnings`, as CI does. "The gate" means `PYO3_NO_PYTHON=1 bash scripts/check-native-reference-tests.sh`.
+Groups 1–5 are **PR 2a**. Groups 6–10 are **PR 2b**. Group 11 was added later and is the **speed-up PR**, which comes between the two. With the archive PR that makes four pull requests. Every group leaves the workspace building and its tests passing. Paths are relative to the repository root. Run Cargo commands with `RUSTFLAGS=-Dwarnings`, as CI does. "The gate" means `PYO3_NO_PYTHON=1 bash scripts/check-native-reference-tests.sh`.
 
 New functions stay at a cognitive complexity of 15 or less, using the phase-helper rule in `CLAUDE.md`.
 
@@ -63,38 +63,38 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
   - `openspec validate --all --strict --no-interactive`
   - `git diff --stat develop -- crates/thresh-tracker Cargo.lock` prints nothing
 
-**PR 2a ends here. Merge it before starting group 6. Do not archive the change.**
+**PR 2a ends here. Merge it, and then the speed-up PR of group 11, before starting group 6. Do not archive the change.**
 
 ## 6. PR 2b: prepare the tracker without changing behaviour
 
-- [ ] 6.1 Start from `develop` with 2a merged, and with #179 merged or its state recorded. Extract the bodies of single-model prediction, the Kalman update, the padded observation matrix and birth initialisation into free functions that both paths can call. **Verify:** `cargo test -p thresh-tracker` passes with no edited test, `cargo test -p thresh-data benchmark --release` passes with no edited expected value, and the benchmark CLI prints identical metrics before and after the extraction for every scenario below. Record both outputs in the PR:
+- [x] 6.1 Start from `develop` with 2a merged, and with #179 merged or its state recorded. Extract the bodies of single-model prediction, the Kalman update, the padded observation matrix and birth initialisation into free functions that both paths can call. **Verify:** `cargo test -p thresh-tracker` passes with no edited test, `cargo test -p thresh-data benchmark --release` passes with no edited expected value, and the benchmark CLI prints identical metrics before and after the extraction for every scenario below. Record both outputs in the PR:
   - `cargo build -p thresh-data --bin thresh-data`, then `./target/debug/thresh-data run <file>` for each `crates/thresh-data/scenarios/synth-*.toml` and `ballistic-*.toml`
   - `cargo build -p thresh-data --features orbital --bin thresh-data`, then the same for each `orbital-*.toml`
 
 ## 7. PR 2b: switch MHT to the new tree
 
-- [ ] 7.1 Add the private module `crates/thresh-tracker/src/mht.rs` with the tracker's `TrackModel`: Cholesky-based innovation, births with measurement-noise covariance on measured components, lifecycle through `update_lifecycle`, retirement on Deleted, `history` cleared in tree states, and the NIS value of the last counted update in the state. The module has no caller until 7.3, so declare it with a commented `#[allow(dead_code)]`. **Verify:** `cargo clippy -p thresh-tracker --all-targets -- -D warnings` passes, and `cargo test -p thresh-tracker --lib mht::` passes unit tests for:
+- [x] 7.1 Add the private module `crates/thresh-tracker/src/mht.rs` with the tracker's `TrackModel`: Cholesky-based innovation, births with measurement-noise covariance on measured components, lifecycle through `update_lifecycle`, retirement on Deleted, `history` cleared in tree states, and the NIS value of the last counted update in the state. The module has no caller until 7.3, so declare it with a commented `#[allow(dead_code)]`. **Verify:** `cargo clippy -p thresh-tracker --all-targets -- -D warnings` passes, and `cargo test -p thresh-tracker --lib mht::` passes unit tests for:
   - birth covariance under MHT for the Unknown, Ballistic (7-D) and Orbital heads, and unchanged Hungarian births;
   - a non-finite detection giving no birth and no assignment;
   - an innovation covariance that is not positive definite being infeasible, without a panic.
-- [ ] 7.2 Change the public API:
+- [x] 7.2 Change the public API:
   - add `birth_density` to `AssociationStrategy::Mht`;
   - add `AssociationStrategy::validate()` and the documented panic in `new_cv_position_with_strategy`;
   - in that constructor, check the gate and the measurement noise when the strategy is MHT (design Decision 9). Hungarian and JPDA construction does not change;
   - make `association_strategy` private, with a getter.
 
   **Verify:** unit tests reject each invalid parameter by name, including a NaN gate, a negative gate, and a noise of 0 or NaN. An infinite gate is accepted, and a Hungarian tracker still accepts every one of those values. A `compile_fail` doctest shows that the field cannot be assigned. A test shows that an IMM tracker reports Hungarian. `cargo test -p thresh-tracker --doc` passes.
-- [ ] 7.3 Branch `step` and `step_classed` to the MHT path before prediction. Publish `tracks` from the best leaf, sorted by ID. Keep published history per ID and drop it when no leaf holds the ID. Remove `step_mht`, `build_mht_likelihoods`, the `HypothesisTree::new(100, 3)` fallback and the `#[allow(dead_code)]` of 7.1. **Verify:** `grep -n "allow(dead_code)" crates/thresh-tracker/src/lib.rs crates/thresh-tracker/src/mht.rs` and `grep -n "HypothesisTree\|build_mht_likelihoods" -r crates/thresh-tracker` print nothing, and `cargo test -p thresh-tracker` passes with `mht_dense_clutter_maintains_track` replaced in the same commit by 8.1's clutter test.
-- [ ] 7.4 Route `reclassify`, `nis_stats` and `reset_nis_stats` through the tree (design Decision 8). **Verify:** `cargo test -p thresh-tracker --lib mht::` passes tests that:
+- [x] 7.3 Branch `step` and `step_classed` to the MHT path before prediction. Publish `tracks` from the best leaf, sorted by ID. Keep published history per ID and drop it when no leaf holds the ID. Remove `step_mht`, `build_mht_likelihoods`, the `HypothesisTree::new(100, 3)` fallback and the `#[allow(dead_code)]` of 7.1. **Verify:** `grep -n "allow(dead_code)" crates/thresh-tracker/src/lib.rs crates/thresh-tracker/src/mht.rs` and `grep -n "HypothesisTree\|build_mht_likelihoods" -r crates/thresh-tracker` print nothing, and `cargo test -p thresh-tracker` passes with `mht_dense_clutter_maintains_track` replaced in the same commit by 8.1's clutter test.
+- [x] 7.4 Route `reclassify`, `nis_stats` and `reset_nis_stats` through the tree (design Decision 8). **Verify:** `cargo test -p thresh-tracker --lib mht::` passes tests that:
   - reclassify a track from 6-D to 7-D and then force a change of best hypothesis;
   - count 17 NIS samples on the clean target;
   - on the clean target with λ_FA = 5e-6, λ_B = 5e-7 and N = 5, report no track before scan 5, 2 samples after scan 5 and 17 after scan 20. Counting only the best hypothesis's newest update at each scan gives 16, so this is the test that catches that mistake;
   - count only later updates after a reset.
-- [ ] 7.5 Delete `crates/thresh-association/src/mht/legacy.rs` with its 9 tests and re-exports. **Verify:** `grep -rn "HypothesisTree" crates` prints nothing, and `cargo test --workspace --exclude thresh-py` passes.
+- [x] 7.5 Delete `crates/thresh-association/src/mht/legacy.rs` with its 9 tests and re-exports. **Verify:** `grep -rn "HypothesisTree" crates` prints nothing, and `cargo test --workspace --exclude thresh-py` passes.
 
 ## 8. PR 2b: tracker acceptance tests
 
-- [ ] 8.1 Add the target `crates/thresh-tracker/tests/mht_tracker.rs` with fixed seeds and these tests:
+- [x] 8.1 Add the target `crates/thresh-tracker/tests/mht_tracker.rs` with fixed seeds and these tests:
   - **clean target:** no track after scans 1 and 2. After scan 3, one confirmed track with 3 hits and age 2. One ID ever, and 20 hits at the end. This is the test for "Hit counts follow the reported history";
   - **withdrawn and restored:** λ_FA = 1e-8, λ_B = 2e-8, N = 3, k = 50, detections at scans 1, 3 and 4. Check the `TrackId`, `total_hits`, `age` and lifecycle after each scan: one tentative track, none, the same ID with 2 hits, then confirmed with 3 hits;
   - **deleted and restored:** the scene of "A deleted track is restored by a rival hypothesis": absent after scan 13, and back after scan 14, confirmed, with its original ID and 10 hits. The two hypotheses are 0.3 nats apart at scan 13, so confirm the scan numbers on the real implementation;
@@ -108,17 +108,19 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
   - **empty first scan, and several births in one scan.**
 
   Write the clean-target and clutter tests after 7.2 and before 7.3, and confirm that both fail against the old path. **Verify:** `cargo test -p thresh-tracker --test mht_tracker` passes in under 30 s in a debug build, and the PR records the two failures on the old path.
-- [ ] 8.2 Add two characterisation tests to that target, named `characterisation_*` and documented as not being requirements:
+
+  Note on the clean target: the test asserts age 3 after scan 3, not 2. A track has age 1 at its birth (`Track::new`) under every strategy, and the track of scan 3 was born at scan 1.
+- [x] 8.2 Add two characterisation tests to that target, named `characterisation_*` and documented as not being requirements:
   - ten simultaneous targets of class Unknown, 200 m apart with a common velocity: 5 m noise, no clutter, λ_FA = 1e-6 and λ_B = 1e-7 per m³, N = 3, k = 50, 40 scans, fixed seed. Record the scan at which all are confirmed, and assert only that all ten are tracked at the end. Also record the result at 20 m spacing, without an assertion: 4 to 6 of 10 were confirmed in the review runs;
   - crossing targets in clutter over at least 10 seeds: MHT keeps both IDs in at least as many runs as Hungarian.
 
   **Verify:** the same command passes within the same 30 s. If either test fails, report the measured values to the maintainer instead of loosening the assertion.
-- [ ] 8.3 Protect the target in the manifest, `REQUIRED_TARGETS`, `valid_manifest_body` and `docs/native-reference-tests.md`. **Verify:** the self-test and the gate pass.
-- [ ] 8.4 Add an MHT case (10 targets, 10 clutter detections, k = 100, N = 3) to `crates/thresh-tracker/benches/tracker_step.rs`. **Verify:** `cargo bench -p thresh-tracker --bench tracker_step -- mht` runs, and the median is at most 10 ms per scan on the machine recorded in the PR. If it is not, report before merging.
+- [x] 8.3 Protect the target in the manifest, `REQUIRED_TARGETS`, `valid_manifest_body` and `docs/native-reference-tests.md`. **Verify:** the self-test and the gate pass.
+- [x] 8.4 Add an MHT case (10 targets, 10 clutter detections, k = 100, N = 3) to `crates/thresh-tracker/benches/tracker_step.rs`. **Verify:** `cargo bench -p thresh-tracker --bench tracker_step -- mht` runs, and the median is at most 10 ms per scan on the machine recorded in the PR. If it is not, report before merging.
 
 ## 9. PR 2b: documentation
 
-- [ ] 9.1 Replace the "Warning: not yet a working MHT" rustdoc on `AssociationStrategy::Mht` with usage documentation that covers every item of this list:
+- [x] 9.1 Replace the "Warning: not yet a working MHT" rustdoc on `AssociationStrategy::Mht` with usage documentation that covers every item of this list:
   - density units, and suggested starting values: the real clutter density, and a birth density of 0.01 to 0.1 of it;
   - the score condition for starting a track, and the N = 1 example that never starts one;
   - the smallest `k_best` for a given number of detections per scan;
@@ -130,30 +132,52 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
   - `gate_threshold` and `measurement_noise` not being checked again after construction.
 
   Document `tracks` as a view under MHT: edits to it are lost at the next scan, and `reclassify` is the supported edit. Update the NIS and strategy docs that mention MHT. **Verify:** `grep -rn "not yet a working\|rebuild is planned" crates` prints nothing, `RUSTDOCFLAGS=-Dwarnings cargo doc --workspace --no-deps` passes, and the PR description quotes the rustdoc sentence for each list item.
-- [ ] 9.2 Update `CHANGELOG.md` under `[Unreleased]`: the breaking changes with the migration table of `design.md`, the old and new test, and the *Amended* and *Corrections* notes about native MHT, which now say that the rebuild resolved them. Also correct the migration text of the bridge-wrapper bullet under *Removed* ("no working replacement yet") and the bullet under *Migration* ("the interim MHT gap"). Do not edit released sections. **Verify:** `git diff develop -- CHANGELOG.md` touches only `[Unreleased]`, every row of the migration table appears, and `grep -n "interim MHT gap\|no working replacement\|not yet a working MHT" CHANGELOG.md` prints nothing.
-- [ ] 9.3 Remove the statements that native MHT has an interim gap. Keep the IMM's remaining gap, the deferred maneuvering-detection requirement, wherever it is mentioned.
+- [x] 9.2 Update `CHANGELOG.md` under `[Unreleased]`: the breaking changes with the migration table of `design.md`, the old and new test, and the *Amended* and *Corrections* notes about native MHT, which now say that the rebuild resolved them. Also correct the migration text of the bridge-wrapper bullet under *Removed* ("no working replacement yet") and the bullet under *Migration* ("the interim MHT gap"). Do not edit released sections. **Verify:** `git diff develop -- CHANGELOG.md` touches only `[Unreleased]`, every row of the migration table appears, and `grep -n "interim MHT gap\|no working replacement\|not yet a working MHT" CHANGELOG.md` prints nothing.
+- [x] 9.3 Remove the statements that native MHT has an interim gap. Keep the IMM's remaining gap, the deferred maneuvering-detection requirement, wherever it is mentioned.
   - **Docs:** `docs/bridge-runtime.md`, `docs/bridge-testing.md` (two places), `docs/bridge-references.md` and `docs/bridge-detections.md`.
   - **Code and CI text:** the crate rustdoc of `crates/thresh-bridge/src/lib.rs`, the message printed by `crates/thresh-bridge/tests/run_boundary_tests.py`, and the comment on the Stone Soup boundary job in `.github/workflows/ci.yml`.
   - **Dated analysis:** append a dated resolution to the correction in `docs/analysis/advanced-methods-integration.md`, item "JPDA/MHT"; do not rewrite it. If #176 has merged, mark the `mht-tracking` entry of `docs/analysis/spec-code-audit-2026-12.md` as resolved.
   - **Reference docs:** update `docs/native-reference-tests.md`, including its sentence that neither reference certifies native MHT, and add a dated run record.
 
   **Verify:** `grep -rn "interim gap\|interim MHT\|not yet a working MHT\|no working replacement\|rebuild-native-mht-hypothesis-history" docs crates .github CHANGELOG.md` prints only lines about the IMM gap, dated history that is followed by its resolution, and past-tense references. List the remaining matches in the PR.
-- [ ] 9.4 Add a dated note to `docs/analysis/advanced-methods-integration.md` at its three mentions of `murty-k-best-assignment` (the summary table, the P1 table and the proposed-changes list). It says that the MHT part is done, that a public reusable k-best API remains, for example for PMBM, and why `hungarian.rs` was not used (design Decision 3). **Verify:** `grep -n "murty-k-best-assignment" docs/analysis/advanced-methods-integration.md` shows the note at each mention.
+
+  Note: #176 had not merged when this was done (2026-12-24), so `docs/analysis/spec-code-audit-2026-12.md` does not exist on this branch. Its `mht-tracking` entry is still to be marked as resolved, in whichever of the two pull requests merges second.
+- [x] 9.4 Add a dated note to `docs/analysis/advanced-methods-integration.md` at its three mentions of `murty-k-best-assignment` (the summary table, the P1 table and the proposed-changes list). It says that the MHT part is done, that a public reusable k-best API remains, for example for PMBM, and why `hungarian.rs` was not used (design Decision 3). **Verify:** `grep -n "murty-k-best-assignment" docs/analysis/advanced-methods-integration.md` shows the note at each mention.
 
 ## 10. PR 2b: integrated verification
 
-- [ ] 10.1 Run the CI lanes locally. **Verify** that each passes:
+- [x] 10.1 Run the CI lanes locally. **Verify** that each passes:
   - the checks of 5.5, except its last item; `git diff develop -- Cargo.lock` prints nothing
   - `PYO3_NO_PYTHON=1 cargo test --locked --workspace --exclude thresh-py --no-default-features`
   - `cargo test -p thresh-tracker --features parallel`, `--features streaming` and `--features learned-imm`
   - `cargo test -p thresh --features training-export`
   - `cargo test -p thresh-data benchmark --release`, with no edited expected value
   - the benchmark CLI runs of 6.1, with every scenario passing its regression check and the same metrics as before 6.1
-- [ ] 10.2 In the PR description, map every scenario of this change's deltas to the test that covers it, including the scenarios restated in MODIFIED blocks ("Expanding hypotheses at a new scan", "Retaining top 50 hypotheses"). Also map the unchanged live scenario "Extracting confirmed tracks". Map "Track identity across hypotheses" to the tracker test **withdrawn and restored** as well as to the tree test of 5.2. **Verify:** no scenario is unmapped except "Multi-sensor corroborated initialization", which is marked as existing and not implemented.
+- [x] 10.2 In the PR description, map every scenario of this change's deltas to the test that covers it, including the scenarios restated in MODIFIED blocks ("Expanding hypotheses at a new scan", "Retaining top 50 hypotheses"). Also map the unchanged live scenario "Extracting confirmed tracks". Map "Track identity across hypotheses" to the tracker test **withdrawn and restored** as well as to the tree test of 5.2. **Verify:** no scenario is unmapped except "Multi-sensor corroborated initialization", which is marked as existing and not implemented.
 - [ ] 10.3 Confirm the SonarCloud gate on the PR. **Verify:** it reports "Passed" with no new `rust:S3776` issue, and the link is in the PR.
-- [ ] 10.4 Repeat 1.2's check that the deltas apply to the current live specs. **Verify:** the trial archive on a temporary copy succeeds, and `openspec validate --all --strict --no-interactive` passes there.
+- [x] 10.4 Repeat 1.2's check that the deltas apply to the current live specs. **Verify:** the trial archive on a temporary copy succeeds, and `openspec validate --all --strict --no-interactive` passes there.
 
 **PR 2b ends here.**
+
+## 11. Speed-up pull request (between 2a and 2b)
+
+Target: a median of at most 10 ms per scan at about 50 detections on the maintainer's machine, and as low as reasonable at 100, with identical results (design Decision 13). Nothing outside `crates/thresh-association`, `CHANGELOG.md` and this change is touched.
+
+- [x] 11.1 Extend `benches/mht.rs` to about 20, 50 and 100 detections per scan. Profile the tree of PR 2a at each size and record the split in design Decision 13. **Verify:** `cargo bench -p thresh-association --bench mht` prints a median for each of the three cases.
+- [x] 11.2 In `mht/kbest.rs`, search over tracks only with implicit private columns, trim the queue to the children still needed, and reject subsets by their score bound before solving them. **Verify:**
+  - `cargo test -p thresh-association --lib mht::` passes, including the unedited tests of `mht/tree.rs`;
+  - `cargo test -p thresh-association --test mht_conformance --test mht_reference` passes, and `git diff --stat 692ca14 -- crates/thresh-association/tests crates/thresh-tracker Cargo.lock` prints nothing.
+- [x] 11.3 Keep the previous ranking as a test-only reference in `mht/kbest/reference.rs`. Compare choices, order and score bits on at least 500 seeded problem sets: detections without tracks, exact ties within and between parents, zero tracks, zero detections, k = 1, k beyond the number of children, near-overflow values and filtered parents. Keep the comparisons with full enumeration and the solution bound `H + k·M`. Also test that the score bound is never below the best score, and that it avoids most solutions. **Verify:** `cargo test -p thresh-association --lib mht::kbest` passes. Then remove the rounding margin temporarily and confirm that a test fails; revert.
+- [x] 11.4 Measure before and after on the same machine and record the medians in design Decision 13. Update "Limits" in the rustdoc of `MhtTree` and the entry under `[Unreleased]` in `CHANGELOG.md`. **Verify:** the medians at about 20 and 50 detections are at most 10 ms.
+- [x] 11.5 Run the checks for this pull request. **Verify** that each passes:
+  - `cargo fmt --all -- --check`
+  - `cargo clippy -p thresh-association --all-targets -- -D warnings`, and the same with `cargo +1.101.0`
+  - `cargo test -p thresh-association`
+  - the gate
+  - `RUSTDOCFLAGS=-Dwarnings cargo doc -p thresh-association --no-deps`
+  - `openspec validate --all --strict --no-interactive`
+
+**The speed-up PR ends here.**
 
 ## Workflow follow-up
 
