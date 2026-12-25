@@ -65,7 +65,7 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
 
 ## 6. Time per scan
 
-- [ ] 6.1 Add the case of design Decision 7 to `crates/thresh-tracker/benches/tracker_step.rs`: 50 Aircraft in a line 400 m apart, 20 false alarms per scan, k = 50, N = 3. It prints the median, the longest scan and the number of confirmed tracks. **Verify:** `cargo bench -p thresh-tracker --bench tracker_step -- mht` prints medians of at most 10 ms for the existing case and at most 20 ms for the new one, and `cargo bench -p thresh-association --bench mht` prints at most 10 ms at about 20 and 50 detections. Record medians, longest scans, machine and load in design Decision 7. If a budget is exceeded, report before going on.
+- [x] 6.1 Add the case of design Decision 7 to `crates/thresh-tracker/benches/tracker_step.rs`: 50 Aircraft in a line 400 m apart, 20 false alarms per scan, k = 50, N = 3. It prints the median, the longest scan and the number of confirmed tracks. **Verify:** `cargo bench -p thresh-tracker --bench tracker_step -- mht` prints medians of at most 10 ms for the existing case and at most 20 ms for the new one, and `cargo bench -p thresh-association --bench mht` prints at most 10 ms at about 20 and 50 detections. Record medians, longest scans, machine and load in design Decision 7. If a budget is exceeded, report before going on.
 
 ## 7. Documentation
 

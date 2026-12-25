@@ -186,6 +186,17 @@ Median per scan in a release build on the maintainer's machine, N = 3:
 | New bench: 50 Aircraft, 400 m, 20 false alarms, k = 50 | 12 ms | 20 ms |
 | `MhtTree` benches with about 20 and 50 detections, k = 100 | 0.6 and 1.1 ms | 10 ms, unchanged |
 
+**Measured with the finished tracker** on an Apple A18 Pro, on battery and with other work running (load averages from 5 to 27 on six cores). Medians of single scans over repeated runs:
+
+| Scene | Medians | Budget |
+|---|---|---|
+| Existing bench | 1.3, 1.5, 1.5, 1.8, 2.2, 2.2, 2.9 ms | met |
+| New bench, all 50 targets confirmed in the median scan | 7.0, 9.8, 11.0, 14.5, 17.1 ms | met |
+| `MhtTree`, about 20, 50 and 100 detections | 1.1, 1.7, 3.2 ms and 1.3, 2.5, 4.0 ms | met |
+
+- The longest single scan in the run with the least disturbance was 3.6 ms for the existing bench and 14.6 ms for the new one. Other runs had outliers of up to 0.7 s (1.3 s for `MhtTree`). The machine entered sleep during several of the runs, so these say nothing about the code.
+- The new bench uses one false-alarm box over the whole line, detections at every scan and ten untimed scans.
+
 - 20 ms leaves room for a loaded machine: medians of the existing bench ranged from 0.7 to 1.6 ms with the load. It is 2% of a one-second scan interval.
 - The budgets are measured with Criterion and recorded. They are not a CI gate, because shared runners are too noisy.
 - Two counts are checked in tests: one prediction per distinct track state per scan over all clusters, and at most H + k·M assignment solutions for a group with H parents and M detections.
