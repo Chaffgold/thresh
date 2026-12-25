@@ -69,7 +69,7 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
 
 ## 7. Documentation
 
-- [ ] 7.1 Measure on the finished tracker, with four seeds, the scenes of the table under "Limits" in the rustdoc of `AssociationStrategy::Mht`, the 50- and 100-target scenes of design "Context", and the `k_best` examples. Update the rustdoc:
+- [x] 7.1 Measure on the finished tracker, with four seeds, the scenes of the table under "Limits" in the rustdoc of `AssociationStrategy::Mht`, the 50- and 100-target scenes of design "Context", and the `k_best` examples. Update the rustdoc:
   - `k_best` limits each group; its minimum is the detections that one group receives in a scan plus one;
   - what links two targets, and that wide gates of young tracks link distant ones;
   - the table with the new values, and that a close group still competes;
