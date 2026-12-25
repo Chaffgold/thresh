@@ -50,7 +50,7 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
   - two runs with merging, splitting and ties give the same clusters in the same order.
 
   **Verify:** the same command passes.
-- [ ] 4.4 Show that the tests can fail. Temporarily leave out the merge of two clusters that share a detection, and separately leave out the link between a birth and its detection. Each defect must fail a test of 4.1 or 4.2. Revert both. Add the new tests to the manifest. **Verify:** the names of the failing tests are recorded for the pull request, `git status` is clean after the commit, and the gate passes.
+- [x] 4.4 Show that the tests can fail. Temporarily leave out the merge of two clusters that share a detection, and separately leave out the link between a birth and its detection. Each defect must fail a test of 4.1 or 4.2. Revert both. Add the new tests to the manifest. **Verify:** the names of the failing tests are recorded for the pull request, `git status` is clean after the commit, and the gate passes.
 
 ## 5. Switch the tracker
 

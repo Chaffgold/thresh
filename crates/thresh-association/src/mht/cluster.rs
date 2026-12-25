@@ -181,12 +181,13 @@ pub(super) fn join_records<S>(scan: usize, records: &[&Rc<ScanRecord<S>>]) -> Sc
 /// distinct set of decisions about it, ranked by the score of its window. A
 /// list that mentions no track and no detection gives nothing.
 pub(super) fn split<S>(leaves: Vec<Leaf<S>>, birth: f64) -> Vec<MhtCluster<S>> {
-    let groups = Groups::linked_by(&leaves);
+    let records = DistinctRecords::of(&leaves);
+    let groups = Groups::linked_by(&records);
     let lists = match groups.count {
         0 => Vec::new(),
         // Nothing to divide, so the records stay shared as they are.
         1 => vec![leaves],
-        _ => project(&leaves, &groups),
+        _ => project(&leaves, &records, &groups),
     };
     let ranked = lists.into_iter().map(|mut leaves| {
         rank_by_window(&mut leaves, birth);
@@ -218,9 +219,9 @@ struct Groups {
 impl Groups {
     /// Every current track has an event or its birth in the newest record, so
     /// the records mention all of them.
-    fn linked_by<S>(leaves: &[Leaf<S>]) -> Self {
+    fn linked_by<S>(records: &DistinctRecords<S>) -> Self {
         let mut links = Links::default();
-        for record in distinct_records(leaves) {
+        for record in &records.records {
             for track in &record.tracks {
                 let node = links.node(track.key);
                 if let TrackEvent::Detected(detection) = track.event {
@@ -278,36 +279,52 @@ impl Links {
     }
 }
 
-/// The records of all windows. Hypotheses share most of them.
-fn distinct_records<S>(leaves: &[Leaf<S>]) -> Vec<&Rc<ScanRecord<S>>> {
-    let mut seen = HashSet::new();
-    let records = leaves.iter().flat_map(Leaf::window);
-    records
-        .filter(|record| seen.insert(Rc::as_ptr(record)))
-        .collect()
+/// The records of all windows, each once. Hypotheses share most of them.
+struct DistinctRecords<S> {
+    /// In the order of first appearance.
+    records: Vec<Rc<ScanRecord<S>>>,
+    /// For each hypothesis, the positions of its records.
+    windows: Vec<Vec<usize>>,
+}
+
+impl<S> DistinctRecords<S> {
+    fn of(leaves: &[Leaf<S>]) -> Self {
+        let mut records = Vec::new();
+        let mut index_of = HashMap::new();
+        let mut index = |record: &Rc<ScanRecord<S>>| {
+            *index_of.entry(Rc::as_ptr(record)).or_insert_with(|| {
+                records.push(Rc::clone(record));
+                records.len() - 1
+            })
+        };
+        let windows = leaves.iter();
+        let windows = windows.map(|leaf| leaf.window.iter().map(&mut index).collect());
+        let windows = windows.collect();
+        Self { records, windows }
+    }
 }
 
 /// One list per group, each with every distinct set of decisions about it.
-fn project<S>(leaves: &[Leaf<S>], groups: &Groups) -> Vec<Vec<Leaf<S>>> {
+fn project<S>(
+    leaves: &[Leaf<S>],
+    records: &DistinctRecords<S>,
+    groups: &Groups,
+) -> Vec<Vec<Leaf<S>>> {
     let mut numbering = Numbering::default();
-    let pieces: HashMap<_, _> = distinct_records(leaves)
-        .into_iter()
-        .map(|record| {
-            let parts = divide(record, groups).into_iter();
-            let pieces: Vec<_> = parts.map(|part| numbering.piece(part)).collect();
-            (Rc::as_ptr(record), pieces)
-        })
+    let distinct = records.records.iter();
+    let pieces: Vec<Vec<Piece<S>>> = distinct
+        .map(|record| divide(record, groups, &mut numbering))
         .collect();
     let list_of = |group: usize| {
         let mut seen = HashSet::new();
-        let parts = leaves.iter().filter_map(|leaf| {
-            let window = leaf.window.iter();
-            let window: Vec<&Piece<S>> = window.map(|r| &pieces[&Rc::as_ptr(r)][group]).collect();
-            let decisions: Vec<usize> = window.iter().map(|piece| piece.decisions).collect();
+        let parts = leaves.iter().zip(&records.windows);
+        let parts = parts.filter_map(|(leaf, window)| {
+            let window = window.iter().map(|&record| &pieces[record][group]);
+            let decisions: Vec<usize> = window.clone().map(|piece| piece.decisions).collect();
             seen.insert(decisions).then(|| Leaf {
                 score: leaf.score,
                 tracks: tracks_in(leaf, group, groups),
-                window: window.iter().map(|p| Rc::clone(&p.record)).collect(),
+                window: window.map(|piece| Rc::clone(&piece.record)).collect(),
             })
         });
         parts.collect()
@@ -324,23 +341,51 @@ fn tracks_in<S>(leaf: &Leaf<S>, group: usize, groups: &Groups) -> Vec<(TrackKey,
 }
 
 /// The part of a record that concerns each group.
-fn divide<S>(record: &ScanRecord<S>, groups: &Groups) -> Vec<ScanRecord<S>> {
+fn divide<S>(
+    record: &Rc<ScanRecord<S>>,
+    groups: &Groups,
+    numbering: &mut Numbering,
+) -> Vec<Piece<S>> {
     let empty = || ScanRecord {
         scan: record.scan,
         tracks: Vec::new(),
         unassigned: Vec::new(),
     };
-    let mut parts: Vec<ScanRecord<S>> = (0..groups.count).map(|_| empty()).collect();
+    let nothing = Piece {
+        record: Rc::new(empty()),
+        decisions: Numbering::NOTHING,
+    };
+    let group_of_detection = |detection| groups.group_of[&node_of(record, detection)];
+    let of_tracks = record
+        .tracks
+        .iter()
+        .map(|track| groups.group_of[&track.key]);
+    let labels = record.unassigned.iter();
+    let of_detections = labels.map(|&(detection, _)| group_of_detection(detection));
+    let mut concerned = of_tracks.chain(of_detections);
+    let Some(first) = concerned.next() else {
+        return vec![nothing; groups.count];
+    };
+    if concerned.all(|group| group == first) {
+        let mut pieces = vec![nothing; groups.count];
+        pieces[first] = numbering.piece(Rc::clone(record));
+        return pieces;
+    }
+
+    let mut parts: Vec<Option<ScanRecord<S>>> = (0..groups.count).map(|_| None).collect();
     for track in &record.tracks {
-        parts[groups.group_of[&track.key]]
-            .tracks
-            .push(track.clone());
+        let part = parts[groups.group_of[&track.key]].get_or_insert_with(empty);
+        part.tracks.push(track.clone());
     }
     for &(detection, label) in &record.unassigned {
-        let group = groups.group_of[&node_of(record, detection)];
-        parts[group].unassigned.push((detection, label));
+        let part = parts[group_of_detection(detection)].get_or_insert_with(empty);
+        part.unassigned.push((detection, label));
     }
-    parts
+    let pieces = parts.into_iter().map(|part| {
+        let piece = part.map(|part| numbering.piece(Rc::new(part)));
+        piece.unwrap_or_else(|| nothing.clone())
+    });
+    pieces.collect()
 }
 
 /// The part of a record that concerns one group.
@@ -348,6 +393,15 @@ struct Piece<S> {
     record: Rc<ScanRecord<S>>,
     /// Equal for pieces with the same decisions.
     decisions: usize,
+}
+
+impl<S> Clone for Piece<S> {
+    fn clone(&self) -> Self {
+        Self {
+            record: Rc::clone(&self.record),
+            ..*self
+        }
+    }
 }
 
 type Decisions = (Vec<(TrackKey, TrackEvent)>, Vec<(usize, DetectionLabel)>);
@@ -362,13 +416,17 @@ struct Numbering {
 }
 
 impl Numbering {
-    fn piece<S>(&mut self, record: ScanRecord<S>) -> Piece<S> {
+    /// The number of no decisions at all.
+    const NOTHING: usize = usize::MAX;
+
+    /// `record` must not be empty.
+    fn piece<S>(&mut self, record: Rc<ScanRecord<S>>) -> Piece<S> {
         let tracks = record.tracks.iter().map(|track| (track.key, track.event));
         let decisions = (tracks.collect(), record.unassigned.clone());
         let next = self.number_of.len();
         Piece {
             decisions: *self.number_of.entry(decisions).or_insert(next),
-            record: Rc::new(record),
+            record,
         }
     }
 }
@@ -748,6 +806,22 @@ mod tests {
         for (leaf, record) in cluster.leaves.iter().zip(&records) {
             assert!(Rc::ptr_eq(&leaf.window[0], record));
         }
+    }
+
+    #[test]
+    fn a_record_about_one_group_is_kept_as_it_is_when_the_list_splits() {
+        let first = record(1, &[], &[0], &[]);
+        let second = record(2, &[], &[0], &[]);
+        let clusters = split(vec![leaf(&[], &[&first, &second])], BIRTH);
+        assert_eq!(
+            summary(&clusters),
+            expected(&[
+                &[(&[], &["z0 alarm", ""], 0.0)],
+                &[(&[], &["", "z0 alarm"], 0.0)],
+            ])
+        );
+        assert!(Rc::ptr_eq(&clusters[0].leaves[0].window[0], &first));
+        assert!(Rc::ptr_eq(&clusters[1].leaves[0].window[1], &second));
     }
 
     #[test]
