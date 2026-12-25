@@ -430,7 +430,9 @@ impl MultiObjectTracker {
     /// - [`AssociationStrategy::validate`] rejects it,
     /// - `gate_threshold` is NaN, zero or negative (infinity is accepted and
     ///   means no gate), or
-    /// - `measurement_noise_sigma` is not finite and positive.
+    /// - `measurement_noise_sigma` is not finite and positive, or its square
+    ///   is not: the tracker works with the variance, which underflows to 0
+    ///   for a noise below about 1.6e-162 and overflows above about 1.3e154.
     ///
     /// The message names the parameter and its value. With the other
     /// strategies no argument is checked.

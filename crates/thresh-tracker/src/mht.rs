@@ -489,6 +489,10 @@ pub(crate) fn validate_parameters(
 /// A NaN or negative gate would make every assignment infeasible, and a NaN
 /// noise would do the same through the innovation covariance: no track and
 /// no error. A noise of 0 would give births a singular covariance.
+///
+/// The tracker works with the square of the noise, the variance. A finite
+/// and positive noise whose square underflows to 0 or overflows to infinity
+/// would have those same effects, so it is refused as well.
 pub(crate) fn validate_gate_and_noise(
     gate_threshold: f64,
     measurement_noise_sigma: f64,
@@ -498,7 +502,15 @@ pub(crate) fn validate_gate_and_noise(
             "gate_threshold must be positive (infinity means no gate), got {gate_threshold}"
         ));
     }
-    require_finite_positive("measurement_noise_sigma", measurement_noise_sigma)
+    require_finite_positive("measurement_noise_sigma", measurement_noise_sigma)?;
+    let variance = measurement_noise_sigma * measurement_noise_sigma;
+    if variance.is_finite() && variance > 0.0 {
+        return Ok(());
+    }
+    Err(format!(
+        "measurement_noise_sigma must have a finite and positive square, got \
+         {measurement_noise_sigma:e}"
+    ))
 }
 
 fn require_finite_positive(name: &str, value: f64) -> Result<(), String> {
@@ -1044,7 +1056,7 @@ mod tests {
             "gate_threshold must be positive (infinity means no gate), got 0",
         ),
     ];
-    const INVALID_NOISE: [(f64, &str); 4] = [
+    const INVALID_NOISE: [(f64, &str); 6] = [
         (
             0.0,
             "measurement_noise_sigma must be finite and positive, got 0",
@@ -1060,6 +1072,15 @@ mod tests {
         (
             f64::INFINITY,
             "measurement_noise_sigma must be finite and positive, got inf",
+        ),
+        // Finite and positive, but the variance is 0 or infinite.
+        (
+            1e-170,
+            "measurement_noise_sigma must have a finite and positive square, got 1e-170",
+        ),
+        (
+            1e160,
+            "measurement_noise_sigma must have a finite and positive square, got 1e160",
         ),
     ];
 
@@ -1128,6 +1149,15 @@ mod tests {
             AssociationStrategy::Mht { .. }
         ));
         assert_eq!(tracker.gate_threshold, f64::INFINITY);
+    }
+
+    /// The noise is judged by its variance, not by a limit on its own value:
+    /// the smallest and largest noise whose squares are still numbers pass.
+    #[test]
+    fn noise_with_a_finite_positive_variance_is_accepted() {
+        for noise_sigma in [1e-150, 1e150] {
+            assert_eq!(validate_gate_and_noise(50.0, noise_sigma), Ok(()));
+        }
     }
 
     /// The gate and noise checks belong to MHT alone: Hungarian and JPDA

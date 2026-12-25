@@ -236,6 +236,7 @@ Largest λ_FA per m³ that satisfies it for P_D = 0.9 and λ_B = 0.1 λ_FA, with
 - The gate and the measurement noise are constructor arguments, so `validate()` cannot see them. The constructor checks both, only when the strategy is MHT, so Hungarian and JPDA do not change:
   - **Gate:** must be positive; infinity means "no gate". A NaN or negative gate makes every assignment infeasible and gives no track and no error.
   - **Measurement noise:** must be finite and positive. NaN has the same silent effect. Zero is refused because it gives births a singular covariance.
+    - *Added on the 2b implementation (2026-12-24):* the square of the noise must be finite and positive as well. The tracker works with the variance, and a noise of 1e-170 or 1e160 passed the check above although its variance is 0 or infinite: the first gave tracks a singular covariance, the second tracks that were never updated.
 - `gate_threshold` and `measurement_noise` stay public fields and are not checked again after construction. The rustdoc says so.
 
 ### 10. Conformance tests
