@@ -2261,6 +2261,22 @@ mod tests {
         assert!((t.state[2] - 5.0).abs() < 1e-9, "y from leading position");
     }
 
+    /// Regression: the UAV head once declared a 5D state while using the 6D
+    /// CV model, so a UAV-classed track failed on its first prediction.
+    #[test]
+    fn step_classed_tracks_a_uav_across_scans() {
+        let mut tracker = MultiObjectTracker::new_cv_position(1.0, 50.0);
+        for k in 0..4 {
+            let det = DVector::from_column_slice(&[10.0 + f64::from(k), 5.0, 100.0]);
+            tracker.step_classed(&[(det, TargetClass::Uav)], 0.1);
+        }
+        assert_eq!(tracker.tracks.len(), 1);
+        let track = &tracker.tracks[0];
+        assert_eq!(track.class, TargetClass::Uav);
+        assert_eq!(track.state.len(), 6);
+        assert!((track.state[0] - 13.0).abs() < 1.0);
+    }
+
     #[test]
     fn step_classed_births_with_class_specific_head() {
         let mut tracker = MultiObjectTracker::new_automotive_enu(0.5, 16.0);
