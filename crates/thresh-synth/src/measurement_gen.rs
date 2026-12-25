@@ -1,8 +1,10 @@
 //! Measurement generators for radar, EO/IR, and ADS-B sensors.
 
+use nalgebra::Vector3;
 use rand::Rng;
 use rand_distr::{Distribution, Normal};
 use serde::{Deserialize, Serialize};
+use thresh_core::geodetic::{ecef_to_enu, ecef_to_wgs84, enu_to_ecef, wgs84_to_ecef};
 use thresh_core::measurement::Measurement;
 use thresh_core::propagation::iono_delay::{IonoDelayConfig, iono_range_delay_m};
 use thresh_core::propagation::refraction::{RefractionConfig, apply_refraction};
@@ -391,10 +393,16 @@ pub fn generate_eoir<R: Rng>(
 /// ADS-B message generator configuration.
 #[derive(Debug, Clone)]
 pub struct AdsBConfig {
-    /// Position noise standard deviation (meters).
+    /// Position noise standard deviation (meters), applied per ENU axis.
     pub position_sigma: f64,
     /// Message dropout probability.
     pub dropout_rate: f64,
+    /// Geodetic latitude of the trajectory's local ENU origin (degrees).
+    pub origin_lat_deg: f64,
+    /// Longitude of the trajectory's local ENU origin (degrees).
+    pub origin_lon_deg: f64,
+    /// WGS84 ellipsoid height of the trajectory's local ENU origin (meters).
+    pub origin_alt_m: f64,
 }
 
 impl Default for AdsBConfig {
@@ -402,11 +410,27 @@ impl Default for AdsBConfig {
         Self {
             position_sigma: 5.0,
             dropout_rate: 0.05,
+            origin_lat_deg: 0.0,
+            origin_lon_deg: 0.0,
+            origin_alt_m: 0.0,
         }
     }
 }
 
 /// Generate an ADS-B position report (1 Hz).
+///
+/// The waypoint is in the trajectory's local ENU frame (meters). Noise is
+/// added in that frame, and the noisy position is then converted to WGS84
+/// about the origin in `config`, so the report carries latitude and longitude
+/// in degrees as [`Measurement::AdsB`] documents.
+///
+/// Altitude is the WGS84 ellipsoid height in meters, although
+/// [`Measurement::AdsB`] documents the field as MSL: no geoid model is
+/// applied. A consumer that adds a geoid separation to ADS-B altitude (the
+/// Stone Soup bridge's `geoid_separation_m`) must use 0 for these reports.
+///
+/// Velocity is rotated from the origin's ENU axes into the ENU axes at the
+/// reported position, which is the frame real ADS-B velocity is given in.
 pub fn generate_adsb<R: Rng>(
     waypoint: &Waypoint,
     config: &AdsBConfig,
@@ -421,13 +445,48 @@ pub fn generate_adsb<R: Rng>(
     let py: f64 = std_normal.sample(rng);
     let pz: f64 = std_normal.sample(rng);
 
+    let noisy_enu = Vector3::new(
+        waypoint.position[0] + px * config.position_sigma,
+        waypoint.position[1] + py * config.position_sigma,
+        waypoint.position[2] + pz * config.position_sigma,
+    );
+    let ecef = enu_to_ecef(
+        &noisy_enu,
+        config.origin_lat_deg.to_radians(),
+        config.origin_lon_deg.to_radians(),
+        config.origin_alt_m,
+    );
+    let (lat_rad, lon_rad, alt_m) = ecef_to_wgs84(&ecef);
+    let velocity = rotate_enu_velocity_to_report(&waypoint.velocity, config, lat_rad, lon_rad);
+
     Some(Measurement::AdsB {
-        lat: waypoint.position[0] + px * config.position_sigma,
-        lon: waypoint.position[1] + py * config.position_sigma,
-        alt: waypoint.position[2] + pz * config.position_sigma,
-        velocity: Some(waypoint.velocity),
+        lat: lat_rad.to_degrees(),
+        lon: lon_rad.to_degrees(),
+        alt: alt_m,
+        velocity: Some(velocity),
         time: waypoint.time,
     })
+}
+
+/// Rotate a velocity from the ENU axes at the config's origin into the ENU
+/// axes at the reported position (radians).
+///
+/// The rotation is taken by differencing two positions through ECEF, so the
+/// altitudes cancel and only the two frames' orientations matter.
+fn rotate_enu_velocity_to_report(
+    velocity: &[f64; 3],
+    config: &AdsBConfig,
+    report_lat_rad: f64,
+    report_lon_rad: f64,
+) -> [f64; 3] {
+    let origin_lat = config.origin_lat_deg.to_radians();
+    let origin_lon = config.origin_lon_deg.to_radians();
+    let v_origin = Vector3::new(velocity[0], velocity[1], velocity[2]);
+    let v_ecef = enu_to_ecef(&v_origin, origin_lat, origin_lon, 0.0)
+        - enu_to_ecef(&Vector3::zeros(), origin_lat, origin_lon, 0.0);
+    let report_ecef = wgs84_to_ecef(report_lat_rad, report_lon_rad, 0.0);
+    let v_report = ecef_to_enu(&(report_ecef + v_ecef), report_lat_rad, report_lon_rad, 0.0);
+    [v_report[0], v_report[1], v_report[2]]
 }
 
 #[cfg(test)]
@@ -850,5 +909,145 @@ mod tests {
         assert!(partial.refraction.is_none());
         assert_eq!(partial.station_alt_m.to_bits(), 0.0_f64.to_bits());
         assert_eq!(partial.iono.unwrap().vtec_tecu, 12.0);
+    }
+
+    /// Latitude, longitude and altitude of an ADS-B report, or NaNs for
+    /// anything else (callers assert the variant first).
+    fn adsb_position(report: Option<Measurement>) -> (f64, f64, f64) {
+        match report {
+            Some(Measurement::AdsB { lat, lon, alt, .. }) => (lat, lon, alt),
+            _ => (f64::NAN, f64::NAN, f64::NAN),
+        }
+    }
+
+    /// Velocity of an ADS-B report, or NaNs when there is none.
+    fn adsb_velocity(report: Option<Measurement>) -> [f64; 3] {
+        match report {
+            Some(Measurement::AdsB {
+                velocity: Some(v), ..
+            }) => v,
+            _ => [f64::NAN; 3],
+        }
+    }
+
+    #[test]
+    fn adsb_report_is_dropped_at_full_dropout() {
+        use rand::SeedableRng;
+
+        let config = AdsBConfig {
+            dropout_rate: 1.0,
+            ..AdsBConfig::default()
+        };
+        let waypoint = make_test_trajectory()[0].clone();
+        let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+        assert!(generate_adsb(&waypoint, &config, &mut rng).is_none());
+        assert!(adsb_position(None).0.is_nan());
+        assert!(adsb_velocity(None)[0].is_nan());
+    }
+
+    /// Regression: the generator once wrote local ENU meters into the
+    /// latitude/longitude fields, which are documented as degrees.
+    #[test]
+    fn adsb_report_is_geodetic_about_the_configured_origin() {
+        use rand::SeedableRng;
+        use thresh_core::geodetic::wgs84_to_enu;
+
+        let config = AdsBConfig {
+            position_sigma: 0.0,
+            dropout_rate: 0.0,
+            origin_lat_deg: 40.0,
+            origin_lon_deg: -74.0,
+            origin_alt_m: 10.0,
+        };
+        let waypoint = make_test_trajectory()[0].clone();
+        let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+        let report = generate_adsb(&waypoint, &config, &mut rng);
+        assert!(matches!(report, Some(Measurement::AdsB { .. })));
+        let (lat, lon, alt) = adsb_position(report);
+
+        // 10 km east and 5 km north of (40N, 74W) stays within a fraction of
+        // a degree of the origin, and the altitude is near the 3 km ENU height.
+        assert!((lat - 40.0).abs() < 0.1 && lat > 40.0, "lat {lat}");
+        assert!((lon + 74.0).abs() < 0.2 && lon > -74.0, "lon {lon}");
+        assert!((alt - 3010.0).abs() < 20.0, "alt {alt}");
+
+        // Converting the report back recovers the waypoint's ENU position.
+        let enu = wgs84_to_enu(
+            lat.to_radians(),
+            lon.to_radians(),
+            alt,
+            config.origin_lat_deg.to_radians(),
+            config.origin_lon_deg.to_radians(),
+            config.origin_alt_m,
+        );
+        for (axis, expected) in waypoint.position.iter().enumerate() {
+            assert!(
+                (enu[axis] - expected).abs() < 1e-3,
+                "axis {axis}: {}",
+                enu[axis]
+            );
+        }
+    }
+
+    /// The reported velocity must be in the ENU axes at the reported
+    /// position: it has to match the finite difference of two reports taken
+    /// a short time apart, expressed in the first report's local frame.
+    #[test]
+    fn adsb_velocity_is_in_the_enu_frame_at_the_report() {
+        use rand::SeedableRng;
+        use thresh_core::geodetic::wgs84_to_enu;
+
+        let config = AdsBConfig {
+            position_sigma: 0.0,
+            dropout_rate: 0.0,
+            origin_lat_deg: 70.0,
+            origin_lon_deg: 20.0,
+            origin_alt_m: 0.0,
+        };
+        // 100 km east of the origin, flying 250 m/s along the origin's north.
+        let dt = 0.01;
+        let velocity = [0.0, 250.0, 0.0];
+        let position = [100_000.0, 0.0, 10_000.0];
+        let now = Waypoint {
+            time: 0.0,
+            position,
+            velocity,
+        };
+        let later = Waypoint {
+            time: dt,
+            position: [position[0], position[1] + velocity[1] * dt, position[2]],
+            velocity,
+        };
+
+        let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+        let first = generate_adsb(&now, &config, &mut rng);
+        let reported = adsb_velocity(first.clone());
+        let (lat0, lon0, alt0) = adsb_position(first);
+        let (lat1, lon1, alt1) = adsb_position(generate_adsb(&later, &config, &mut rng));
+        let step = wgs84_to_enu(
+            lat1.to_radians(),
+            lon1.to_radians(),
+            alt1,
+            lat0.to_radians(),
+            lon0.to_radians(),
+            alt0,
+        );
+
+        for axis in 0..3 {
+            let finite_difference = step[axis] / dt;
+            assert!(
+                (reported[axis] - finite_difference).abs() < 1e-3,
+                "axis {axis}: reported {} vs finite difference {finite_difference}",
+                reported[axis]
+            );
+        }
+        // The frames differ by several m/s here, so the test would fail on
+        // an unrotated velocity.
+        assert!(
+            (reported[0] - velocity[0]).abs() > 1.0,
+            "east {}",
+            reported[0]
+        );
+        assert!((reported[1].hypot(reported[0]).hypot(reported[2]) - 250.0).abs() < 1e-9);
     }
 }
