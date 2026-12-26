@@ -258,7 +258,7 @@ Test targets: **conf** is `mht_conformance`, **unit** the unit tests of `thresh-
 
 ## Decisions for the maintainer to confirm
 
-These were taken so that the work could start. Please confirm each in the pull request.
+These were taken so that the work could start. The maintainer confirmed all three on 2026-12-26, before #187 was merged.
 
 ### CD1. `k_best` limits each cluster, not the scene
 
