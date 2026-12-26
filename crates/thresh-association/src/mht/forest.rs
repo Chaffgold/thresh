@@ -411,6 +411,26 @@ mod tests {
 
     // -- storage and cost ---------------------------------------------------
 
+    /// The limit acts on the parents of a merge. Without it, the second scan
+    /// would solve one problem for each of the 9 combinations of the two lists.
+    #[test]
+    fn merged_lists_are_limited_before_the_scan_is_expanded() {
+        const K: usize = 3;
+        let model = Walk::default();
+        let priors = model.priors(&[(0.0, 1.0), (8.0, 1.0)]);
+        let mut forest = forest(pruned(3, K, BASE), priors);
+        forest.step(&model, &[0.1, 0.4, 7.8, 8.2], GATE);
+        assert_eq!(list_lengths(&forest), [K, K]);
+
+        let solved = forest.solver.solutions();
+        // Between the two tracks, inside the gates of both.
+        let detections = [4.0];
+        forest.step(&model, &detections, GATE);
+
+        let solved = forest.solver.solutions() - solved;
+        assert!(solved <= K + K * detections.len(), "{solved} solutions");
+    }
+
     fn current_states(forest: &MhtForest<Scalar>) -> HashSet<*const Scalar> {
         let tracks = all_leaves(forest).flat_map(Leaf::tracks);
         tracks.map(|(_, state)| Rc::as_ptr(state)).collect()
