@@ -8,13 +8,13 @@ exact-name gate.
 
 | Package | Test target | Required tests | What it verifies |
 |---|---|---|---|
-| `thresh-association` | `mht_reference` | 44 | `mht-tracking` "Exhaustive reference verification": a std-only exhaustive enumerator of global association hypotheses (scalar fixtures C1–C6 and a planar crossing fixture with constant-velocity states), checked against a second enumeration order and hand-derived anchors. It also replays the "N-scan pruning" rule over both enumerations and pins the kept counts and final best scores, and for C1–C6 the committed decisions. It asserts no native output. |
-| `thresh-association` | `mht_conformance` | 16 | `mht-tracking` "Native conformance with the exhaustive reference": the native `MhtTree`, run with a track model of its own, compared with `mht_reference`'s enumeration after every scan. It compares kept histories, cumulative scores, best history and committed decisions for every fixture without pruning, for C1–C5 at N = 1 and 2, and for C6 and the crossing fixture at N = 1, 2 and 3. It also covers k-best pruning against full enumeration, history-dependent scores, a change of units, repeated runs and the identity of a withdrawn birth. |
-| `thresh-tracker` | `mht_tracker` | 14 | The tracker under `AssociationStrategy::Mht`, through its public API: the tracker scenarios of `mht-tracking` (track initiation in and out of clutter, a window too short to start a track, a birth withdrawn and restored, a deleted track restored by a rival hypothesis, repeated runs) and of `track-management` (reported births, identity through a gap), with class heads, a 7-D ballistic track through the reentry model, a moving platform and deletion. It compares with no reference: the expected values are those of the scenarios. Two tests (`characterisation_*`) are not requirements: ten simultaneous targets, and crossing targets in clutter against Hungarian association. |
+| `thresh-association` | `mht_reference` | 47 | `mht-tracking` "Exhaustive reference verification": a std-only exhaustive enumerator of global association hypotheses (scalar fixtures C1–C9, of which C7–C9 have groups of targets that stay apart, meet or join, and a planar crossing fixture with constant-velocity states), checked against a second enumeration order and hand-derived anchors. It also replays the "N-scan pruning" rule over both enumerations and pins the kept counts and final best scores, and the committed decisions of the scalar fixtures. It asserts no native output. |
+| `thresh-association` | `mht_conformance` | 31 | `mht-tracking` "Native conformance with the exhaustive reference": the native `MhtTree`, run with a track model of its own, compared with `mht_reference`'s enumeration after every scan. It compares kept histories, cumulative scores, best history and committed decisions for every fixture without pruning, for C1–C5 at N = 1 and 2, and for C6 and the crossing fixture at N = 1, 2 and 3. It also covers k-best pruning against full enumeration, history-dependent scores, a change of units, repeated runs and the identity of a withdrawn birth. The clustered `MhtForest` is compared with the enumeration in the same way for all fixtures, and without a hypothesis limit with `MhtTree` on 600 generated scenes; under a limit, its hypotheses are looked up in the enumeration, and separate groups are compared with runs of each group alone. |
+| `thresh-tracker` | `mht_tracker` | 17 | The tracker under `AssociationStrategy::Mht`, through its public API: the tracker scenarios of `mht-tracking` (track initiation in and out of clutter, a window too short to start a track, a birth withdrawn and restored, a deleted track restored by a rival hypothesis, repeated runs, 50 targets that appear together, 20 targets in clutter) and of `track-management` (reported births, identity through a gap), with class heads, a 7-D ballistic track through the reentry model, a moving platform, two formations that pass each other, and deletion. It compares with no reference: the expected values are those of the scenarios. Two tests (`characterisation_*`) are not requirements: ten simultaneous targets, and crossing targets in clutter against Hungarian association. |
 | `thresh-filter` | `imm_reference` | 85 | `imm-estimation`: exact-rational and given-likelihood cases, an independent nalgebra-only oracle (mixing, carried components, exclusion, posterior, floor, prediction and coasting, numerical failures), native conformance on configurations that depend on no unspecified policy, native property tests of the preset turn modes, and configuration validation. |
 | `thresh-filter` | `imm_current_policy` | 7 | Current-policy characterisation (`current_policy_*`) of policies `imm-estimation` leaves unspecified: the transition matrix's elapsed-time dependence, shared components, low-speed CTRV and the `cv_ctrv` turn response. Not cited as verification. |
 | `thresh-filter` | `imm_maneuvering_criterion` | 20 | Current-policy characterisation: the preregistered maneuvering criterion, run with its values unchanged, with its measured verdicts pinned (`current_policy_maneuvering_*`) and its harness self-tested (`harness_*`). Not a requirement. |
-| **Total** | | **186** | |
+| **Total** | | **207** | |
 
 The references share no code with the production code they check: each oracle
 source, including every file of the MHT support module, is scanned by an
@@ -26,9 +26,9 @@ By itself, `mht_reference` certifies only its own enumeration; see the
 `mht-tracking` scenario "Reference evidence is not native conformance". Native
 MHT is verified by the two targets that assert native output:
 
-- `mht_conformance` compares the generic tree `thresh_association::mht::MhtTree`
-  with that enumeration after every scan.
-- `mht_tracker` checks the tracker, which runs that tree under
+- `mht_conformance` compares the generic types `thresh_association::mht::MhtTree`
+  and `MhtForest` with that enumeration after every scan.
+- `mht_tracker` checks the tracker, which runs `MhtForest` under
   `AssociationStrategy::Mht` with its own track model, against the tracker
   scenarios of the specs. No reference enumerates the tracker's scenes.
 
@@ -188,6 +188,45 @@ targets 200 m apart were all confirmed at scan 14, 5 of ten targets 20 m apart
 were confirmed after 40 scans, and in the crossing scene MHT kept both IDs in 6
 of 10 seeds and Hungarian association in none with 9 false alarms per scan, and
 in 7 and 3 with 1 per scan.
+
+This is local verification, not a claim that a GitHub PR or remote CI has
+completed.
+
+## Run record: `cluster-native-mht-hypotheses` (2026-12-25)
+
+The native lane was run locally on macOS in CI's environment:
+`RUSTFLAGS=-Dwarnings`, `PYO3_NO_PYTHON=1` and Python discovery disabled. It is
+the first record in which the tracker runs `thresh_association::mht::MhtForest`,
+with one hypothesis list for each independent cluster of targets.
+
+- The PyO3 dependency check found nothing.
+- `cargo test --locked --workspace --exclude thresh-py --no-default-features`
+  passed: 1407 passed, 0 failed, 1 ignored. The ignored test is a `thresh-viz`
+  doctest, outside the protected targets.
+- The checker's self-test passed with 19 cases, and the gate passed with 207
+  required tests across 6 targets and none ignored (47 + 31 + 17 + 85 + 7 + 20,
+  equal to the manifest's counts).
+
+Largest score differences, with a tolerance of `atol = 1e-10` plus
+`rtol = 1e-9`:
+
+| Comparison | Runs | Max absolute |
+|---|---|---|
+| `MhtTree` with the enumeration | 23 | 1.1e-14 |
+| `MhtForest` with the enumeration | 32 | 1.1e-14 |
+| `MhtForest` with `MhtTree` | 600 generated scenes, 6,341 scans | 3.6e-14 |
+
+The generated scenes contained 573 merges and 249 splits of clusters. No
+committed decision was tied, so all had to agree. 229 scenes were stopped early,
+once they passed 2,000 hypotheses.
+
+`mht_tracker` printed (`-- --nocapture`), all with seed 42: 50 targets 400 m
+apart were all confirmed at scan 7, and 20 targets among 8 false alarms per scan
+at scan 4. On the tracker with one list, the same two tests failed: 14 of the 50
+targets were confirmed after 40 scans, and the 20 only at scan 24. Of the
+`characterisation_*` tests, ten targets 200 m apart were all confirmed at scan 4
+(14 with one list), and 4 of ten targets 20 m apart were confirmed after 40
+scans (5 with one list). The crossing scene gave the same counts as before.
 
 This is local verification, not a claim that a GitHub PR or remote CI has
 completed.

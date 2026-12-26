@@ -6,6 +6,7 @@ use nalgebra::DVector;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use rand_distr::{Distribution, Normal};
+use thresh_core::track::TargetClass;
 use thresh_tracker::tracker::{AssociationStrategy, MultiObjectTracker};
 
 /// Generate N detections spread across space, with small Gaussian noise.
@@ -97,8 +98,10 @@ fn mht_target_position(target: usize, scan: usize) -> [f64; 3] {
     std::array::from_fn(|axis| start[axis] + MHT_VELOCITY[axis] * scan as f64)
 }
 
-/// Detections of the MHT scene, one list per scan: the detected targets,
-/// then the false alarms.
+/// Detections with the class of the track they would start, one list per scan.
+type Scene = Vec<Vec<(DVector<f64>, TargetClass)>>;
+
+/// The close scene: in every scan the detected targets, then the false alarms.
 ///
 /// Ten targets fly in line, 20 m apart, with a position noise of 5 m, so
 /// that each detection can belong to several of them. It is the scene of
@@ -107,7 +110,7 @@ fn mht_target_position(target: usize, scan: usize) -> [f64; 3] {
 /// `4 i + 1`. Appearing together, only about half of the ten would have a
 /// track, which would hide part of the cost. Even so the scene is too dense
 /// for all ten: the bench prints how many tracks the timed scans had.
-fn mht_scene() -> Vec<Vec<DVector<f64>>> {
+fn mht_close_scene() -> Scene {
     let mut rng = StdRng::seed_from_u64(42);
     let noise = Normal::new(0.0, MHT_NOISE_SIGMA).unwrap();
     (1..=MHT_WARM_UP + MHT_TIMED)
@@ -116,69 +119,136 @@ fn mht_scene() -> Vec<Vec<DVector<f64>>> {
             for target in 0..MHT_TARGETS.min(scan.div_ceil(MHT_STAGGER)) {
                 let seen = mht_target_position(target, scan).map(|c| c + noise.sample(&mut rng));
                 if rng.random::<f64>() < MHT_DETECTION_PROB {
-                    detections.push(DVector::from_column_slice(&seen));
+                    detections.push((DVector::from_column_slice(&seen), TargetClass::Unknown));
                 }
             }
             for _ in 0..MHT_FALSE_ALARMS {
                 let seen: [f64; 3] = std::array::from_fn(|axis| {
                     MHT_VELOCITY[axis] * scan as f64 + MHT_CLUTTER_BOX[axis] * rng.random::<f64>()
                 });
-                detections.push(DVector::from_column_slice(&seen));
+                detections.push((DVector::from_column_slice(&seen), TargetClass::Unknown));
             }
             detections
         })
         .collect()
 }
 
-/// An MHT tracker that has processed the warm-up scans of the scene.
-fn warm_mht_tracker(scene: &[Vec<DVector<f64>>]) -> MultiObjectTracker {
-    let strategy = AssociationStrategy::Mht {
-        n_scan: 3,
-        k_best: 100,
-        detection_prob: MHT_DETECTION_PROB,
-        clutter_density: 1e-6,
-        birth_density: 1e-7,
-    };
-    let mut tracker =
-        MultiObjectTracker::new_cv_position_with_strategy(MHT_NOISE_SIGMA, 50.0, strategy);
-    for detections in &scene[..MHT_WARM_UP] {
-        tracker.step(detections, 1.0);
-    }
-    tracker
+const LINE_TARGETS: usize = 50;
+const LINE_SPACING: f64 = 400.0;
+const LINE_FALSE_ALARMS: usize = 20;
+/// Scans that are not timed: every target has a confirmed track after them.
+const LINE_WARM_UP: usize = 10;
+
+/// The wide scene: aircraft in a line, 400 m apart, that appear together and
+/// are detected at every scan with a position noise of 5 m. The false alarms
+/// are uniform over the length of the line and 1 km in y and z.
+///
+/// Most targets are a group of their own, so this measures many short
+/// hypothesis lists, where the close scene measures one long one.
+fn mht_line_scene() -> Scene {
+    let mut rng = StdRng::seed_from_u64(42);
+    let noise = Normal::new(0.0, MHT_NOISE_SIGMA).unwrap();
+    (1..=LINE_WARM_UP + MHT_TIMED)
+        .map(|scan| {
+            let mut positions = Vec::with_capacity(LINE_TARGETS + LINE_FALSE_ALARMS);
+            for target in 0..LINE_TARGETS {
+                let start = [LINE_SPACING * target as f64, 0.0, 50.0];
+                positions.push(std::array::from_fn(|axis| {
+                    start[axis] + MHT_VELOCITY[axis] * scan as f64 + noise.sample(&mut rng)
+                }));
+            }
+            for _ in 0..LINE_FALSE_ALARMS {
+                positions.push([
+                    LINE_SPACING * LINE_TARGETS as f64 * rng.random::<f64>(),
+                    1000.0 * rng.random::<f64>() - 500.0,
+                    1000.0 * rng.random::<f64>() - 500.0,
+                ]);
+            }
+            let detections = positions
+                .iter()
+                .map(|z: &[f64; 3]| (DVector::from_column_slice(z), TargetClass::Aircraft));
+            detections.collect()
+        })
+        .collect()
 }
 
-/// Time per scan of the tracker under MHT: 10 targets and 10 false alarms
-/// per scan, with 100 hypotheses and a window of 3 scans.
-///
-/// Each iteration is one scan. The scene continues across samples and starts
-/// again, behind a new warm-up, at its end. The budget is a median of 10 ms
-/// per scan on the maintainer's machine. It is not checked in CI, because
-/// shared runners are too noisy.
-fn tracker_step_mht(c: &mut Criterion) {
-    let scene = mht_scene();
-    let mut tracker = warm_mht_tracker(&scene);
-    let mut position = MHT_WARM_UP;
-    let mut times = Vec::new();
-    let mut confirmed = Vec::new();
-    c.bench_function("tracker_step_mht_10_targets_10_clutter", |b| {
-        b.iter_custom(|scans| {
-            let mut elapsed = Duration::ZERO;
-            for _ in 0..scans {
-                if position == scene.len() {
-                    position = MHT_WARM_UP;
-                    tracker = warm_mht_tracker(&scene);
+/// A scene with the hypothesis limit it is processed with, and the number of
+/// its first scans that are not timed.
+struct MhtCase {
+    name: &'static str,
+    scene: Scene,
+    warm_up: usize,
+    k_best: usize,
+}
+
+impl MhtCase {
+    /// A tracker that has processed the warm-up scans.
+    fn warm_tracker(&self) -> MultiObjectTracker {
+        let strategy = AssociationStrategy::Mht {
+            n_scan: 3,
+            k_best: self.k_best,
+            detection_prob: MHT_DETECTION_PROB,
+            clutter_density: 1e-6,
+            birth_density: 1e-7,
+        };
+        let mut tracker =
+            MultiObjectTracker::new_cv_position_with_strategy(MHT_NOISE_SIGMA, 50.0, strategy);
+        for detections in &self.scene[..self.warm_up] {
+            tracker.step_classed(detections, 1.0);
+        }
+        tracker
+    }
+
+    /// Each iteration is one scan. The scene continues across samples and
+    /// starts again, behind a new warm-up, at its end.
+    fn bench(&self, c: &mut Criterion) {
+        let mut tracker = self.warm_tracker();
+        let mut position = self.warm_up;
+        let mut times = Vec::new();
+        let mut confirmed = Vec::new();
+        c.bench_function(self.name, |b| {
+            b.iter_custom(|scans| {
+                let mut elapsed = Duration::ZERO;
+                for _ in 0..scans {
+                    if position == self.scene.len() {
+                        position = self.warm_up;
+                        tracker = self.warm_tracker();
+                    }
+                    let start = Instant::now();
+                    tracker.step_classed(black_box(&self.scene[position]), black_box(1.0));
+                    let time = start.elapsed();
+                    times.push(time);
+                    elapsed += time;
+                    confirmed.push(tracker.confirmed_count());
+                    position += 1;
                 }
-                let start = Instant::now();
-                tracker.step(black_box(&scene[position]), black_box(1.0));
-                times.push(start.elapsed());
-                elapsed += times[times.len() - 1];
-                confirmed.push(tracker.confirmed_count());
-                position += 1;
-            }
-            elapsed
-        })
-    });
-    report_scan_times(times, confirmed);
+                elapsed
+            })
+        });
+        report_scan_times(times, confirmed);
+    }
+}
+
+/// Time per scan of the tracker under MHT, with a window of 3 scans, for ten
+/// targets that share detections and for 50 that mostly do not.
+///
+/// The budgets are medians of 10 ms and 20 ms per scan on the maintainer's
+/// machine. They are not checked in CI, because shared runners are too noisy.
+fn tracker_step_mht(c: &mut Criterion) {
+    let close = MhtCase {
+        name: "tracker_step_mht_10_targets_10_clutter",
+        scene: mht_close_scene(),
+        warm_up: MHT_WARM_UP,
+        k_best: 100,
+    };
+    close.bench(c);
+    let line = MhtCase {
+        name: "tracker_step_mht_50_targets_20_clutter",
+        scene: mht_line_scene(),
+        warm_up: LINE_WARM_UP,
+        k_best: 50,
+    };
+    line.bench(c);
 }
 
 /// Criterion averages the scans of a sample. The budget is a median over

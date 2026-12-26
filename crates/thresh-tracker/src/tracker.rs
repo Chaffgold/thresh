@@ -88,11 +88,12 @@ pub enum AssociationStrategy {
     /// Multi-hypothesis tracking: association decisions are deferred for
     /// `n_scan` scans.
     ///
-    /// The tracker keeps up to `k_best` hypotheses. Each one explains every
-    /// detection so far as belonging to a track, starting a track or being a
-    /// false alarm, and has its own track states. The tracker reports the
-    /// tracks of the best one. The tree behind it is
-    /// [`thresh_association::mht::MhtTree`].
+    /// The scene is divided into independent groups of targets and detections,
+    /// and the tracker keeps up to `k_best` hypotheses for each group. Each one
+    /// explains every detection of its group so far as belonging to a track,
+    /// starting a track or being a false alarm, and has its own track states.
+    /// The tracker reports the tracks of the best hypothesis of every group.
+    /// The groups are the clusters of [`thresh_association::mht::MhtForest`].
     ///
     /// ```
     /// use nalgebra::DVector;
@@ -151,8 +152,8 @@ pub enum AssociationStrategy {
     /// in 10⁸ m³ (1e-7 per m³), both ratios confirmed the target at its third
     /// scan and kept its ID for 40 scans, in 10 of 10 seeds. Any positive
     /// birth density is accepted. In that scene a birth density equal to the
-    /// clutter density confirmed the target at scans 4 to 26, and in one
-    /// seed not at all.
+    /// clutter density confirmed the target at scans 3 to 6, and up to four
+    /// tracks on false alarms were confirmed at a time, instead of at most one.
     ///
     /// A value in another unit is not reported as an error. It shows up as
     /// tracks that never start: with its densities given per km³ (1e2 and
@@ -192,40 +193,90 @@ pub enum AssociationStrategy {
     /// is ever reported, although the target is detected without error in
     /// every scan.
     ///
+    /// # Groups
+    ///
+    /// Each group of targets and detections has its own list of hypotheses, so
+    /// targets in different groups do not compete for `k_best`. Two groups are
+    /// joined when a detection lies in the gates of tracks of both, in any of
+    /// their hypotheses. They separate as soon as no remaining hypothesis links
+    /// them: a link is a detection of the last `n_scan` scans that one hypothesis
+    /// gives to a track and another hypothesis to another track, directly or
+    /// through a chain of such detections.
+    ///
+    /// Young tracks link distant targets, because their velocity is unknown and
+    /// their gates are wide. With 5 m of noise, a gate of 50 and one second
+    /// between scans, the gate of a track with one detection reaches about 230 m
+    /// for the class `Unknown` and 90 m for `Aircraft`. It widens with every
+    /// missed scan, to about 460 m and 160 m after the first. False alarms start
+    /// such tracks too, so clutter can connect targets that are far apart.
+    ///
     /// # `k_best`
     ///
-    /// When `λ_B < λ_FA`, `k_best` must be at least the number of detections
-    /// in a scan plus one, and should be larger. In a first scan, "all false
-    /// alarms" ranks first, followed by one hypothesis per detection that
-    /// starts only that track, all with the same score. A smaller limit
-    /// leaves some detections without a hypothesis that starts their track.
-    /// Their position in the scan decides which, so the same target can lose
-    /// at every scan. With `k_best = 50`, a target listed first among 41
-    /// detections was confirmed at its third scan. Among 50 to 61 detections
-    /// it was confirmed between scans 4 and 36, or not within 40 scans.
+    /// The limit applies to each group, not to the scene. When `λ_B < λ_FA`,
+    /// `k_best` must be at least the number of detections that one group receives
+    /// in a scan plus one, and should be larger. Among the hypotheses for that
+    /// scan, "all false alarms" ranks first, followed by one hypothesis per
+    /// detection that starts only that track. A smaller limit leaves some
+    /// detections without a hypothesis that starts their track. Their position in
+    /// the scan decides which, so the same target can lose at every scan.
+    ///
+    /// A dense scene is one group. In the clutter scene above, which is 1 km wide,
+    /// with more false alarms, `λ_FA` = 1e-6 and `k_best = 50`, a target listed
+    /// first among 41 detections was confirmed at its third scan. Among 50 to 61
+    /// detections it was confirmed between scans 4 and 40, or not within 40 scans,
+    /// over four seeds for each count. With `k_best = 100` it was confirmed at its
+    /// third scan in all of them.
     ///
     /// # Limits
     ///
-    /// **Simultaneous targets.** One list of hypotheses covers the whole
-    /// scene. Targets that appear in the same scan compete for it and are
-    /// confirmed one after another. Scans at which all targets were
-    /// confirmed, with 5 m noise, no clutter, `λ_FA` = 1e-6 and `λ_B` = 1e-7
-    /// per m³, `n_scan = 3` and `k_best = 50`, over four seeds:
+    /// **Simultaneous targets.** Targets that appear in the same scan are confirmed
+    /// within a few scans, almost independently of their number, if they are too
+    /// far apart for their young tracks to share a detection. Closer targets take
+    /// longer the more there are. Scans at which all targets of a line were
+    /// confirmed, with 5 m noise, `λ_FA` = 1e-6 and `λ_B` = 1e-7 per m³, `n_scan = 3`
+    /// and `k_best = 50`, over four seeds. The third column is for comparison: the
+    /// same tracker with one list for the scene.
     ///
-    /// | Targets | Class | Spacing | All confirmed |
+    /// | Targets | Spacing | One list | In groups |
     /// |---|---|---|---|
-    /// | 5 | `Unknown` | 200 m | at scans 6 to 7 |
-    /// | 10 | `Unknown` | 200 m | at scans 14 to 17 |
-    /// | 20 | `Unknown` | 200 m | at scans 29 to 33 |
-    /// | 10 | `Aircraft` | 200 m | at scans 11 to 13 |
-    /// | 10 | `Unknown` | 20 m | never: 3 to 6 of 10 after 40 scans |
-    /// | 10 | `Aircraft` | 20 m | 7 to 9 of 10 after 40 scans |
+    /// | 10 `Unknown` | 200 m | 14 to 17 | 4 to 7 |
+    /// | 20 `Unknown` | 200 m | 29 to 33 | 7 to 9 |
+    /// | 50 `Unknown` | 400 m | never: 13 to 15 after 40 scans | 6 to 8 |
+    /// | 100 `Unknown` | 400 m | never: 14 to 16 | 10 to 12 |
+    /// | 100 `Aircraft` | 400 m | never: 30 to 35 | 4 to 6 |
+    /// | 50 `Aircraft`, 20 false alarms per scan | 400 m | never: 26 to 33 | 4 to 6 |
+    /// | 10 `Aircraft` | 20 m | 23 to 24 | 15 to 23 |
+    /// | 10 `Unknown` | 20 m | never: 3 to 6 | never: 4 to 6 |
+    /// | 100, 200 and 400 `Unknown` | 1000 m | | 5 to 7, 7, 6 to 9 |
+    /// | 200 and 400 `Unknown` | 400 m | | 17 to 18, 28 to 32 |
     ///
-    /// Hungarian association confirmed all ten at scan 3 with 200 m spacing,
-    /// and 6 to 9 of ten after 40 scans with 20 m spacing. Use this strategy
-    /// for about ten well-separated targets at most, and for fewer when they
-    /// are close together and of a class with a wide velocity prior, such as
-    /// `Unknown`. The scene is not split into independent groups of targets.
+    /// **A long line can become one group for a scan.** At 400 m, a young track of
+    /// class `Unknown` that missed a scan reaches its neighbours. In one run with 200
+    /// such targets, all detections were in one group at scans 3, 6, 9, 12 and 15,
+    /// and all targets were confirmed at scan 18. The `k_best` hypotheses kept of
+    /// that group start only some of the missing tracks. In the same run with
+    /// `Aircraft`, or with 1000 m, no two targets shared a group in the 20 scans
+    /// examined.
+    ///
+    /// **A close group is still one list.** The rows with 20 m are ten targets that
+    /// are only four times the noise apart. Their detections fit each other's
+    /// tracks, so they compete as before, and grouping does not help. After 40
+    /// scans, 7 to 9 of the ten `Aircraft` and 4 to 6 of the ten `Unknown` had a
+    /// confirmed track.
+    ///
+    /// Hungarian association confirmed all targets at scan 3 in the first six
+    /// rows. In the two with 20 m it had 6 to 9 of ten after 40 scans. For separate
+    /// targets without close neighbours or dense clutter it is the simpler and
+    /// faster choice.
+    ///
+    /// **False tracks.** In dense clutter, more tracks on false alarms are confirmed
+    /// than with one list, because births in different groups no longer compete for
+    /// the limit. With one `Aircraft` among 45 false alarms per scan in 500 × 500 ×
+    /// 100 m, `λ_FA` equal to that density, `λ_B = 0.1 λ_FA` and `k_best = 50`, an
+    /// average of 0.65 confirmed tracks were more than 50 m from the target, against
+    /// 0.45 with one list, over 60 seeds of 40 scans. A lower birth density helps:
+    /// with `λ_B = 0.01 λ_FA` it was 0.13, and the target was confirmed at scan 4
+    /// instead of 3 in the median.
     ///
     /// **Measurement noise.** `measurement_noise_sigma` must be the real
     /// noise of the detections. A new track takes it as its position
@@ -242,13 +293,25 @@ pub enum AssociationStrategy {
     /// updated. Starting a track needs much less: about 1e-8 for that noise
     /// with detections without error, and 1e-9 with noisy ones.
     ///
-    /// **Time per scan.** It grows with the number of detections in a scan,
-    /// false alarms included, and with `k_best`, which has to grow with
-    /// them. One target among 10, 40, 100 and 200 false alarms per scan,
-    /// with `k_best = 250`, took a median of about 1, 2, 6 and 13 ms per scan
-    /// in a release build on an Apple A18 Pro that was also running other
-    /// work. The bench `tracker_step` measures ten targets among ten false
-    /// alarms.
+    /// **Time per scan.** It grows with the number of targets, because every group
+    /// has a list of its own, with the number of detections, false alarms
+    /// included, and with `k_best`. Medians in a release build on an Apple A18
+    /// Pro, over four seeds:
+    ///
+    /// | Scene | Median per scan |
+    /// |---|---|
+    /// | 10, 50, 100 and 200 `Aircraft`, 400 m apart, `k_best = 50` | 0.5, 2.6, 5.5 and 12 ms |
+    /// | One target among 10, 40, 100 and 200 false alarms, `k_best = 250` | 1.5, 4, 9 and 19 ms |
+    ///
+    /// One list for the scene took 0.2 to 1.5 ms in the first row and 0.4 to 5 ms in
+    /// the second. Single scans took up to 15 ms in the first row and 44 ms in the
+    /// second, and there is no upper bound. While the machine was busy with other
+    /// work, medians were up to three times as high. The bench `tracker_step`
+    /// measures ten close targets among ten false alarms and 50 separate ones
+    /// among twenty.
+    ///
+    /// **Memory.** Each group holds up to `k_best` hypotheses, which share at most
+    /// `k_best · n_scan` scan records and their track states.
     ///
     /// **Ballistic and orbital heads.** No settings have been tuned for
     /// them. Their velocity priors are 1e7 and about 2e7 m²/s² per axis, so
@@ -298,8 +361,9 @@ pub enum AssociationStrategy {
         /// With 1, a track starts only at a far lower clutter density: see
         /// "When a track starts".
         n_scan: usize,
-        /// Number of hypotheses kept after a scan. At least 1, and in
-        /// practice more than the detections in a scan: see "`k_best`".
+        /// Number of hypotheses kept after a scan for each independent group
+        /// of targets and detections. At least 1, and in practice more than
+        /// the detections that one group receives in a scan: see "`k_best`".
         k_best: usize,
         /// Probability `P_D` that a target is detected in a scan. Greater
         /// than 0 and less than 1.
@@ -390,11 +454,11 @@ pub struct MultiObjectTracker {
     imm_filters: HashMap<usize, ImmFilter>,
     /// Next track key for the IMM filter map.
     next_imm_key: usize,
-    /// The hypothesis tree of an MHT tracker, from which `tracks` is
-    /// rebuilt after every scan. `None` under the other strategies.
+    /// The hypotheses of an MHT tracker, from which `tracks` is rebuilt after
+    /// every scan. `None` under the other strategies.
     ///
-    /// The tree shares track states between hypotheses through `Rc`. No
-    /// public API may hand out one of those `Rc`s, or a `Leaf` or a
+    /// They share track states and scan records through `Rc`. No public API
+    /// may hand out one of those `Rc`s, or an `MhtCluster`, a `Leaf` or a
     /// `ScanRecord` that holds some: `StreamingTracker` moves the tracker to
     /// another thread, which is sound only while every owner of them is
     /// inside the tracker and moves with it.
@@ -656,8 +720,8 @@ impl MultiObjectTracker {
         &self.association_strategy
     }
 
-    /// The hypothesis tree of an MHT tracker, for the tests of [`crate::mht`]
-    /// that look inside it.
+    /// The hypotheses of an MHT tracker, for the tests of [`crate::mht`] that
+    /// look inside them.
     #[cfg(test)]
     pub(crate) fn hypotheses(&self) -> Option<&Hypotheses> {
         self.hypotheses.as_ref()
@@ -681,7 +745,7 @@ impl MultiObjectTracker {
     /// one and skips a shorter one.
     pub fn step(&mut self, detections: &[DVector<f64>], dt: f64) {
         if self.hypotheses.is_some() {
-            // The tree's detections name the class of the track they start.
+            // The hypotheses' detections name the class of the track they start.
             let unclassed: Vec<(DVector<f64>, TargetClass)> = detections
                 .iter()
                 .map(|position| (position.clone(), TargetClass::Unknown))
@@ -764,7 +828,7 @@ impl MultiObjectTracker {
     /// Runs one scan of an MHT tracker and returns `true`. Returns `false`,
     /// having done nothing, under the other strategies.
     ///
-    /// The scan goes to the hypothesis tree before any prediction: every
+    /// The scan goes to the hypotheses before any prediction: every
     /// hypothesis predicts, updates and starts its own tracks, which the
     /// shared track list of the other strategies cannot hold. `tracks`
     /// becomes the tracks of the best hypothesis.
@@ -777,8 +841,9 @@ impl MultiObjectTracker {
             &self.observation_matrix,
             &self.measurement_noise,
             dt,
+            self.gate_threshold,
         );
-        self.tracks = hypotheses.step(&model, detections, self.gate_threshold);
+        self.tracks = hypotheses.step(&model, detections);
         true
     }
 
@@ -895,7 +960,7 @@ impl MultiObjectTracker {
                 );
             }
             AssociationStrategy::Mht { .. } => {
-                unreachable!("an MHT tracker hands its scans to the hypothesis tree")
+                unreachable!("an MHT tracker hands its scans to its hypotheses")
             }
             AssociationStrategy::Hungarian => {
                 self.step_hungarian(
@@ -1370,7 +1435,7 @@ impl MultiObjectTracker {
     }
 }
 
-/// The empty hypothesis tree of a new MHT tracker, or `None` for the other
+/// The hypotheses of a new MHT tracker, none yet, or `None` for the other
 /// strategies, whose trackers are built from any arguments, as before.
 ///
 /// An invalid MHT configuration is refused here, before any scan is

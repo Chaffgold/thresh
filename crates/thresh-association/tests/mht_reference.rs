@@ -1,12 +1,14 @@
-//! Exhaustive MHT reference for the committed C1–C6 and crossing fixtures.
+//! Exhaustive MHT reference for the committed C1–C9 and crossing fixtures.
 //!
 //! C1–C5, their declared models and their unpruned expected values come from
 //! design.md Decision 6 of the `resolve-stonesoup-mht-imm-claims` change. C6,
 //! the crossing fixture and the results of the N-scan rule come from Decision
-//! 10 of `rebuild-native-mht-hypothesis-history`. The declared models define only
-//! these fixtures' expected values; they do not specify the production
-//! tracker's scoring, birth initialisation or gating, and nothing here
-//! exercises or asserts native output.
+//! 10 of `rebuild-native-mht-hypothesis-history`. C7–C9, whose tracks and
+//! detections form groups that stay apart, meet or join, come from Decision 8 of
+//! `cluster-native-mht-hypotheses`. The declared models define only these
+//! fixtures' expected values; they do not specify the production tracker's
+//! scoring, birth initialisation or gating, and nothing here exercises or
+//! asserts native output.
 //!
 //! Two enumerations run over every fixture:
 //!
@@ -75,7 +77,8 @@ use std::f64::consts::PI;
 use support::mht_crossing::{self, AxisState, PlanarFixture};
 use support::mht_fixtures::{
     c1_deferred_resolution, c2_two_target_confirmation, c3_recent_agreement,
-    c4_birth_across_a_miss, c5_empty_final_scan, c6_five_scans, crossing,
+    c4_birth_across_a_miss, c5_empty_final_scan, c6_five_scans, c7_two_separate_groups,
+    c8_meeting_groups, c9_joining_birth, crossing,
 };
 use support::mht_n_scan::{Leaf, Retained, oracle_leaves, replay_n_scan, truncated_enumerations};
 use support::mht_oracle::{self, DetectionLabel, Fixture, Hypothesis, ScanRecord, TrackEvent};
@@ -1362,6 +1365,146 @@ fn n_scan_rule_applied_only_after_the_last_scan_gives_another_result() {
         .filter(|leaf| leaf.first_decisions(2) == best.first_decisions(2))
         .count();
     assert_eq!(once, 9);
+}
+
+// ---------------------------------------------------------------------------
+// C7–C9: groups of tracks and detections that stay apart, meet or join
+// ---------------------------------------------------------------------------
+
+/// Expected results of the N-scan rule for a clustering fixture.
+struct ClusterCase {
+    /// `None` is without N-scan pruning.
+    depth: Option<usize>,
+    /// Hypotheses kept after each scan.
+    kept: &'static [usize],
+    best_score: f64,
+}
+
+const fn cluster_case(
+    depth: Option<usize>,
+    kept: &'static [usize],
+    best_score: f64,
+) -> ClusterCase {
+    ClusterCase {
+        depth,
+        kept,
+        best_score,
+    }
+}
+
+/// C7–C9 from design.md Decision 8 of `cluster-native-mht-hypotheses`.
+fn cluster_cases() -> [(Fixture, [ClusterCase; 3]); 3] {
+    [
+        (
+            c7_two_separate_groups(),
+            [
+                cluster_case(None, &[9, 63, 663], C7_BEST),
+                cluster_case(Some(1), &[9, 9, 10], -9.233056236937884),
+                cluster_case(Some(2), &[9, 63, 68], C7_BEST),
+            ],
+        ),
+        (
+            c8_meeting_groups(),
+            [
+                cluster_case(None, &[4, 8, 32, 128], C8_BEST),
+                cluster_case(Some(1), &[4, 1, 4, 4], C8_BEST),
+                cluster_case(Some(2), &[4, 8, 4, 16], C8_BEST),
+            ],
+        ),
+        (
+            c9_joining_birth(),
+            [
+                cluster_case(None, &[3, 20, 84, 940, 14_447], C9_BEST),
+                cluster_case(Some(1), &[3, 6, 3, 6, 9], 16.34296862824796),
+                cluster_case(Some(2), &[3, 20, 23, 42, 115], C9_BEST),
+            ],
+        ),
+    ]
+}
+
+const C7_BEST: f64 = -6.10255984453131;
+const C8_BEST: f64 = 5.523444978599803;
+const C9_BEST: f64 = 17.47698432362521;
+
+/// Both enumerations of the first scan, the first two, and so on.
+fn both_truncated_enumerations(fixture: &Fixture) -> [(&'static str, Vec<Vec<Leaf>>); 2] {
+    let scans = fixture.scans.len();
+    [
+        (
+            "per-track recursion",
+            truncated_enumerations(scans, |n| oracle_leaves(&fixture.truncated(n))),
+        ),
+        (
+            "per-detection label product",
+            truncated_enumerations(scans, |n| {
+                enumerate_by_detection_labels(&fixture.truncated(n))
+            }),
+        ),
+    ]
+}
+
+/// How far the best history of a scan leads the next one. A native tree could
+/// not be required to reproduce a best history that is tied.
+fn best_lead(step: &Retained) -> f64 {
+    let rivals = step.kept.iter().filter(|leaf| leaf.key != step.best.key);
+    let leads = rivals.map(|leaf| step.best.score - leaf.score);
+    leads.fold(f64::INFINITY, f64::min)
+}
+
+/// The counts and scores of the `mht-tracking` scenarios "Conformance with the
+/// exhaustive reference", "Two distant groups have separate lists", "A rival
+/// hypothesis links two clusters" and "Clusters of different age merge".
+#[test]
+fn clustering_fixtures_match_committed_values_at_each_depth() {
+    let mut smallest_lead = f64::INFINITY;
+    for (fixture, cases) in cluster_cases() {
+        for (order, enumerations) in both_truncated_enumerations(&fixture) {
+            for case in &cases {
+                let what = format!("{} at N = {:?} ({order})", fixture.name, case.depth);
+                let steps = replay_n_scan(&enumerations, case.depth);
+                assert_eq!(kept_counts(&steps), case.kept, "{what}: kept");
+                let best = &steps.last().expect("every fixture has scans").best;
+                assert_close(best.score, case.best_score, &what);
+                smallest_lead = steps.iter().map(best_lead).fold(smallest_lead, f64::min);
+            }
+        }
+    }
+    // design.md records 0.044 (C7 at N = 1) as the smallest lead.
+    assert!((0.044..0.045).contains(&smallest_lead), "{smallest_lead}");
+}
+
+#[test]
+fn clustering_fixtures_agree_between_enumeration_orders() {
+    for (fixture, _) in cluster_cases() {
+        let labelled = enumerate_by_detection_labels(&fixture);
+        let residual = order_residual(&oracle_leaves(&fixture), &labelled, fixture.name);
+        assert!(
+            residual <= ORDER_TOLERANCE,
+            "{}: {residual:e}",
+            fixture.name
+        );
+    }
+}
+
+/// The two groups of C7 are C2 and C3, which never interact, so every history
+/// of one goes with every history of the other.
+#[test]
+fn c7_is_the_product_of_c2_and_c3() {
+    let leaves = |fixture: &Fixture| ranked(oracle_leaves(fixture));
+    let (near, far) = (
+        leaves(&c2_two_target_confirmation()),
+        leaves(&c3_recent_agreement()),
+    );
+    let both = leaves(&c7_two_separate_groups());
+    assert_eq!(both.len(), near.len() * far.len());
+    let mut sums: Vec<f64> = near
+        .iter()
+        .flat_map(|near| far.iter().map(move |far| near.score + far.score))
+        .collect();
+    sums.sort_by(|a, b| b.total_cmp(a));
+    for (rank, (leaf, sum)) in both.iter().zip(sums).enumerate() {
+        assert_close(leaf.score, sum, &format!("C7 rank {}", rank + 1));
+    }
 }
 
 fn hand_leaf(key: &str, score: f64) -> Leaf {

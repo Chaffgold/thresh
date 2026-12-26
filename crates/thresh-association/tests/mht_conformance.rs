@@ -1,4 +1,5 @@
-//! Native conformance of [`MhtTree`] with the exhaustive MHT reference.
+//! Native conformance of [`MhtTree`] and [`MhtForest`] with the exhaustive MHT
+//! reference.
 //!
 //! This target verifies the `mht-tracking` requirement "Native conformance
 //! with the exhaustive reference". It runs the native tree over the committed
@@ -19,12 +20,25 @@
 //! it takes only the declared fixture parameters. Histories are rendered here
 //! too, in the notation that the module docs of `support/mht_oracle.rs` define.
 //!
-//! The tracker does not use this tree yet, so nothing here is evidence about
-//! `AssociationStrategy::Mht`.
+//! # The clustered form
+//!
+//! The module `clustered` checks [`MhtForest`]. It writes out the hypotheses
+//! that the clusters represent, one from each, and compares them with the same
+//! reference. The module `generated` compares it with [`MhtTree`] on generated
+//! scenes, and checks what must hold under a hypothesis limit.
+//!
+//! The tracker has a track model of its own, so nothing here is evidence about
+//! `AssociationStrategy::Mht`. The `mht_tracker` target of `thresh-tracker`
+//! covers that.
 
 // This target uses only a part of the shared modules.
 #[allow(dead_code)]
 mod support;
+
+#[path = "mht_conformance/clustered.rs"]
+mod clustered;
+#[path = "mht_conformance/generated.rs"]
+mod generated;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::f64::consts::PI;
@@ -33,8 +47,8 @@ use std::rc::Rc;
 
 use nalgebra::{Cholesky, Const, Matrix2, Matrix4, SMatrix, SVector, Vector2, Vector4};
 use thresh_association::mht::{
-    DetectionLabel, Innovation, Leaf, MhtTree, MhtTreeConfig, ScanRecord, TrackEvent, TrackKey,
-    TrackModel,
+    DetectionLabel, Innovation, Leaf, MhtForest, MhtTree, MhtTreeConfig, ScanRecord, TrackEvent,
+    TrackKey, TrackModel,
 };
 
 use support::mht_crossing;
