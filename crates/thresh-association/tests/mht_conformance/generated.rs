@@ -264,18 +264,11 @@ fn nodes_and_links(leaves: &[Leaf<Coasting>]) -> (HashSet<Node>, Vec<(Node, Node
     for leaf in leaves {
         nodes.extend(leaf.tracks().iter().map(|(key, _)| Node::Track(*key)));
         for record in leaf.window() {
-            for track in &record.tracks {
-                nodes.insert(Node::Track(track.key));
-                if let TrackEvent::Detected(j) = track.event {
-                    links.push((Node::Track(track.key), Node::Detection(record.scan, j)));
-                }
-            }
-            for &(j, label) in &record.unassigned {
-                nodes.insert(Node::Detection(record.scan, j));
-                if let DetectionLabel::NewTrack(key) = label {
-                    links.push((Node::Track(key), Node::Detection(record.scan, j)));
-                }
-            }
+            nodes.extend(record.tracks.iter().map(|track| Node::Track(track.key)));
+            let unassigned = record.unassigned.iter();
+            nodes.extend(unassigned.map(|&(j, _)| Node::Detection(record.scan, j)));
+            links.extend(assignment_links(record));
+            links.extend(birth_links(record));
         }
     }
     nodes.extend(
@@ -284,6 +277,23 @@ fn nodes_and_links(leaves: &[Leaf<Coasting>]) -> (HashSet<Node>, Vec<(Node, Node
             .flat_map(|&(track, detection)| [track, detection]),
     );
     (nodes, links)
+}
+
+/// Every track of a record that was assigned a detection, with that detection.
+fn assignment_links(record: &ScanRecord<Coasting>) -> impl Iterator<Item = (Node, Node)> {
+    record.tracks.iter().filter_map(|track| match track.event {
+        TrackEvent::Detected(j) => Some((Node::Track(track.key), Node::Detection(record.scan, j))),
+        TrackEvent::Missed => None,
+    })
+}
+
+/// Every track that a record started, with the detection it started from.
+fn birth_links(record: &ScanRecord<Coasting>) -> impl Iterator<Item = (Node, Node)> {
+    let unassigned = record.unassigned.iter();
+    unassigned.filter_map(|&(j, label)| match label {
+        DetectionLabel::NewTrack(key) => Some((Node::Track(key), Node::Detection(record.scan, j))),
+        DetectionLabel::FalseAlarm => None,
+    })
 }
 
 /// The cluster of every track that is current in some hypothesis.

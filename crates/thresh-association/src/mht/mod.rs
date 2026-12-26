@@ -7,7 +7,7 @@
 //!   detections and keeps one list of hypotheses for each. Use it for tracking.
 //! - [`MhtTree`] keeps one list for the whole scene. It is the simplest form and
 //!   serves as the reference for the other. Without a hypothesis limit, both
-//!   represent the same hypotheses.
+//!   represent the same hypotheses, as long as no score overflows.
 //!
 //! Both are generic over the tracks: a [`TrackModel`] supplies prediction,
 //! likelihood, update and birth.

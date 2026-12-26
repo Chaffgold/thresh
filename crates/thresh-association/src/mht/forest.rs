@@ -52,7 +52,9 @@ use std::rc::Rc;
 /// Without a hypothesis limit, the global hypotheses, their scores and the
 /// committed decisions are those of an [`MhtTree`](super::MhtTree) with the
 /// same configuration, for every N-scan depth. Where the best score is tied
-/// they can commit different members of the tie.
+/// they can commit different members of the tie. Scores are assumed not to
+/// overflow: a tree drops a hypothesis whose score for the whole scene is not
+/// finite, while the clusters can still hold its parts.
 ///
 /// With a limit, [`k_best`](MhtTreeConfig::k_best) applies to each cluster, so
 /// separate groups do not compete for places. The result is usually at least as
