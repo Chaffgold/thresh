@@ -37,7 +37,8 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
   - 60 detections in a first scan with k = 2 give 60 clusters, each with a birth hypothesis;
   - 200 scans at fixed N and k: at most k × N records per cluster, the bound on the number of clusters, and a live state count that does not grow;
   - one prediction per distinct state over all clusters;
-  - an unusable detection adds nothing to a score.
+  - an unusable detection adds nothing to a score;
+  - a merged list is limited before the scan is expanded, seen in the number of assignment problems solved.
 
   **Verify:** `cargo test -p thresh-association --lib mht::forest` passes, and `cargo clippy -p thresh-association --all-targets -- -D warnings` passes, also with `cargo +1.101.0`.
 
@@ -66,6 +67,8 @@ New functions stay at a cognitive complexity of 15 or less, using the phase-help
 ## 6. Time per scan
 
 - [x] 6.1 Add the case of design Decision 7 to `crates/thresh-tracker/benches/tracker_step.rs`: 50 Aircraft in a line 400 m apart, 20 false alarms per scan, k = 50, N = 3. It prints the median, the longest scan and the number of confirmed tracks. **Verify:** `cargo bench -p thresh-tracker --bench tracker_step -- mht` prints medians of at most 10 ms for the existing case and at most 20 ms for the new one, and `cargo bench -p thresh-association --bench mht` prints at most 10 ms at about 20 and 50 detections. Record medians, longest scans, machine and load in design Decision 7. If a budget is exceeded, report before going on.
+
+- [x] 6.2 Decide pairs of a track and a detection that one component of the residual places outside the gate without computing the full distance (design Decision 7). Add a unit test that the gated detections do not change. **Verify:** `cargo test -p thresh-tracker --lib mht::` passes, the reports of short runs with several classes, gates and limits are bit for bit those from before, and the new times are in design Decision 7.
 
 ## 7. Documentation
 

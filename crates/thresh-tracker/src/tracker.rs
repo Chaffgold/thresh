@@ -152,7 +152,7 @@ pub enum AssociationStrategy {
     /// in 10⁸ m³ (1e-7 per m³), both ratios confirmed the target at its third
     /// scan and kept its ID for 40 scans, in 10 of 10 seeds. Any positive
     /// birth density is accepted. In that scene a birth density equal to the
-    /// clutter density confirmed the target at scans 3 to 6, and up to three
+    /// clutter density confirmed the target at scans 3 to 6, and up to four
     /// tracks on false alarms were confirmed at a time, instead of at most one.
     ///
     /// A value in another unit is not reported as an error. It shows up as
@@ -206,8 +206,9 @@ pub enum AssociationStrategy {
     /// Young tracks link distant targets, because their velocity is unknown and
     /// their gates are wide. With 5 m of noise, a gate of 50 and one second
     /// between scans, the gate of a track with one detection reaches about 230 m
-    /// for the class `Unknown` and 90 m for `Aircraft`. False alarms start such
-    /// tracks too, so clutter can connect targets that are far apart.
+    /// for the class `Unknown` and 90 m for `Aircraft`. It widens with every
+    /// missed scan, to about 460 m and 160 m after the first. False alarms start
+    /// such tracks too, so clutter can connect targets that are far apart.
     ///
     /// # `k_best`
     ///
@@ -222,16 +223,19 @@ pub enum AssociationStrategy {
     /// A dense scene is one group. In the clutter scene above, which is 1 km wide,
     /// with more false alarms, `λ_FA` = 1e-6 and `k_best = 50`, a target listed
     /// first among 41 detections was confirmed at its third scan. Among 50 to 61
-    /// detections it was confirmed between scans 4 and 38, or not within 40 scans.
-    /// With `k_best = 100` it was confirmed at its third scan in all of them.
+    /// detections it was confirmed between scans 4 and 40, or not within 40 scans,
+    /// over four seeds for each count. With `k_best = 100` it was confirmed at its
+    /// third scan in all of them.
     ///
     /// # Limits
     ///
-    /// **Simultaneous targets.** Separate targets that appear in the same scan are
-    /// confirmed within a few scans, however many there are. Scans at which all
-    /// targets of a line were confirmed, with 5 m noise, `λ_FA` = 1e-6 and `λ_B` =
-    /// 1e-7 per m³, `n_scan = 3` and `k_best = 50`, over four seeds. The third
-    /// column is for comparison: the same tracker with one list for the scene.
+    /// **Simultaneous targets.** Targets that appear in the same scan are confirmed
+    /// within a few scans, almost independently of their number, if they are too
+    /// far apart for their young tracks to share a detection. Closer targets take
+    /// longer the more there are. Scans at which all targets of a line were
+    /// confirmed, with 5 m noise, `λ_FA` = 1e-6 and `λ_B` = 1e-7 per m³, `n_scan = 3`
+    /// and `k_best = 50`, over four seeds. The third column is for comparison: the
+    /// same tracker with one list for the scene.
     ///
     /// | Targets | Spacing | One list | In groups |
     /// |---|---|---|---|
@@ -243,17 +247,36 @@ pub enum AssociationStrategy {
     /// | 50 `Aircraft`, 20 false alarms per scan | 400 m | never: 26 to 33 | 4 to 6 |
     /// | 10 `Aircraft` | 20 m | 23 to 24 | 15 to 23 |
     /// | 10 `Unknown` | 20 m | never: 3 to 6 | never: 4 to 6 |
+    /// | 100, 200 and 400 `Unknown` | 1000 m | | 5 to 7, 7, 6 to 9 |
+    /// | 200 and 400 `Unknown` | 400 m | | 17 to 18, 28 to 32 |
     ///
-    /// **A close group is still one list.** The last two rows are ten targets that
+    /// **A long line can become one group for a scan.** At 400 m, a young track of
+    /// class `Unknown` that missed a scan reaches its neighbours. In one run with 200
+    /// such targets, all detections were in one group at scans 3, 6, 9, 12 and 15,
+    /// and all targets were confirmed at scan 18. The `k_best` hypotheses kept of
+    /// that group start only some of the missing tracks. In the same run with
+    /// `Aircraft`, or with 1000 m, no two targets shared a group in the 20 scans
+    /// examined.
+    ///
+    /// **A close group is still one list.** The rows with 20 m are ten targets that
     /// are only four times the noise apart. Their detections fit each other's
     /// tracks, so they compete as before, and grouping does not help. After 40
     /// scans, 7 to 9 of the ten `Aircraft` and 4 to 6 of the ten `Unknown` had a
     /// confirmed track.
     ///
     /// Hungarian association confirmed all targets at scan 3 in the first six
-    /// rows. In the last two it had 6 to 9 of ten after 40 scans. For separate
+    /// rows. In the two with 20 m it had 6 to 9 of ten after 40 scans. For separate
     /// targets without close neighbours or dense clutter it is the simpler and
     /// faster choice.
+    ///
+    /// **False tracks.** In dense clutter, more tracks on false alarms are confirmed
+    /// than with one list, because births in different groups no longer compete for
+    /// the limit. With one `Aircraft` among 45 false alarms per scan in 500 × 500 ×
+    /// 100 m, `λ_FA` equal to that density, `λ_B = 0.1 λ_FA` and `k_best = 50`, an
+    /// average of 0.65 confirmed tracks were more than 50 m from the target, against
+    /// 0.45 with one list, over 60 seeds of 40 scans. A lower birth density helps:
+    /// with `λ_B = 0.01 λ_FA` it was 0.13, and the target was confirmed at scan 4
+    /// instead of 3 in the median.
     ///
     /// **Measurement noise.** `measurement_noise_sigma` must be the real
     /// noise of the detections. A new track takes it as its position
@@ -277,11 +300,11 @@ pub enum AssociationStrategy {
     ///
     /// | Scene | Median per scan |
     /// |---|---|
-    /// | 10, 50, 100 and 200 `Aircraft`, 400 m apart, `k_best = 50` | 0.6, 5, 14 and 46 ms |
-    /// | One target among 10, 40, 100 and 200 false alarms, `k_best = 250` | 1.7, 4, 10 and 22 ms |
+    /// | 10, 50, 100 and 200 `Aircraft`, 400 m apart, `k_best = 50` | 0.5, 2.6, 5.5 and 12 ms |
+    /// | One target among 10, 40, 100 and 200 false alarms, `k_best = 250` | 1.5, 4, 9 and 19 ms |
     ///
-    /// One list for the scene took 0.2 to 2 ms in the first row and 0.4 to 6 ms in
-    /// the second. Single scans took up to 82 ms in the first row and 49 ms in the
+    /// One list for the scene took 0.2 to 1.5 ms in the first row and 0.4 to 5 ms in
+    /// the second. Single scans took up to 15 ms in the first row and 44 ms in the
     /// second, and there is no upper bound. While the machine was busy with other
     /// work, medians were up to three times as high. The bench `tracker_step`
     /// measures ten close targets among ten false alarms and 50 separate ones

@@ -35,7 +35,7 @@ At the start of a scan, the clusters in which some kept hypothesis has a track w
 
 ### Requirement: Splitting clusters
 
-After a scan, each cluster SHALL be split into the connected components of its tracks and uncommitted detections, where a detection is linked to a track if a kept hypothesis assigned it to the track or started the track from it. Being inside a gate SHALL NOT link them. Each component SHALL keep every distinct set of its uncommitted decisions that a kept hypothesis contains, ranked by score. A cluster with no track and no uncommitted detection SHALL be removed.
+After a scan, each cluster SHALL be split into the connected components of its tracks and uncommitted detections, where a detection is linked to a track if a kept hypothesis assigned it to the track or started the track from it. Being inside a gate SHALL NOT link them. Each component SHALL keep every distinct set of its uncommitted decisions that a kept hypothesis contains, ranked by score. A cluster SHALL be removed when its hypotheses and uncommitted records name no track and no detection.
 
 #### Scenario: Groups separate once their shared detection is committed
 
@@ -155,7 +155,7 @@ Processing the same scans with the same configuration SHALL produce the same clu
 
 ### Requirement: Bounded hypothesis storage
 
-After each scan, the hypothesis trees SHALL hold track states and association records only for kept hypotheses and their most recent N scans, and SHALL release everything else, including the track states of a committed scan. Every cluster SHALL contain a track or an uncommitted detection. Outside the trees, the tracker may keep, for each ID that a kept hypothesis contains, a state history bounded by the track's configured maximum length, and innovation statistics of constant size.
+After each scan, the hypothesis trees SHALL hold track states and association records only for kept hypotheses and their most recent N scans, and SHALL release everything else, including the track states of a committed scan. Every cluster SHALL contain a current track, or a track or detection of an uncommitted record. Outside the trees, the tracker may keep, for each ID in a kept hypothesis, a state history bounded by the track's maximum length, and innovation statistics of constant size.
 
 #### Scenario: Storage does not grow with time
 

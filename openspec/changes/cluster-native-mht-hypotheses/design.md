@@ -186,17 +186,23 @@ Median per scan in a release build on the maintainer's machine, N = 3:
 | New bench: 50 Aircraft, 400 m, 20 false alarms, k = 50 | 12 ms | 20 ms |
 | `MhtTree` benches with about 20 and 50 detections, k = 100 | 0.6 and 1.1 ms | 10 ms, unchanged |
 
-**Measured with the finished tracker** on an Apple A18 Pro, on battery and with other work running (load averages from 5 to 27 on six cores). Medians of single scans over repeated runs:
+**Gating costs (states of all clusters) × (all detections).** With one list, the hypothesis limit also kept the number of distinct states low. With clusters it grows with the number of targets, and nearly every pair is far apart. `ScanModel` therefore first tests single components of the residual r: `rᵀS⁻¹r ≥ rᵢ² / Sᵢᵢ`, so `rᵢ² > gate · Sᵢᵢ` for one i decides that the detection is outside, without an allocation or a solve. A relative margin of 1e-9 keeps rounding from rejecting a detection on the gate. A unit test compares the gated detections with and without the test. 480 short runs of the tracker (four classes, gates of 9, 50 and infinity, k = 3 and 50) reported bit for bit the same tracks and innovation statistics before and after.
+
+**Measured with the finished tracker** on an Apple A18 Pro, on battery. Medians of single scans over repeated runs. "Before" is without the test of single components and on a machine with other work running (load averages from 5 to 27 on six cores); "after" is with it, at load averages of 3 to 4:
+
+| Scene | Before | After | Budget |
+|---|---|---|---|
+| Existing bench | 1.3, 1.5, 1.5, 1.8, 2.2, 2.2, 2.9 ms | 1.1, 1.1, 1.1 ms | met |
+| New bench, all 50 targets confirmed in the median scan | 7.0, 9.8, 11.0, 14.5, 17.1 ms; 20.7, 24.1, 28.0 ms at load averages of 19 to 48 | 3.4, 3.4, 3.4 ms | met after; before, exceeded at the highest loads |
+
+Both versions at the same load, 40 scans and four seeds, median CPU time per scan with k = 50: 50 Aircraft with 20 false alarms 6.1 → 3.3 ms, 100 Aircraft 12.5 → 5.9 ms, 200 Aircraft 42 → 13 ms, 100 Aircraft with 100 false alarms 27 → 8.4 ms.
 
 | Scene | Medians | Budget |
 |---|---|---|
-| Existing bench | 1.3, 1.5, 1.5, 1.8, 2.2, 2.2, 2.9 ms | met |
-| New bench, all 50 targets confirmed in the median scan | 7.0, 9.8, 11.0, 14.5, 17.1 ms | met |
 | `MhtTree`, about 20, 50 and 100 detections | 1.1, 1.7, 3.2 ms and 1.3, 2.5, 4.0 ms | met |
 
-- The longest single scan in the run with the least disturbance was 3.6 ms for the existing bench and 14.6 ms for the new one. Other runs had outliers of up to 0.7 s (1.3 s for `MhtTree`). The machine entered sleep during several of the runs, so these say nothing about the code.
+- The longest single scan was 2.2 ms for the existing bench and 5.1 ms for the new one in the runs "after". The runs "before" had outliers of up to 0.7 s (1.3 s for `MhtTree`). The machine entered sleep during several of the runs, so these say nothing about the code.
 - The new bench uses one false-alarm box over the whole line, detections at every scan and ten untimed scans.
-
 - 20 ms leaves room for a loaded machine: medians of the existing bench ranged from 0.7 to 1.6 ms with the load. It is 2% of a one-second scan interval.
 - The budgets are measured with Criterion and recorded. They are not a CI gate, because shared runners are too noisy.
 - Two counts are checked in tests: one prediction per distinct track state per scan over all clusters, and at most H + k·M assignment solutions for a group with H parents and M detections.
@@ -231,7 +237,7 @@ Test targets: **conf** is `mht_conformance`, **unit** the unit tests of `thresh-
 | Two distant groups have separate lists | conf `clustered::c7_groups_never_share_a_list` |
 | A rival hypothesis links two clusters | conf `clustered::c8_groups_meet_and_separate` |
 | Clusters of different age merge | conf `clustered::c9_clusters_of_different_age_merge` |
-| Merging under a limit is exact | unit `cluster::a_merge_keeps_the_best_of_all_combinations` |
+| Merging under a limit is exact | unit `cluster::a_merge_keeps_the_best_of_all_combinations`; that a scan applies the limit: unit `forest::merged_lists_are_limited_before_the_scan_is_expanded` |
 | Groups separate once their shared detection is committed | conf `clustered::c8_groups_meet_and_separate` |
 | Detection that every hypothesis calls a false alarm | unit `cluster::a_false_alarm_in_every_hypothesis_becomes_a_part_of_its_own`, `forest::a_cluster_disappears_when_its_last_decision_is_committed` |
 | Conformance with the exhaustive reference | conf `clustered::clusters_conform_for_c1_to_c5_at_each_depth`, `..._for_c6_...`, `..._for_the_crossing_fixture_...`, and the three tests of C7 to C9 |
@@ -259,6 +265,7 @@ These were taken so that the work could start. Please confirm each in the pull r
 - **Taken:** each cluster keeps up to `k_best` hypotheses.
 - **Alternative:** share one limit among the clusters, for example by keeping the k best global hypotheses. Not chosen: unrelated targets would compete again, which is the limit this change removes. Storage would be bounded for the scene and not per cluster.
 - **Consequence:** time and memory grow with the number of clusters. A scene with 50 separate targets can hold 50 lists.
+- **Consequence:** more tracks on false alarms are confirmed in dense clutter at the same settings, because births of different clusters no longer displace each other. With one Aircraft among 45 false alarms per scan in 500 × 500 × 100 m, k = 50 and λ_B = 0.1 λ_FA, 0.65 confirmed tracks on average were more than 50 m from the target, against 0.45 with one list (60 seeds, paired difference 0.20 ± 0.03). One list does the same as its limit grows: 0.63 at k = 100 and 0.78 at k = 400. With λ_B = 0.01 λ_FA the clustered tracker had 0.13.
 
 ### CD2. The tracker always clusters
 
@@ -275,6 +282,7 @@ These were taken so that the work could start. Please confirm each in the pull r
 ## Risks / Trade-offs
 
 - **[A large group is still one list]** Dense targets or clutter with wide gates can connect most of the scene. `k_best` must then exceed the detections that this group receives. → Documented with measured scenes. The result is about today's.
+- **[A long line of young tracks is one group for a scan]** Unknown targets 400 m apart are linked through tracks that missed a scan, whose gate reaches about 460 m. 200 of them were one group at scans 3, 6, 9, 12 and 15, and were all confirmed only at scans 17 to 18; 400 at scans 28 to 32. At 1000 m, 400 were confirmed at scans 6 to 9. → Documented with these numbers. Between such scans the clusters separate again, because they split on kept decisions.
 - **[A merge drops hypotheses]** Two lists of 50 become one of 50 → exact selection; the best survives; stated in the spec.
 - **[Longest scans]** 57 ms was seen for 50 Aircraft 200 m apart [P], when many lists merged → recorded by the bench, documented, no bound promised.
 - **[Changes in `tree.rs` alter `MhtTree`]** → Its tests, the conformance tests and the ranking reference pass unedited. The one allowed edit is a type signature.
