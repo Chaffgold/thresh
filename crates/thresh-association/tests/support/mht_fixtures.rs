@@ -2,7 +2,8 @@
 //!
 //! C1–C5 come from design.md Decision 6 of the
 //! `resolve-stonesoup-mht-imm-claims` change. C6 and the crossing fixture
-//! come from Decision 10 of `rebuild-native-mht-hypothesis-history`.
+//! come from Decision 10 of `rebuild-native-mht-hypothesis-history`. C7–C9
+//! come from Decision 8 of `cluster-native-mht-hypotheses`.
 
 use super::mht_crossing::{PlanarFixture, PlanarPrior};
 use super::mht_oracle::{Fixture, Prior};
@@ -88,6 +89,67 @@ pub fn c6_five_scans() -> Fixture {
         &[&[2.1], &[3.0], &[5.0], &[4.4], &[0.3]],
         None,
     )
+}
+
+/// Distance between the two groups of C7, far outside every gate.
+const GROUP_DISTANCE: f64 = 1000.0;
+
+/// C2 and C3 side by side, [`GROUP_DISTANCE`] apart. No gate ever contains a
+/// detection of the other group.
+pub fn c7_two_separate_groups() -> Fixture {
+    let (near, far) = (c2_two_target_confirmation(), c3_recent_agreement());
+    let shifted = |name, prior: Prior| Prior {
+        name,
+        mean: prior.mean + GROUP_DISTANCE,
+        ..prior
+    };
+    let scans = near.scans.iter().zip(&far.scans).map(|(near, far)| {
+        let far = far.iter().map(|z| z + GROUP_DISTANCE);
+        near.iter().copied().chain(far).collect()
+    });
+    Fixture {
+        name: "C7 two separate groups",
+        priors: vec![
+            TRACK_A,
+            TRACK_B,
+            shifted("C", TRACK_A),
+            shifted("D", TRACK_B),
+        ],
+        scans: scans.collect(),
+        ..near
+    }
+}
+
+/// Two tracks that share no detection until scan 2, whose only detection lies
+/// between them. Only a track that was missed at scan 1 has it in its gate.
+pub fn c8_meeting_groups() -> Fixture {
+    let scans: &[&[f64]] = &[&[0.1, 7.8], &[4.0], &[0.2, 8.1], &[-0.1, 7.9]];
+    Fixture {
+        priors: vec![
+            TRACK_A,
+            Prior {
+                mean: 8.0,
+                ..TRACK_B
+            },
+        ],
+        ..two_track_fixture("C8 meeting groups", scans, Some(GATE))
+    }
+}
+
+/// C4's model with a detection at scan 2 that can start a second track, and
+/// one at scan 3 that both tracks can have.
+pub fn c9_joining_birth() -> Fixture {
+    Fixture {
+        name: "C9 joining birth",
+        scans: vec![
+            vec![0.1],
+            vec![-0.1, 6.0],
+            vec![3.0],
+            vec![0.0, 6.1],
+            vec![0.1, 5.9],
+        ],
+        ..c4_birth_across_a_miss()
+    }
 }
 
 /// Two tracks whose paths cross at scan 2, with one detection

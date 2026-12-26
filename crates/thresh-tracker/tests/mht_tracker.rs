@@ -6,8 +6,8 @@
 //! exact or drawn from a generator with a fixed seed.
 //!
 //! The two tests named `characterisation_*` are not requirements. They record
-//! how the tracker behaves in scenes at the edge of what one list of
-//! hypotheses can hold, and assert only what the documentation claims.
+//! how the tracker behaves in scenes in which many hypotheses compete, and
+//! assert only what the documentation claims.
 
 use nalgebra::{DMatrix, DVector};
 use rand::rngs::StdRng;
@@ -736,67 +736,178 @@ fn empty_first_scan_then_several_births_in_one_scan() {
     );
 }
 
-/// Number of targets in [`ten_targets_run`].
-const TEN: usize = 10;
+/// Targets that appear in the same scan in a line along x and fly at a common
+/// velocity of (5, 3, 0) m/s, with false alarms around them.
+struct Line {
+    targets: usize,
+    spacing: f64,
+    class: TargetClass,
+    /// False alarms per scan, uniform over the length of the line and 1 km in
+    /// y and z.
+    false_alarms: usize,
+}
 
-/// Ten targets of unknown class that appear together, `spacing` metres apart
-/// in a line, and fly at a common velocity for 40 scans. Detections have 5 m
-/// of noise from a fixed seed, every target is detected at every scan, and
-/// there is no clutter.
-///
-/// Returns, for each scan, how many targets have a confirmed track within
-/// half the spacing (at most [`FOLLOW_RADIUS_M`]).
-fn ten_targets_run(spacing: f64) -> Vec<usize> {
+impl Line {
+    fn truth(&self, target: usize, scan: usize) -> [f64; 3] {
+        let t = scan as f64;
+        [self.spacing * target as f64 + 5.0 * t, 3.0 * t, 50.0]
+    }
+
+    /// Runs 40 scans from seed 42. Every target is detected at every scan with
+    /// 5 m of noise. Returns, for each scan, how many targets have a confirmed
+    /// track within `radius`.
+    fn run(&self, radius: f64) -> Vec<usize> {
+        let mut rng = StdRng::seed_from_u64(42);
+        let noise = Normal::new(0.0, NOISE_SIGMA_M).expect("a valid deviation");
+        let mut tracker = mht_tracker(clean_target_strategy());
+        (1..=40)
+            .map(|scan| {
+                let mut detections: Vec<_> = (0..self.targets)
+                    .map(|target| self.truth(target, scan).map(|c| c + noise.sample(&mut rng)))
+                    .collect();
+                detections.extend((0..self.false_alarms).map(|_| {
+                    let x = self.spacing * self.targets as f64 * rng.random::<f64>();
+                    let y = 1000.0 * rng.random::<f64>() - 500.0;
+                    let z = 1000.0 * rng.random::<f64>() - 500.0;
+                    [x, y, z]
+                }));
+                let detections = detections.into_iter();
+                let classed: Vec<_> = detections.map(|z| (detection(z), self.class)).collect();
+                tracker.step_classed(&classed, 1.0);
+                self.confirmed_within(radius, &tracker.tracks, scan)
+            })
+            .collect()
+    }
+
+    fn confirmed_within(&self, radius: f64, report: &[Track], scan: usize) -> usize {
+        let is_tracked = |target: &usize| {
+            report.iter().any(|track| {
+                track.lifecycle == TrackState::Confirmed
+                    && position_error(track, self.truth(*target, scan)) < radius
+            })
+        };
+        (0..self.targets).filter(is_tracked).count()
+    }
+}
+
+/// Requires that every target of the line has a confirmed track within 25 m
+/// after some scan no later than scan 10, and after scan 40.
+fn assert_line_is_confirmed_by_scan_ten(line: &Line) {
+    let confirmed = line.run(25.0);
+    let all = confirmed.iter().position(|&count| count == line.targets);
+    let all = all.map(|index| index + 1);
+    println!(
+        "all {} targets confirmed at scan {all:?}; confirmed after each scan: {confirmed:?}",
+        line.targets
+    );
+    assert!(
+        all.is_some_and(|scan| scan <= 10),
+        "all {} targets confirmed at scan {all:?}, expected at scan 10 or earlier: {confirmed:?}",
+        line.targets
+    );
+    assert_eq!(confirmed[39], line.targets, "after scan 40: {confirmed:?}");
+}
+
+/// `mht-tracking` "Fifty targets appear together": the targets are far enough
+/// apart to have a list of hypotheses each, so they do not compete for the
+/// limit of 50.
+#[test]
+fn fifty_targets_that_appear_together_are_all_confirmed() {
+    assert_line_is_confirmed_by_scan_ten(&Line {
+        targets: 50,
+        spacing: 400.0,
+        class: TargetClass::Unknown,
+        false_alarms: 0,
+    });
+}
+
+/// `mht-tracking` "Twenty targets in clutter".
+#[test]
+fn twenty_targets_in_clutter_are_all_confirmed() {
+    assert_line_is_confirmed_by_scan_ten(&Line {
+        targets: 20,
+        spacing: 400.0,
+        class: TargetClass::Aircraft,
+        false_alarms: 8,
+    });
+}
+
+/// Positions of two formations of three targets. Each flies in a line along x
+/// with 60 m between its targets. They approach each other at 20 m/s, 30 m
+/// apart in y, pass between scans 20 and 32, and are 280 m apart again at the
+/// end.
+fn passing_formations(scan: usize) -> [[f64; 3]; 6] {
+    let t = scan as f64;
+    std::array::from_fn(|target| {
+        let (formation, place) = (target / 3, (target % 3) as f64);
+        let x = -200.0 - 60.0 * place + 10.0 * t;
+        if formation == 0 {
+            [x, 0.0, 50.0]
+        } else {
+            [-x, 30.0, 50.0]
+        }
+    })
+}
+
+/// Two groups that meet and part: while the formations pass, detections of one
+/// lie in the gates of the other, so their hypotheses are in one list. Every
+/// target keeps the ID that it had before, and no other track is reported.
+#[test]
+fn passing_formations_keep_their_ids() {
     let mut rng = StdRng::seed_from_u64(42);
     let noise = Normal::new(0.0, NOISE_SIGMA_M).expect("a valid deviation");
-    let truth = |target: usize, scan: usize| {
-        let t = scan as f64;
-        [spacing * target as f64 + 5.0 * t, 3.0 * t, 50.0]
-    };
-    let radius = (spacing / 2.0).min(FOLLOW_RADIUS_M);
     let mut tracker = mht_tracker(clean_target_strategy());
-    (1..=40)
-        .map(|scan| {
-            let detections: Vec<_> = (0..TEN)
-                .map(|target| detection(truth(target, scan).map(|c| c + noise.sample(&mut rng))))
-                .collect();
-            tracker.step(&detections, 1.0);
-            let tracked = |target: &usize| {
-                tracker.tracks.iter().any(|track| {
-                    track.lifecycle == TrackState::Confirmed
-                        && position_error(track, truth(*target, scan)) < radius
-                })
-            };
-            (0..TEN).filter(tracked).count()
-        })
-        .collect()
+    let mut before = None;
+    for scan in 1..=46 {
+        let truth = passing_formations(scan);
+        let noisy = truth.map(|position| detection(position.map(|c| c + noise.sample(&mut rng))));
+        tracker.step(&noisy, 1.0);
+        if scan < 15 {
+            continue;
+        }
+        let ids = truth.map(|position| {
+            let track = confirmed_track_near(&tracker.tracks, position);
+            track.expect("a confirmed track at every target").id
+        });
+        assert_eq!(*before.get_or_insert(ids), ids, "scan {scan}");
+        assert_eq!(tracker.tracks.len(), 6, "scan {scan}");
+    }
 }
 
 /// Characterisation, not a requirement: ten targets that appear in the same
 /// scan.
 ///
-/// One list of 50 hypotheses covers the whole scene, and ten uncertain
-/// births compete for it. The targets are therefore confirmed one after
-/// another over many scans, not all at scan 3 as a single target is. At
-/// 200 m they are all tracked in the end, which is all this test asserts.
+/// At 200 m, a detection is in the gates of neighbouring tracks only while
+/// those are young and their velocity is unknown. The targets separate into
+/// groups with 50 hypotheses each, and are confirmed within a few scans. The
+/// test asserts only that all ten are tracked in the end.
 ///
-/// At 20 m each detection also fits its neighbours' tracks, and the list is
-/// too short for the scene: only some of the ten are tracked after 40 scans.
-/// That result is printed and not asserted. `cargo test -- --nocapture`
-/// shows both.
+/// At 20 m each detection also fits its neighbours' tracks. The ten are one
+/// group with one list, which is too short for them: only some are tracked
+/// after 40 scans. That result is printed and not asserted.
+/// `cargo test -- --nocapture` shows both.
 #[test]
 fn characterisation_ten_simultaneous_targets() {
-    let apart = ten_targets_run(200.0);
-    let all_confirmed = apart.iter().position(|&tracked| tracked == TEN);
+    let ten_targets = |spacing: f64| {
+        let line = Line {
+            targets: 10,
+            spacing,
+            class: TargetClass::Unknown,
+            false_alarms: 0,
+        };
+        line.run((spacing / 2.0).min(FOLLOW_RADIUS_M))
+    };
+    let apart = ten_targets(200.0);
+    let all_confirmed = apart.iter().position(|&tracked| tracked == 10);
     println!(
         "ten targets 200 m apart: all confirmed at scan {:?}; confirmed after each scan: {apart:?}",
         all_confirmed.map(|index| index + 1)
     );
-    assert_eq!(apart[39], TEN, "targets tracked after scan 40");
+    assert_eq!(apart[39], 10, "targets tracked after scan 40");
 
-    let close = ten_targets_run(20.0);
+    let close = ten_targets(20.0);
     println!(
-        "ten targets 20 m apart: {} of {TEN} confirmed after scan 40; after each scan: {close:?}",
+        "ten targets 20 m apart: {} of 10 confirmed after scan 40; after each scan: {close:?}",
         close[39]
     );
 }

@@ -309,7 +309,7 @@ pub fn cluster_tracks(
 }
 
 /// Find the root of `x` in the union-find forest, compressing the path.
-fn find_root(parent: &mut [usize], mut x: usize) -> usize {
+pub(crate) fn find_root(parent: &mut [usize], mut x: usize) -> usize {
     while parent[x] != x {
         parent[x] = parent[parent[x]]; // path compression
         x = parent[x];
@@ -318,7 +318,7 @@ fn find_root(parent: &mut [usize], mut x: usize) -> usize {
 }
 
 /// Merge the sets holding `a` and `b`; the root of `a` becomes the joint root.
-fn union_sets(parent: &mut [usize], a: usize, b: usize) {
+pub(crate) fn union_sets(parent: &mut [usize], a: usize, b: usize) {
     let ra = find_root(parent, a);
     let rb = find_root(parent, b);
     if ra != rb {
