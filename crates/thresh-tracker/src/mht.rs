@@ -67,7 +67,14 @@ struct InnovationLikelihood {
     factor: Cholesky<f64, Dyn>,
     /// `−½ (m ln 2π + ln det S)`, the log density at a zero residual.
     log_peak: f64,
+    /// For each component of the residual, a square above which the detection
+    /// is outside the gate whatever the other components are.
+    largest_squares: DVector<f64>,
 }
+
+/// Widens the test of single components, so that rounding cannot make it
+/// reject a detection that the full distance would place on the gate.
+const COMPONENT_GATE_MARGIN: f64 = 1.0 + 1e-9;
 
 impl InnovationLikelihood {
     /// `None` if `innovation_covariance` has no Cholesky factor, or if the
@@ -80,12 +87,35 @@ impl InnovationLikelihood {
     /// The update forms S by the same expression from the same values, so the
     /// test here gives the answer it will get, and a track that the update
     /// would panic on is unassignable instead.
-    fn new(innovation_covariance: DMatrix<f64>) -> Option<Self> {
+    fn new(innovation_covariance: DMatrix<f64>, gate: f64) -> Option<Self> {
         let dim = innovation_covariance.nrows() as f64;
+        let largest_squares = innovation_covariance
+            .diagonal()
+            .map(|variance| gate * COMPONENT_GATE_MARGIN * variance);
         innovation_covariance.clone().try_inverse()?;
         let factor = Cholesky::new(innovation_covariance)?;
         let log_peak = -0.5 * (dim * (2.0 * PI).ln() + factor.ln_determinant());
-        Some(Self { factor, log_peak })
+        Some(Self {
+            factor,
+            log_peak,
+            largest_squares,
+        })
+    }
+
+    /// Whether one component of the residual alone places the detection
+    /// outside the gate. That holds if `rᵢ² > gate · Sᵢᵢ`, because
+    /// `rᵀS⁻¹r ≥ rᵢ² / Sᵢᵢ`.
+    ///
+    /// In a large scene nearly every pair of a track and a detection is far
+    /// apart, and this decides it without an allocation or a solve. `false`
+    /// decides nothing. It is the answer for a NaN, for an infinite gate and
+    /// for a detection of another length than the prediction.
+    fn component_exceeds_gate(&self, position: &DVector<f64>, predicted: &DVector<f64>) -> bool {
+        let residuals = position.iter().zip(predicted).map(|(z, p)| z - p);
+        position.len() == predicted.len()
+            && residuals
+                .zip(&self.largest_squares)
+                .any(|(residual, largest)| residual * residual > *largest)
     }
 
     fn evaluate(&self, residual: &DVector<f64>) -> Innovation {
@@ -99,30 +129,34 @@ impl InnovationLikelihood {
 
 /// The tracker's tracks as the hypotheses see them during one scan.
 ///
-/// A model is valid for one scan only: it fixes the time step, and it caches
-/// transition matrices that depend on the step and on the registry.
+/// A model is valid for one scan only: it fixes the time step and the gate, and
+/// it caches transition matrices that depend on the step and on the registry.
 pub(crate) struct ScanModel<'a> {
     heads: &'a HeadRegistry,
     observation_matrix: &'a DMatrix<f64>,
     measurement_noise: &'a DMatrix<f64>,
     dt: f64,
+    gate: f64,
     /// The forest predicts through a shared reference.
     cv_cache: RefCell<CvTransitionCache>,
 }
 
 impl<'a> ScanModel<'a> {
-    /// A model for one scan, `dt` after the previous one.
+    /// A model for one scan, `dt` after the previous one. `gate` is the largest
+    /// squared Mahalanobis distance of an assignment.
     pub(crate) fn new(
         heads: &'a HeadRegistry,
         observation_matrix: &'a DMatrix<f64>,
         measurement_noise: &'a DMatrix<f64>,
         dt: f64,
+        gate: f64,
     ) -> Self {
         Self {
             heads,
             observation_matrix,
             measurement_noise,
             dt,
+            gate,
             cv_cache: RefCell::new(CvTransitionCache::new()),
         }
     }
@@ -165,17 +199,24 @@ impl TrackModel for ScanModel<'_> {
             track,
             observation,
             predicted_measurement,
-            likelihood: InnovationLikelihood::new(innovation_covariance),
+            likelihood: InnovationLikelihood::new(innovation_covariance, self.gate),
         }
     }
 
+    /// Also `None` for some detections outside the gate, see
+    /// [`InnovationLikelihood::component_exceeds_gate`]. The forest applies the
+    /// gate to the others.
     fn innovation(
         &self,
         prediction: &PredictedTrack,
         (position, _): &Self::Detection,
     ) -> Option<Innovation> {
         let likelihood = prediction.likelihood.as_ref()?;
-        Some(likelihood.evaluate(&(position - &prediction.predicted_measurement)))
+        let predicted = &prediction.predicted_measurement;
+        if likelihood.component_exceeds_gate(position, predicted) {
+            return None;
+        }
+        Some(likelihood.evaluate(&(position - predicted)))
     }
 
     /// The forest asks for this only after [`Self::innovation`] returned a
@@ -295,15 +336,12 @@ impl Hypotheses {
 
     /// Processes one scan and returns the tracks to report: those of the
     /// best hypothesis, sorted by ID, each with its history.
-    ///
-    /// `gate` is the largest squared Mahalanobis distance of an assignment.
     pub(crate) fn step(
         &mut self,
         model: &ScanModel<'_>,
         detections: &[(DVector<f64>, TargetClass)],
-        gate: f64,
     ) -> Vec<Track> {
-        let committed = self.forest.step(model, detections, Some(gate));
+        let committed = self.forest.step(model, detections, Some(model.gate));
         if let Some(record) = committed.filter(|record| record.scan > self.nis_reset_scan) {
             add_nis_samples(&mut self.committed_nis, &record);
         }
@@ -557,8 +595,13 @@ mod tests {
             }
         }
 
+        /// A model without a gate.
         fn model(&self, dt: f64) -> ScanModel<'_> {
-            ScanModel::new(&self.heads, &self.h, &self.r, dt)
+            self.gated_model(dt, f64::INFINITY)
+        }
+
+        fn gated_model(&self, dt: f64, gate: f64) -> ScanModel<'_> {
+            ScanModel::new(&self.heads, &self.h, &self.r, dt, gate)
         }
     }
 
@@ -857,6 +900,60 @@ mod tests {
             (innovation.log_density - log_density).abs() < 1e-12 * log_density.abs(),
             "{innovation:?} {log_density}"
         );
+    }
+
+    /// The test of single components skips detections outside the gate only.
+    /// The residuals point in many directions and end just inside, on and just
+    /// outside the gate, under a noise whose axes are strongly correlated.
+    #[test]
+    fn the_component_test_does_not_change_which_detections_are_gated() {
+        const GATE: f64 = 9.0;
+        let mut fixture = Fixture::new(5.0);
+        let correlated = [100.0, 95.0, 0.0, 95.0, 100.0, -5.0, 0.0, -5.0, 1.0];
+        for noise in [
+            fixture.r.clone(),
+            DMatrix::from_row_slice(3, 3, &correlated),
+        ] {
+            fixture.r = noise;
+            let (open, gated) = (fixture.model(0.1), fixture.gated_model(0.1, GATE));
+            let centre = [100.0, 200.0, 50.0];
+            let prior = open.birth(&detection(centre, TargetClass::Unknown));
+            let prior = prior.expect("birth");
+            let (free, limited) = (open.predict(&prior), gated.predict(&prior));
+
+            let (mut inside, mut skipped) = (0, 0);
+            for direction in directions() {
+                let at = |scale: f64| {
+                    let seen = std::array::from_fn(|axis| centre[axis] + scale * direction[axis]);
+                    detection(seen, TargetClass::Unknown)
+                };
+                let unit = open.innovation(&free, &at(1.0)).expect("S is valid").d2;
+                for relative in [0.5, 1.0 - 1e-12, 1.0, 1.0 + 1e-12, 1.01, 2.0, 1e3] {
+                    let z = at((relative * GATE / unit).sqrt());
+                    let full = open.innovation(&free, &z).expect("S is valid");
+                    let tested = gated.innovation(&limited, &z);
+                    if tested.is_none() {
+                        assert!(full.d2 > GATE, "{direction:?} at {relative}: {full:?}");
+                        skipped += 1;
+                        continue;
+                    }
+                    assert_eq!(tested, Some(full), "{direction:?} at {relative}");
+                    inside += usize::from(full.d2 <= GATE);
+                }
+            }
+            println!("{inside} inside the gate, {skipped} outside skipped");
+            assert!(
+                inside > 26 && skipped > 26,
+                "{inside} inside, {skipped} skipped"
+            );
+        }
+    }
+
+    /// The 26 directions to the faces, edges and corners of a cube.
+    fn directions() -> impl Iterator<Item = [f64; 3]> {
+        let signs = [-1.0, 0.0, 1.0];
+        let all = (0..27).map(move |i| [signs[i / 9], signs[i / 3 % 3], signs[i % 3]]);
+        all.filter(|direction| *direction != [0.0; 3])
     }
 
     /// Updates and misses go through the class's own policies: the Unknown

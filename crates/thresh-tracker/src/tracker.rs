@@ -818,8 +818,9 @@ impl MultiObjectTracker {
             &self.observation_matrix,
             &self.measurement_noise,
             dt,
+            self.gate_threshold,
         );
-        self.tracks = hypotheses.step(&model, detections, self.gate_threshold);
+        self.tracks = hypotheses.step(&model, detections);
         true
     }
 
