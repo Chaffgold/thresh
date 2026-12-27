@@ -17,7 +17,7 @@ The system SHALL manage tracks through a lifecycle: Tentative → Confirmed → 
 - **THEN** the track SHALL transition to Coasting state and continue state propagation via prediction only (no measurement update)
 
 #### Scenario: Track deletion after max coast age
-- **WHEN** a coasting track has not received an association for max_coast_frames consecutive frames (configurable, default 5)
+- **WHEN** a coasting track has not received an association for `max_coast_age` consecutive frames (configurable; the policy default is 5 and class-specific heads override it)
 - **THEN** the track SHALL be deleted and its ID retired
 
 ### Requirement: Track birth from unassigned detections
@@ -44,7 +44,7 @@ The system SHALL create new tentative tracks from detections that were not assig
 The system SHALL support class-specific tracking configurations where different target classes (e.g., aerodynamic, ballistic, orbital) use different motion models, process noise parameters, and track management policies.
 
 #### Scenario: Heterogeneous target class tracking
-- **WHEN** detections are classified as either "aerodynamic" (using CTRV model) or "ballistic" (using the ballistic reentry model)
+- **WHEN** detections are classified as either aircraft (using the constant-velocity model) or ballistic (using the ballistic reentry model)
 - **THEN** each track SHALL use the motion model and noise parameters appropriate to its classified target type
 
 #### Scenario: Class reclassification

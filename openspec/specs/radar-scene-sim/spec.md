@@ -8,12 +8,12 @@ Optional scene-level radar simulation in `thresh-synth`, gated behind the `radar
 The system MUST gate all radar scene simulation functionality behind the `radar-scene` Cargo feature flag. When the feature is not enabled, no Python, PyO3, or RadarSimPy/mpar-sim dependencies MUST be compiled or required. When enabled, the module MUST link against PyO3 and require a Python environment with RadarSimPy or mpar-sim installed.
 
 #### Scenario: Build without radar-scene feature
-- **GIVEN** the thresh crate is compiled with default features (no `radar-scene`)
+- **GIVEN** the `thresh-synth` crate is compiled with default features (no `radar-scene`)
 - **WHEN** the build completes
 - **THEN** the binary MUST compile successfully without any Python installation and MUST NOT contain radar scene simulation entry points
 
 #### Scenario: Build with radar-scene feature
-- **GIVEN** the thresh crate is compiled with `--features radar-scene` and Python 3.9+ with RadarSimPy is available
+- **GIVEN** the `thresh-synth` crate is compiled with `--features radar-scene` and Python 3.9+ with RadarSimPy is available
 - **WHEN** the build completes
 - **THEN** the radar scene simulation API MUST be accessible and functional
 

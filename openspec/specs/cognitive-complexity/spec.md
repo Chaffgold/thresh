@@ -40,9 +40,9 @@ The `Trajectory::generate` function in `crates/thresh-synth/src/trajectory.rs` S
 - **THEN** `Trajectory::generate` SHALL report cognitive complexity ≤ 15, AND all existing `thresh-synth` trajectory tests SHALL pass unchanged, AND the refactored function SHALL produce identical waypoint output to the previous implementation for the same input segments
 
 ### Requirement: Orbital RK4 propagator step cognitive complexity
-The RK4 propagator step function in `crates/thresh-synth/src/orbital.rs` SHALL have a cognitive complexity of at most 15 as measured by SonarCloud rule `rust:S3776`, with the per-stage (k1/k2/k3/k4) computation extracted into a shared helper. The system MUST support this.
+The RK4 propagator step function (`rk4_step` in `crates/thresh-core/src/orbital/integrate.rs`, used by the `thresh-synth` orbital propagator) SHALL have a cognitive complexity of at most 15 as measured by SonarCloud rule `rust:S3776`, with the per-stage (k1/k2/k3/k4) computation extracted into a shared helper. The system MUST support this.
 
 #### Scenario: RK4 propagator step below complexity threshold
-- **WHEN** SonarCloud analyzes the refactored orbital `orbital.rs` propagator and the existing orbital propagation tests are run
+- **WHEN** SonarCloud analyzes the refactored orbital propagator step and the existing orbital propagation tests are run
 - **THEN** the RK4 step function SHALL report cognitive complexity ≤ 15, AND all existing `thresh-synth` orbital propagation tests SHALL pass unchanged, AND the refactored propagator SHALL produce numerically identical state updates to the previous implementation for the same initial conditions
 

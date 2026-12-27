@@ -10,8 +10,8 @@ per-class physical speed and turn-rate bounds.
 ### Requirement: Kinematic vehicle motion model
 
 `thresh-synth` MUST provide a kinematic bicycle trajectory segment (steering
-angle, acceleration, wheelbase) alongside the existing `Cv`/`Ca`/`Ctrv`/
-`Ballistic` segments.
+angle, acceleration, wheelbase) alongside the existing `Cv`/`Ca`/`Ctrv`
+segments.
 
 #### Scenario: Bicycle-model segment produces a steered path
 
@@ -23,8 +23,7 @@ non-zero steering angle and a finite wheelbase
 
 #### Scenario: Existing segment types are unchanged
 
-**WHEN** a trajectory is generated from a `Cv`, `Ca`, `Ctrv`, or `Ballistic`
-segment
+**WHEN** a trajectory is generated from a `Cv`, `Ca`, or `Ctrv` segment
 
 **THEN** its output is unchanged by this addition.
 
