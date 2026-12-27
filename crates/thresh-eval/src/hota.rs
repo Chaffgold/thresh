@@ -1,6 +1,7 @@
 //! HOTA (Higher Order Tracking Accuracy) metric.
 //!
-//! HOTA = sqrt(DetA * AssA), integrated over IoU thresholds.
+//! HOTA = sqrt(DetA * AssA), averaged over position-distance thresholds in metres.
+//! Matching uses the Euclidean distance, not IoU.
 
 use crate::matching::{FrameData, match_frame};
 

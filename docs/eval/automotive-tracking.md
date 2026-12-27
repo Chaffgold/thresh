@@ -26,16 +26,20 @@ Two drivers exercise the automotive tracker (`MultiObjectTracker::new_automotive
    (optionally perturbed with Gaussian noise of `--noise-sigma` metres), the
    tracker steps in the nuScenes global frame, and confirmed tracks are scored
    with `thresh-eval`: class-blind MOTA/MOTP/IDF1/HOTA plus the per-class
-   breakdown and the class-averaged MOTA
+   breakdown (with AMOTA and AMOTP) and the class-averaged MOTA
    (`thresh-eval::per_class`, filter-then-evaluate per the nuScenes
    convention).
 
    **Scope note:** the harness currently feeds ground-truth-derived detections
    (ideal or noise-perturbed), so its numbers measure the *tracking* layer —
-   association, lifecycle, per-class priors — not detection quality. Scores
-   from a real detector (and with it score-thresholded AMOTA over recall
-   points) arrive with the learned automotive detector follow-on;
-   `compute_amota` documents this simplification.
+   association, lifecycle, per-class priors — not detection quality.
+   AMOTA and AMOTP follow the nuScenes devkit, but every annotation has the
+   score 1.0, so all tracks have the same score and the average covers a single
+   operating point. The output says so. These values are not comparable with
+   the published ones below; that needs the scores of a real detector, which
+   arrive with the learned automotive detector follow-on. The devkit also
+   filters by class range and interpolates ground truth, which this driver does
+   not do.
 
 ## Published baselines (context)
 
@@ -84,10 +88,16 @@ Run on 2026-06-10 over all 10 `v1.0-mini` scenes (18,538 GT objects, 2 m
 threshold, CPU-only; the mini download is ~4 GB and publicly fetchable —
 no registration or GPU required):
 
-| Run | Overall MOTA | Class-avg MOTA | MOTP | IDF1 | HOTA | IDSW |
+| Run | Overall MOTA | Class-avg MOTA | MOTP | IDF1 (old definition) | HOTA | IDSW |
 |---|---|---|---|---|---|---|
 | Ideal detections (σ = 0) | **0.9251** | 0.8740 | 0.016 m | 0.9708 | 0.9318 | 336 |
 | Perturbed (σ = 0.3 m) | **0.8484** | 0.7566 | 0.442 m | 0.9709 | 0.8273 | 1761 |
+
+**The IDF1 values are not identity scores.** They predate
+`fix-identity-and-amota-metrics` (2026-12-26) and count per-frame matches, which
+is why IDF1 hardly differs between the rows although the ID switches rise from 336 to
+1761. With the current definition they would be lower. They have not been
+measured again, because that needs the dataset.
 
 Per-class MOTA (ideal): Truck 0.950, Car 0.918, Pedestrian 0.898, Bus 0.873,
 Motorcycle 0.866, Bicycle 0.860, Unknown 0.753 (non-automotive nuScenes

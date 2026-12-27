@@ -43,6 +43,12 @@ MOTA ≈ 0.9. The ~10% gap is dominated by the pre-confirmation warm-up (the
 first few frames have ground truth but no confirmed track) plus occasional
 missed detections. **0 ID switches** and IDF1 ≈ 0.95 indicate stable identity.
 
+IDF1 was redefined on 2026-12-26 (`fix-identity-and-amota-metrics`): it now
+matches trajectories over the whole sequence instead of counting per-frame
+matches. The table above was measured again with the new definition and did not
+change. The definitions differ only when a target or a track changes partner,
+and all runs on this page have 0 ID switches.
+
 The IMM fixes changed the numbers. The four-mode bank's turn modes now carry
 their own altitude, so at the scenarios' 1–1.5 km altitude the combined
 estimate no longer carries a floor-share × altitude bias in z (about 20 m at

@@ -13,6 +13,12 @@ JPDA and MHT data association, SafeTensors weight loading, Rust-native DETR dete
 
 ### Added
 
+#### AMOTA and AMOTP (`fix-identity-and-amota-metrics`)
+- `thresh_eval::compute_amota` computes AMOTA and AMOTP as the nuScenes devkit does, from one confidence score per track (`mean_track_scores` averages the scores of single observations). A track without a finite score is an error, and a sequence without ground truth has no value. In this definition ID switches barely count; use IDF1 to judge identities.
+- `build_classed_report_with_scores` adds AMOTA and AMOTP per class and as class means. `ClassReport` also gains IDF1. `eval-nuscenes` reports all of them and says that its track scores are uniform, so its AMOTA is not comparable with published results.
+- `MotMetricsBuilder::ingest` takes in a frame without computing the metrics. The dashboard uses it, so loading a recording computes them once.
+- `crates/thresh-eval/tests/identity_amota_reference.rs` compares IDF1 with TrackEval and AMOTA/AMOTP with the nuScenes devkit on 24 made-up sequences.
+
 #### MHT for many targets (`cluster-native-mht-hypotheses`)
 - `AssociationStrategy::Mht` is no longer limited to about ten simultaneous targets; see **Changed** below.
 - `thresh_association::mht::MhtForest`: MHT with one ranked list of hypotheses for each independent cluster of tracks and detections (`MhtCluster`). Clusters merge when a detection lies in the gates of tracks of both, and separate when no remaining hypothesis links them. Without a hypothesis limit, the hypotheses, scores and committed decisions are those of `MhtTree`, which keeps one list for the scene and serves as the reference. `TrackRecord` has the new public field `score`, what the track's event added to the score.
@@ -73,6 +79,8 @@ JPDA and MHT data association, SafeTensors weight loading, Rust-native DETR dete
 - Sample recording at `crates/thresh-viz/test-data/sample_recording.json` for manual exploration.
 
 ### Changed
+- **IDF1 measures identities** (`fix-identity-and-amota-metrics`). `compute_idf1` and `MotMetricsBuilder` counted the matches of each frame, so a target covered by several tracks in turn scored 1.0. They now match every target to at most one track over the whole sequence. Values fall wherever a target changes its track: from 0.866 to 0.843 for `scenarios/synth-low-pd.toml`, for example. All benchmark scenarios that CI runs keep their values. IDF1 values from earlier versions are not comparable when there were ID switches.
+- **BREAKING: `compute_amota`** returned plain MOTA and ignored its recall thresholds. It now needs track scores; see **Migration** below.
 - **OpenSpec toolchain 2.4.1 → 2.4.2** (contributor tooling; no code behaviour change). Pin bumped in CI and `CONTRIBUTING.md`; `openspec update` regenerated the `openspec-explore` skill, which now keeps its change-creation and project-recovery guidance in two reference files. Strict validation is unchanged (52 live items, 32 archived).
 - **OpenSpec live specs corrected against the code** (spec-versus-code audit of all 50 live specs): stale statements in 24 specs now describe what the code does — for example the CKF is an IMM leaf through `LeafFilter`, HOTA sweeps position-distance thresholds (not IoU), ego-motion is compensated at the measurement boundary, the Stone Soup bridge is a bounded JPDA/GM-PHD reference (not an operational fallback), and the radar-equation worked example is 14.5 dB (not 18.4 dB). No code changed. Requirements the code does not implement were left as written and are listed in `docs/analysis/spec-code-audit-2026-12.md`.
 - `ExtendedKalmanFilter` computes its gain and NIS from a Cholesky factorisation of `S` instead of an explicit inverse, whose determinant underflowed or overflowed for a very small or very large but well-conditioned `S` (a panic, or a silently zero gain). An `S` with no Cholesky factor still uses the explicit inverse. Other results change only by rounding.
@@ -141,6 +149,7 @@ JPDA and MHT data association, SafeTensors weight loading, Rust-native DETR dete
 - `thresh-viz` is a workspace member but is **not** in `default-members` — build it explicitly with `cargo build -p thresh-viz` or `cargo run -p thresh-viz`.
 
 ### Migration
+- **`compute_amota(frames, threshold, recall_thresholds)`** becomes `compute_amota(frames, &track_scores, &AmotaParams::nuscenes())` in `thresh_eval::amota` and returns `Result<Option<Amota>, AmotaError>`. For the old value, call `compute_mot_metrics`. Struct literals of `ClassReport` need `idf1`, `amota` and `amotp`, those of `EvalReport` need `amota` and `amotp`. JSON reports written before still load.
 - **Stone Soup bridge MHT and IMM wrappers removed**: see **Removed** above for the native migration targets.
 - **Native MHT rebuilt** (see **Changed** and **Removed** above):
 

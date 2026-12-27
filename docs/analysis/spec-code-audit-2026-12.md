@@ -40,9 +40,9 @@ head rows were fixed by #179; the other rows are open.
 
 | Spec | Requirement | What the code does |
 |---|---|---|
-| evaluation-metrics | IDF1 is a global trajectory-level identity metric and penalises fragmentation | Per-frame match counts, same as MOTA; a ground-truth path covered by three successive tracks scores 1.0 **(checked)** (`crates/thresh-eval/src/metrics.rs:73-78`, `builder.rs:130-131`) |
-| evaluation-metrics, automotive-evaluation | AMOTA averaged over recall thresholds; AMOTP | `compute_amota` returns plain MOTA and ignores the thresholds; no AMOTP exists **(checked)** (`metrics.rs:89-100`) |
-| evaluation-metrics | Report carries per-class MOTA, IDF1, HOTA, AMOTA and per-threshold HOTA | `ClassReport` has MOTA, HOTA, count only; the report builder uses one HOTA threshold |
+| evaluation-metrics | IDF1 is a global trajectory-level identity metric and penalises fragmentation | Per-frame match counts, same as MOTA; a ground-truth path covered by three successive tracks scores 1.0 **(checked)** (`crates/thresh-eval/src/metrics.rs:73-78`, `builder.rs:130-131`). **Resolved after this audit** by `fix-identity-and-amota-metrics` |
+| evaluation-metrics, automotive-evaluation | AMOTA averaged over recall thresholds; AMOTP | `compute_amota` returns plain MOTA and ignores the thresholds; no AMOTP exists **(checked)** (`metrics.rs:89-100`). **Resolved after this audit** by `fix-identity-and-amota-metrics` |
+| evaluation-metrics | Report carries per-class MOTA, IDF1, HOTA, AMOTA and per-threshold HOTA | The report builder uses one HOTA threshold. (`ClassReport` had MOTA, HOTA and count only; `fix-identity-and-amota-metrics` added IDF1, AMOTA and AMOTP) |
 | gospa-metric | Report contains per-frame GOSPA | Report carries the sequence summary only; nothing outside tests fills `EvalReport.gospa` |
 | jpda-association | Probabilities from enumerating feasible joint events | Per-track normalisation (PDA-style); no joint enumeration or exclusivity **(checked)** (`crates/thresh-association/src/jpda.rs:48-49`) |
 | track-management | M hits out of N consecutive frames | Cumulative hit count with deletion at age > N; the geodetic and stereographic trackers have no N **(checked)** (`crates/thresh-tracker/src/lifecycle.rs:30-35`) |
