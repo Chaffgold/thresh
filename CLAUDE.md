@@ -101,6 +101,6 @@ SonarCloud rule `rust:S3776` enforces cognitive complexity ≤ 15 per function. 
 4. **Each helper gets its own focused unit test** where possible (per-phase tests are cheaper to reason about than large end-to-end tests).
 5. **Document preconditions explicitly** when a helper relies on invariants established by an earlier phase (see `mark_cover` in `crates/thresh-association/src/hungarian.rs` for a worked example — its doc comment states that it requires a maximum matching, which `run_munkres_loop` enforces by calling `augment_matching` first).
 
-Worked examples in the tree: `hungarian.rs` (8 phases), `adsb.rs::extract_ground_truth` (4 phases), `rk4_stage` in `orbital.rs` (4 RK4 stages collapsed to one shared helper).
+Worked examples in the tree: `hungarian.rs` (8 phases), `adsb.rs::extract_ground_truth` (4 phases), `rk4_stage` in `crates/thresh-core/src/orbital/integrate.rs` (4 RK4 stages collapsed to one shared helper).
 
 Avoid the alternatives: SonarCloud treats `if` / `else if` chains, nested matches, and early-return-with-cleanup patterns as **additional** complexity, so those rarely bring a function under 15 without also extracting helpers.

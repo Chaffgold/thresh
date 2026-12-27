@@ -186,24 +186,30 @@ impl TemporalBinner {
 ///
 /// [`MultiObjectTracker`] is `!Send` because it stores `dyn Fn` and
 /// `dyn MotionModel` trait objects without explicit `Send` bounds, and
-/// because a multi-hypothesis tracker shares track states between its
-/// hypotheses through `Rc`, whose counts are not atomic. However, the
-/// streaming layer takes **exclusive ownership** and only accesses the
+/// because a multi-hypothesis tracker shares track states and scan records
+/// between its hypotheses through `Rc`, whose counts are not atomic. However,
+/// the streaming layer takes **exclusive ownership** and only accesses the
 /// tracker from a single dedicated thread, so sending the closure that
 /// captures it is safe.
 ///
 /// For the `Rc`s this rests on one more fact: every owner of them is inside
-/// the tracker and moves with it. The hypothesis tree is private, and no
-/// public API of the tracker returns an `Rc`, a `Leaf` or a `ScanRecord` of
-/// it, so the thread that built the tracker keeps none. A public accessor
-/// that returned one would make this `Send` unsound.
+/// the tracker and moves with it. The hypotheses are private, and no public
+/// API of the tracker returns an `Rc` of theirs, or an `MhtCluster`, a `Leaf`
+/// or a `ScanRecord` that holds some, so the thread that built the tracker
+/// keeps none. A public accessor that returned one would make this `Send`
+/// unsound.
+///
+/// Not checked is what the caller put into the tracker: the closure given to
+/// an IMM constructor and the motion models it returns need not be `Send`. If
+/// one of them shares an `Rc` with code outside the tracker, moving it to the
+/// other thread is not sound.
 struct SendableFn {
     ptr: *mut dyn FnOnce(),
 }
 
 // SAFETY: The closure is moved into a single background thread and is
 // invoked exactly once. The `!Send` tracker it captures is never shared or
-// accessed from any other thread, and no `Rc` of its hypothesis tree exists
+// accessed from any other thread, and no `Rc` of its hypotheses exists
 // outside it, so none stays behind on the thread that built it.
 unsafe impl Send for SendableFn {}
 

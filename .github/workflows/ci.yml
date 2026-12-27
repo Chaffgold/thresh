@@ -319,9 +319,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Build thresh-data CLI with adsb feature
         run: cargo build -p thresh-data --features adsb --bin thresh-data
+      # The adsb module is behind a non-default feature, so the workspace
+      # test and clippy jobs do not compile it. Cover it here.
+      - name: Test thresh-data with adsb feature
+        run: cargo test -p thresh-data --features adsb --lib
+      - name: Clippy thresh-data with adsb feature
+        run: cargo clippy -p thresh-data --features adsb --all-targets -- -D warnings
       - name: Run all ADS-B scenarios
         shell: bash
         run: |

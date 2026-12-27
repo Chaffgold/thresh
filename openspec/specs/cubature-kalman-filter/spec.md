@@ -18,11 +18,11 @@ A third-order spherical-radial cubature Kalman filter for nonlinear state estima
 
 **SHALL** require no other parameters. There is no `CkfParams` struct (CKF is parameter-free).
 
-#### Scenario: Constructor rejects mismatched dimensions
+#### Scenario: Constructor follows the UKF convention for mismatched dimensions
 
 **WHEN** the constructor is called with mismatched `x` and `p` dimensions
 
-**THEN** the constructor panics with a clear message OR returns a `Result` per whatever convention `UnscentedKalmanFilter::new` uses
+**THEN** the constructor stores `x` and `p` as given without validating their dimensions, which is the convention `UnscentedKalmanFilter::new` uses (callers are trusted to pass a consistent pair)
 
 **SHALL** match `UnscentedKalmanFilter::new`'s error-handling convention for consistency.
 
@@ -34,9 +34,9 @@ The CKF MUST generate `2n` cubature points from its current `(x, p)` state using
 
 **WHEN** the filter has state `(x, p)` of dimension `n`, and `2n` cubature points are generated
 
-**THEN** the weighted mean of the points equals `x` and the weighted sample covariance of the points equals `p` within numerical tolerance (default: `1e-9` per element on a 6D test)
+**THEN** the weighted mean of the points equals `x` and the weighted sample covariance of the points equals `p` within numerical tolerance (`1e-9` in matrix norm on a 4D test)
 
-**SHALL** be enforced by a unit test that constructs a random non-degenerate `(x, p)` and round-trips it through cubature-point generation.
+**SHALL** be enforced by a unit test that constructs a fixed non-degenerate, non-diagonal `(x, p)` and round-trips it through cubature-point generation.
 
 ### Requirement: Predict step
 
@@ -76,7 +76,7 @@ The CKF MUST expose both a closure-based nonlinear update and a closed-form line
 
 **THEN** the position covariance shrinks over the measurement sequence
 
-**SHALL** mirror the equivalent test in `ukf::tests` so the two filters can be compared.
+**SHALL** be enforced by a CKF unit test. `ukf::tests` has no bearings-only case, so there is no UKF twin to mirror.
 
 ### Requirement: Covariance invariants under perturbation
 
@@ -102,10 +102,10 @@ CKF and UKF MUST produce posterior estimates that agree within tight tolerances 
 
 **SHALL** be a shared test fixture that exercises both filters in parallel for at least 10 measurement steps.
 
-### Requirement: IMM-compatible state representation (leaf integration deferred)
-The CKF MUST use the same flat `(mean, covariance)` state representation as the other `thresh-filter` filters so that a future IMM pluggable-leaf abstraction can adopt it without changing the CKF API.
+### Requirement: IMM-compatible state representation
+The CKF MUST use the same flat `(mean, covariance)` state representation as the other `thresh-filter` filters so that the IMM pluggable-leaf abstraction can use it without changing the CKF API.
 
-**Note**: Wiring CKF in as an actual IMM-bank leaf is **deferred to the `imm-pluggable-leaf-filter` change** — see design.md Decision 7. The IMM bank in `thresh-filter::imm` currently hardcodes an EKF leaf and exposes no pluggable-filter trait; `StateMapping` is implemented per motion model, not per filter, so there is no existing impl to mirror.
+**Note**: The `imm-pluggable-leaf-filter` capability wires the CKF in as an IMM-bank leaf: `CubatureKalmanFilter` implements the `LeafFilter` trait in `thresh-filter::imm` and is selected with `ImmLeafKind::Ckf`. `StateMapping` is implemented per motion model, not per filter.
 
 #### Scenario: CKF state representation matches the sibling filters
 
@@ -113,7 +113,7 @@ The CKF MUST use the same flat `(mean, covariance)` state representation as the 
 
 **THEN** its public state is a `DVector<f64>` mean `x` and a `DMatrix<f64>` covariance `p`, identical in shape and semantics to `ExtendedKalmanFilter` / `UnscentedKalmanFilter`
 
-**SHALL** be the only IMM-readiness guarantee in this change; the `imm-pluggable-leaf-filter` change owns the trait and the IMM-leaf behavioural parity test.
+**SHALL** be the only IMM guarantee made by this capability; the `imm-pluggable-leaf-filter` capability owns the trait and the IMM-leaf behavioural parity test.
 
 ### Requirement: Filter-kind selector (conditional)
 
@@ -125,7 +125,7 @@ If `thresh-tracker` exposes a `FilterKind`-style enum or selector for choosing b
 
 **THEN** the tracker instantiates a `CubatureKalmanFilter` for each new track and uses it for all subsequent predict/update calls
 
-**SHALL** be a no-op requirement if `thresh-tracker` does not expose a filter-kind selector — see design.md Decision 4 and Open Questions.
+**SHALL** be a no-op requirement if `thresh-tracker` does not expose a filter-kind selector. It currently exposes none, so this requirement is a no-op today; the IMM leaf is selected in `thresh-filter` with `ImmLeafKind`.
 
 ### Requirement: No new external dependencies
 

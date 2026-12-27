@@ -8,12 +8,12 @@ Optional computation of target radar cross section (RCS) tables from 3D geometry
 The system MUST gate all RCS computation functionality behind the `rcs-compute` Cargo feature flag. When the feature is not enabled, no Python or PyO3 dependencies MUST be compiled or required. When enabled, the module MUST link against PyO3 and require a Python environment with PyPOFacets or Open RCS installed.
 
 #### Scenario: Build without rcs-compute feature
-- **GIVEN** the thresh crate is compiled with default features (no `rcs-compute`)
+- **GIVEN** the `thresh-synth` crate is compiled with default features (no `rcs-compute`)
 - **WHEN** the build completes
 - **THEN** the binary MUST compile successfully without any Python installation and MUST NOT contain RCS computation entry points
 
 #### Scenario: Build with rcs-compute feature
-- **GIVEN** the thresh crate is compiled with `--features rcs-compute`
+- **GIVEN** the `thresh-synth` crate is compiled with `--features rcs-compute`
 - **WHEN** a Python 3.9+ environment with PyPOFacets is available
 - **THEN** the build MUST succeed and the RCS computation API MUST be accessible from Rust code
 

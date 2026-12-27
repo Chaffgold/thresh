@@ -19,9 +19,9 @@ The system SHALL compute Gauss variational element rates for the stored direct/p
 ### Requirement: Gauss equations are transcribed from a cited source
 The Gauss variational equations SHALL be transcribed from an authoritative source fetched at implementation time and cited inline — never from memory — and the two-body term SHALL be analytic, not part of the perturbation input.
 
-#### Scenario: Published spot values reproduced
-- **WHEN** element rates are evaluated at fetched published reference conditions (state and perturbation from the cited source's worked values, where fetchable)
-- **THEN** each rate SHALL match the published value within the documented tolerance
+#### Scenario: Classical circular-orbit reductions reproduced
+- **WHEN** element rates are evaluated on a circular orbit (the cited source states the equations symbolically and carries no worked numeric example)
+- **THEN** each rate SHALL reduce to the classical Gauss planetary form at zero eccentricity
 
 ### Requirement: Element-space propagation over the integrator seam
 The system SHALL propagate equinoctial elements over an arc by integrating the element rates with the sub-stepped fixed-step integrator (configurable maximum step), and integration SHALL be deterministic: identical inputs produce bitwise-identical elements. Step-halving SHALL exhibit the integrator's design order on a J2-perturbed orbit.

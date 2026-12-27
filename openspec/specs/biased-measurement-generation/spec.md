@@ -14,13 +14,13 @@ Synthetic radar measurement generation SHALL optionally apply the tropospheric r
 
 #### Scenario: Bias applied before noise
 - **WHEN** the bias configuration is enabled with measurement noise set to zero
-- **THEN** the generated RAE SHALL equal the true geometry plus exactly the modeled refraction and delay biases
+- **THEN** the generated RAE SHALL equal the true geometry plus exactly the modeled refraction and delay biases, where the ionospheric delay applies only to targets at or above the configured ionospheric shell height
 
 ### Requirement: Calibrated benchmarks are bitwise unchanged
 Every calibrated benchmark scenario SHALL produce digit-for-digit identical metrics before and after this change (the bias path is opt-in and no committed scenario opts in). A verification run SHALL confirm this.
 
 #### Scenario: Invariance verification
-- **WHEN** the four calibrated benchmark scenarios run on the pre-change and post-change trees
+- **WHEN** the four calibrated benchmark scenarios (`orbital-iss`, `orbital-starlink-train`, `ballistic-mrbm`, `synth-cv-clean`) run on the pre-change and post-change trees
 - **THEN** every reported metric SHALL be digit-for-digit identical
 
 ### Requirement: Corrected-vs-uncorrected consistency demonstration
