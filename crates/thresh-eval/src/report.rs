@@ -22,6 +22,13 @@ pub struct EvalReport {
     pub total_gt: usize,
     pub total_tracks: usize,
     pub per_class: Vec<ClassReport>,
+    /// Mean AMOTA over the classes with ground truth; `None` when AMOTA was not
+    /// computed. See [`crate::amota`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amota: Option<f64>,
+    /// Mean AMOTP over the classes with ground truth, in metres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amotp: Option<f64>,
     /// GOSPA sequence summary; `None` when GOSPA was not computed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gospa: Option<GospaReportSection>,
@@ -31,12 +38,22 @@ pub struct EvalReport {
 }
 
 /// Per-class metric breakdown.
+///
+/// The optional values are absent from reports written before they existed,
+/// and AMOTA and AMOTP also when there are no track scores or the class has no
+/// ground truth. Absent is not zero.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClassReport {
     pub class_name: String,
     pub mota: f64,
     pub hota: f64,
     pub count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idf1: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amota: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amotp: Option<f64>,
 }
 
 /// GOSPA section of an [`EvalReport`]: the sequence-level headline values
@@ -139,24 +156,37 @@ impl EvalReport {
     pub fn to_table(&self) -> String {
         let mut s = String::new();
         s.push_str(&format!(
-            "{:<12} {:<10} {:<10} {:<10} {:<10} {:<10}\n",
-            "Metric", "MOTA", "MOTP", "IDF1", "HOTA", "IDSW"
+            "{:<12} {:<10} {:<10} {:<10} {:<10} {:<10} {:<10} {:<10}\n",
+            "Metric", "MOTA", "MOTP", "IDF1", "HOTA", "IDSW", "AMOTA", "AMOTP"
         ));
         s.push_str(&format!(
-            "{:<12} {:<10.4} {:<10.4} {:<10.4} {:<10.4} {:<10}\n",
-            "Overall", self.mota, self.motp, self.idf1, self.hota, self.id_switches
+            "{:<12} {:<10.4} {:<10.4} {:<10.4} {:<10.4} {:<10} {:<10} {:<10}\n",
+            "Overall",
+            self.mota,
+            self.motp,
+            self.idf1,
+            self.hota,
+            self.id_switches,
+            optional_cell(self.amota),
+            optional_cell(self.amotp)
         ));
 
         if !self.per_class.is_empty() {
             s.push_str("\nPer-class:\n");
             s.push_str(&format!(
-                "{:<15} {:<10} {:<10} {:<10}\n",
-                "Class", "MOTA", "HOTA", "Count"
+                "{:<15} {:<10} {:<10} {:<10} {:<10} {:<10} {:<10}\n",
+                "Class", "MOTA", "IDF1", "HOTA", "AMOTA", "AMOTP", "Count"
             ));
             for c in &self.per_class {
                 s.push_str(&format!(
-                    "{:<15} {:<10.4} {:<10.4} {:<10}\n",
-                    c.class_name, c.mota, c.hota, c.count
+                    "{:<15} {:<10.4} {:<10} {:<10.4} {:<10} {:<10} {:<10}\n",
+                    c.class_name,
+                    c.mota,
+                    optional_cell(c.idf1),
+                    c.hota,
+                    optional_cell(c.amota),
+                    optional_cell(c.amotp),
+                    c.count
                 ));
             }
         }
@@ -169,6 +199,11 @@ impl EvalReport {
         }
         s
     }
+}
+
+/// A value with four decimals, or `-` when it was not computed.
+fn optional_cell(value: Option<f64>) -> String {
+    value.map_or_else(|| "-".to_string(), |x| format!("{x:.4}"))
 }
 
 /// Append the GOSPA table rows (phase helper of `to_table`).
@@ -218,16 +253,15 @@ fn consistency_row(
     bounds: Option<(f64, f64)>,
     verdict: Option<ConsistencyVerdict>,
 ) -> String {
-    let num = |v: Option<f64>| v.map_or_else(|| "-".to_string(), |x| format!("{x:.4}"));
     let (lo, hi) = bounds.map_or((None, None), |(l, h)| (Some(l), Some(h)));
     let verdict = verdict.map_or_else(|| "-".to_string(), |v| format!("{v:?}"));
     format!(
         "{:<8} {:<12} {:<10} {:<12} {:<12} {:<14}\n",
         name,
-        num(value),
+        optional_cell(value),
         samples,
-        num(lo),
-        num(hi),
+        optional_cell(lo),
+        optional_cell(hi),
         verdict
     )
 }
@@ -251,7 +285,12 @@ mod tests {
                 mota: 0.9,
                 hota: 0.8,
                 count: 50,
+                idf1: None,
+                amota: None,
+                amotp: None,
             }],
+            amota: None,
+            amotp: None,
             gospa: None,
             consistency: None,
         }
@@ -295,6 +334,8 @@ mod tests {
             total_gt: 20,
             total_tracks: 20,
             per_class: vec![],
+            amota: None,
+            amotp: None,
             gospa: None,
             consistency: None,
         };
@@ -332,6 +373,9 @@ mod tests {
                 mota: 0.9,
                 hota: 0.8,
                 count: 50,
+                idf1: None,
+                amota: None,
+                amotp: None,
             }],
         })
         .unwrap()
@@ -362,6 +406,23 @@ mod tests {
     fn report_without_metrics_serializes_byte_identically() {
         let report = base_report();
         assert_eq!(report.to_json(), legacy_json());
+    }
+
+    /// Spec "Report from an earlier version": a literal document, so that the
+    /// test does not depend on how the structs serialize today.
+    #[test]
+    fn report_from_an_earlier_version_loads() {
+        let json = r#"{"mota":0.9,"motp":1.5,"idf1":0.8,"hota":0.7,"id_switches":2,
+            "total_gt":10,"total_tracks":9,"per_class":[
+            {"class_name":"Car","mota":0.9,"hota":0.7,"count":10}]}"#;
+        let report: EvalReport = serde_json::from_str(json).unwrap();
+        assert_eq!((report.amota, report.amotp), (None, None));
+        let car = &report.per_class[0];
+        assert_eq!((car.idf1, car.amota, car.amotp), (None, None, None));
+        let table = report.to_table();
+        let row = table.lines().find(|l| l.starts_with("Car")).unwrap();
+        let cells: Vec<_> = row.split_whitespace().collect();
+        assert_eq!(cells, ["Car", "0.9000", "-", "0.7000", "-", "-", "10"]);
     }
 
     /// Populated sections survive a JSON round trip, including the

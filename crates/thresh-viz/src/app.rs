@@ -149,6 +149,9 @@ pub struct ThreshVizApp {
 
     metrics_builder: MotMetricsBuilder,
     last_metrics: Option<MotMetrics>,
+    /// How often the metrics were computed.
+    #[cfg(test)]
+    metric_reads: usize,
     metrics_frame_index: Option<usize>,
 
     event_log: VecDeque<(f64, LifecycleEvent)>,
@@ -192,6 +195,8 @@ impl ThreshVizApp {
             keys: KeyBindings::default(),
             metrics_builder: MotMetricsBuilder::new(METRICS_DISTANCE_THRESHOLD),
             last_metrics: None,
+            #[cfg(test)]
+            metric_reads: 0,
             metrics_frame_index: None,
             event_log: VecDeque::with_capacity(EVENT_LOG_CAPACITY),
             screenshot_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
@@ -312,7 +317,7 @@ impl ThreshVizApp {
             .collect();
 
         for (i, (timestamp, fd, events)) in snapshots.into_iter().enumerate() {
-            self.last_metrics = Some(self.metrics_builder.update(&fd));
+            self.metrics_builder.ingest(&fd);
             self.metrics_frame_index = Some(prev_len + i);
             for ev in events {
                 if self.event_log.len() == EVENT_LOG_CAPACITY {
@@ -320,6 +325,17 @@ impl ThreshVizApp {
                 }
                 self.event_log.push_back((timestamp, ev));
             }
+        }
+        self.read_metrics();
+    }
+
+    /// Compute the metrics of all frames taken in. IDF1 matches all targets to
+    /// all tracks seen so far, so this runs once per batch of new frames.
+    fn read_metrics(&mut self) {
+        self.last_metrics = Some(self.metrics_builder.snapshot());
+        #[cfg(test)]
+        {
+            self.metric_reads += 1;
         }
     }
 
@@ -1057,6 +1073,29 @@ mod tests {
             associations: Vec::new(),
             events: Vec::new(),
         }
+    }
+
+    /// Spec "Loading a recording": all frames are taken in, and the metrics,
+    /// with the matching for IDF1, are computed once.
+    #[test]
+    fn loading_a_recording_computes_the_metrics_once() {
+        let mut recording = Recording::new("metrics");
+        for k in 0..50u64 {
+            // The target continues on another track after 30 frames.
+            let track = if k < 30 { 1 } else { 2 };
+            let mut frame = make_frame(k as f64, &[track]);
+            frame.ground_truth.push(VizGroundTruth {
+                id: 1,
+                position: frame.tracks[0].position,
+            });
+            recording.push_frame(frame);
+        }
+        let mut app = ThreshVizApp::new(Some(recording));
+        app.rebuild_metrics_for_recording();
+        assert_eq!(app.metric_reads, 1);
+        let metrics = app.last_metrics.unwrap();
+        assert_eq!(metrics.total_ground_truth, 50);
+        assert_eq!((metrics.idf1, metrics.id_switches), (0.6, 1));
     }
 
     #[test]

@@ -90,7 +90,7 @@ One score per track is enough because of point 1. A helper computes the means fr
 
 ### 6. Independent reference values
 
-Fixtures under `crates/thresh-eval/tests/fixtures/` hold sequences with the values of the devkit's own `TrackingEvaluation` class and of TrackEval's `Identity`. The generator script sits next to them and names the exact versions and commits. CI reads the fixtures only.
+`test-data/golden/evaluation/identity-amota.json` holds sequences with the values of the devkit's own `TrackingEvaluation` class and of TrackEval's `Identity`. The generator `python/scripts/gen_identity_amota_fixtures.py` names the exact versions and commits, as the other fixture generators there do. CI reads the fixtures only.
 
 The sequences cover: fragments, swaps, crossing targets, misses, false tracks with low and high scores, equal scores, a case where keeping the previous match and matching anew differ, a case where most pairs and smallest distance differ, and generated random scenes. The examples of the spec are derived by hand as well.
 

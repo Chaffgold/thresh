@@ -5,12 +5,14 @@
 //! standard metrics on each filtered stream (filter-then-evaluate), rather
 //! than mixing classes inside one association problem. The aggregate report
 //! also carries the class-averaged MOTA (the mean over per-class MOTAs, akin
-//! to how nuScenes averages its tracking metrics over classes).
+//! to how nuScenes averages its tracking metrics over classes). AMOTA and AMOTP
+//! exist per class only; their aggregates are class means, as in nuScenes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use thresh_core::track::TargetClass;
 
+use crate::amota::{AmotaError, AmotaParams, compute_amota};
 use crate::hota::compute_hota_at_threshold;
 use crate::matching::FrameData;
 use crate::metrics::{compute_idf1, compute_mot_metrics};
@@ -75,7 +77,8 @@ pub fn split_frames_by_class(frames: &[ClassedFrameData]) -> BTreeMap<String, Ve
         .collect()
 }
 
-/// Compute per-class MOT metrics (filter-then-evaluate per class).
+/// Compute per-class MOT metrics (filter-then-evaluate per class). AMOTA and
+/// AMOTP stay absent; see [`build_classed_report_with_scores`].
 pub fn compute_per_class_mot(
     frames: &[ClassedFrameData],
     distance_threshold: f64,
@@ -91,6 +94,9 @@ pub fn compute_per_class_mot(
                 mota,
                 hota,
                 count,
+                idf1: Some(compute_idf1(&stream, distance_threshold)),
+                amota: None,
+                amotp: None,
             }
         })
         .collect()
@@ -107,7 +113,7 @@ pub fn class_averaged_mota(per_class: &[ClassReport]) -> f64 {
 }
 
 /// Build a full [`EvalReport`] from classed frames: class-blind overall
-/// metrics plus the per-class breakdown.
+/// metrics plus the per-class breakdown, without AMOTA and AMOTP.
 pub fn build_classed_report(frames: &[ClassedFrameData], distance_threshold: f64) -> EvalReport {
     let untagged: Vec<FrameData> = frames.iter().map(ClassedFrameData::untagged).collect();
     let (mota, motp, id_switches) = compute_mot_metrics(&untagged, distance_threshold);
@@ -123,9 +129,46 @@ pub fn build_classed_report(frames: &[ClassedFrameData], distance_threshold: f64
         total_gt: untagged.iter().map(|f| f.gt.len()).sum(),
         total_tracks: untagged.iter().map(|f| f.tracks.len()).sum(),
         per_class,
+        amota: None,
+        amotp: None,
         gospa: None,
         consistency: None,
     }
+}
+
+/// [`build_classed_report`] plus AMOTA and AMOTP per class and as means over
+/// the classes with ground truth.
+///
+/// `track_scores` holds one confidence score per track. `amota` sets its own
+/// distance threshold, which is not `distance_threshold`.
+///
+/// # Errors
+///
+/// As [`compute_amota`]: a track without a finite score, or an invalid
+/// parameter.
+pub fn build_classed_report_with_scores(
+    frames: &[ClassedFrameData],
+    distance_threshold: f64,
+    track_scores: &HashMap<u64, f64>,
+    amota: &AmotaParams,
+) -> Result<EvalReport, AmotaError> {
+    let mut report = build_classed_report(frames, distance_threshold);
+    // Both iterate over the classes in the order of their names.
+    let streams = split_frames_by_class(frames).into_values();
+    for (class, stream) in report.per_class.iter_mut().zip(streams) {
+        if let Some(result) = compute_amota(&stream, track_scores, amota)? {
+            class.amota = Some(result.amota);
+            class.amotp = Some(result.amotp);
+        }
+    }
+    report.amota = mean(report.per_class.iter().filter_map(|c| c.amota));
+    report.amotp = mean(report.per_class.iter().filter_map(|c| c.amotp));
+    Ok(report)
+}
+
+fn mean(values: impl Iterator<Item = f64>) -> Option<f64> {
+    let (sum, count) = values.fold((0.0, 0usize), |(sum, count), x| (sum + x, count + 1));
+    (count > 0).then_some(sum / count as f64)
 }
 
 #[cfg(test)]
@@ -182,6 +225,90 @@ mod tests {
         assert!((avg - 0.5).abs() < 1e-10, "{avg}");
         assert_eq!(report.total_gt, 30);
         assert_eq!(report.total_tracks, 20);
+    }
+
+    /// Spec "Per-class metric breakdown" and "Metrics are broken down by class".
+    #[test]
+    fn report_with_scores_has_every_metric_per_class_and_overall() {
+        let mut frames = mixed_frames();
+        // The first car changes its track at half time, and a bus is reported
+        // that does not exist.
+        for frame in &mut frames[5..] {
+            frame.tracks[0].0 = 103;
+        }
+        for frame in &mut frames {
+            frame
+                .tracks
+                .push((201, [500.0, 0.0, 0.0], TargetClass::Bus));
+        }
+        let scores = HashMap::from([(101, 0.9), (102, 0.8), (103, 0.7), (201, 0.1)]);
+        let params = AmotaParams::nuscenes();
+        let report = build_classed_report_with_scores(&frames, 1.0, &scores, &params).unwrap();
+        let class = |name: &str| {
+            let mut classes = report.per_class.iter();
+            classes.find(|c| c.class_name == name).unwrap()
+        };
+
+        let car = class("Car");
+        // 15 of 20 frames keep their identity.
+        assert_eq!(car.idf1, Some(0.75));
+        assert!(car.mota > 0.9 && car.hota > 0.0);
+        // No false track, and 19 of 20 matches are not an ID switch: the
+        // points up to a recall of 0.95 are reached.
+        assert_eq!(car.amota, Some(37.0 / 40.0));
+        let pedestrian = class("Pedestrian");
+        assert_eq!((pedestrian.idf1, pedestrian.amota), (Some(0.0), Some(0.0)));
+        assert_eq!(pedestrian.amotp, Some(2.0));
+        // Spec "No ground truth": absent, and not part of the means.
+        assert_eq!((class("Bus").amota, class("Bus").amotp), (None, None));
+        assert_eq!(report.amota, Some(37.0 / 80.0));
+        assert_eq!(
+            report.amotp,
+            Some((car.amotp.unwrap() + pedestrian.amotp.unwrap()) / 2.0)
+        );
+
+        // The aggregate ignores the class tags.
+        let untagged: Vec<FrameData> = frames.iter().map(ClassedFrameData::untagged).collect();
+        let (mota, motp, _) = compute_mot_metrics(&untagged, 1.0);
+        assert_eq!((report.mota, report.motp), (mota, motp));
+        assert_eq!(report.idf1, compute_idf1(&untagged, 1.0));
+        assert_eq!(report.hota, compute_hota_at_threshold(&untagged, 1.0).0);
+
+        // Spec "JSON output format".
+        let json: serde_json::Value = serde_json::from_str(&report.to_json()).unwrap();
+        assert_eq!(json["amota"], 37.0 / 80.0);
+        assert_eq!(json["per_class"][1]["class_name"], "Car");
+        assert_eq!(json["per_class"][1]["idf1"], 0.75);
+        assert!(json["per_class"][0].get("amota").is_none());
+    }
+
+    /// Spec "No track scores".
+    #[test]
+    fn report_without_scores_has_no_amota() {
+        let report = build_classed_report(&mixed_frames(), 1.0);
+        assert_eq!((report.amota, report.amotp), (None, None));
+        for class in &report.per_class {
+            assert!(class.idf1.is_some());
+            assert_eq!((class.amota, class.amotp), (None, None));
+        }
+        assert!(!report.to_json().contains("amot"));
+        let table = report.to_table();
+        let overall = table.lines().find(|l| l.starts_with("Overall")).unwrap();
+        assert!(overall.trim_end().ends_with("-          -"), "{overall}");
+    }
+
+    #[test]
+    fn report_with_a_missing_score_is_an_error() {
+        let result = build_classed_report_with_scores(
+            &mixed_frames(),
+            1.0,
+            &HashMap::from([(101, 0.9)]),
+            &AmotaParams::nuscenes(),
+        );
+        assert_eq!(
+            result.unwrap_err(),
+            AmotaError::MissingScore { track_id: 102 }
+        );
     }
 
     #[test]

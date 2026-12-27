@@ -5,7 +5,9 @@
 //! `NuScenesBridge`: per sample, the scene's annotation boxes become
 //! class-tagged detections (optionally Gaussian-perturbed), the tracker steps
 //! in the nuScenes global frame, and confirmed tracks are scored against the
-//! instance ground truth with `thresh-eval`'s class-blind + per-class metrics.
+//! instance ground truth with `thresh-eval`'s class-blind + per-class metrics,
+//! including AMOTA and AMOTP. All tracks have the same score, so these two are
+//! not comparable with published results of a detector.
 //!
 //! Requires `--features nuscenes-eval`, the Python `nuscenes-devkit`, and a
 //! local nuScenes download (see `docs/eval/automotive-tracking.md`); the
@@ -17,17 +19,26 @@
 //!   [--noise-sigma 0.3] [--json]
 //! ```
 
+use std::collections::HashMap;
+
 use nalgebra::DVector;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use rand_distr::{Distribution, Normal};
 use thresh::core::track::{TargetClass, TrackState};
 use thresh::data::nuscenes::NuScenesBridge;
-use thresh::eval::per_class::{ClassedFrameData, build_classed_report, class_averaged_mota};
+use thresh::eval::AmotaParams;
+use thresh::eval::amota::{UNIFORM_SCORES_NOTE, scores_are_uniform};
+use thresh::eval::per_class::{
+    ClassedFrameData, build_classed_report_with_scores, class_averaged_mota,
+};
 use thresh::tracker::tracker::MultiObjectTracker;
 
 const SEED: u64 = 42;
 const DEFAULT_DISTANCE_THRESHOLD_M: f64 = 2.0;
+/// The score that `NuScenesBridge` gives each annotation. The detections come
+/// from the annotations, so it is also the mean score of every track.
+const ANNOTATION_SCORE: f64 = 1.0;
 
 fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     args.iter()
@@ -53,8 +64,7 @@ fn eval_scene(
     let instances = bridge.scene_instance_tracks(scene_token)?;
 
     // Index ground truth per sample token.
-    let mut gt_by_sample: std::collections::HashMap<&str, SampleGt> =
-        std::collections::HashMap::new();
+    let mut gt_by_sample: HashMap<&str, SampleGt> = HashMap::new();
     for inst in &instances {
         for (sample_token, bbox) in &inst.samples {
             gt_by_sample
@@ -145,14 +155,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         frames.extend(eval_scene(&bridge, token, noise_sigma, base, &mut rng)?);
     }
 
-    let report = build_classed_report(&frames, DEFAULT_DISTANCE_THRESHOLD_M);
+    let scores: HashMap<u64, f64> = frames
+        .iter()
+        .flat_map(|frame| &frame.tracks)
+        .map(|&(id, _, _)| (id, ANNOTATION_SCORE))
+        .collect();
+    let report = build_classed_report_with_scores(
+        &frames,
+        DEFAULT_DISTANCE_THRESHOLD_M,
+        &scores,
+        &AmotaParams::nuscenes(),
+    )?;
+    let uniform = scores_are_uniform(&scores);
     let class_avg = class_averaged_mota(&report.per_class);
     if json {
         println!("{}", report.to_json());
-        println!("{{\"class_averaged_mota\":{class_avg:.4}}}");
+        println!("{{\"class_averaged_mota\":{class_avg:.4},\"uniform_track_scores\":{uniform}}}");
     } else {
         println!("{}", report.to_table());
         println!("Class-averaged MOTA: {class_avg:.4}");
+        if uniform {
+            println!("{UNIFORM_SCORES_NOTE}");
+        }
         println!(
             "({} scenes, noise σ = {noise_sigma} m, threshold = {DEFAULT_DISTANCE_THRESHOLD_M} m)",
             scene_tokens.len().min(max_scenes)

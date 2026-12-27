@@ -7,20 +7,30 @@
 //!
 //! [`MotMetricsBuilder`] solves this by maintaining the cumulative
 //! counters (true positives, false positives, false negatives, ID
-//! switches, MOTP error) and the per-GT last-assignment map. `update`
-//! ingests one frame in O(K · M) time (K = active tracks, M = active
-//! ground truth), runs the same Hungarian matcher as the batch API, and
-//! returns a fresh [`MotMetrics`] reflecting all frames seen so far.
+//! switches, MOTP error), the per-GT last-assignment map and the number of
+//! frames that each target and track spend close to each other.
+//!
+//! - [`MotMetricsBuilder::ingest`] takes in one frame. Its cost depends on
+//!   that frame only: one Hungarian solve over the K active tracks and M
+//!   active ground-truth objects, as in the batch API.
+//! - [`MotMetricsBuilder::snapshot`] reads the metrics. IDF1 needs one
+//!   matching of all targets to all tracks seen so far, so its cost depends
+//!   on the identities, not on the number of frames.
+//! - [`MotMetricsBuilder::update`] does both. To take in many frames at once,
+//!   call `ingest` for each and `snapshot` at the end.
 //!
 //! Invariants maintained across updates:
-//! - `total_matches >= 0` and equals `idtp` (the per-frame matches that
-//!   succeed are also the IDF1 true positives in this implementation).
+//! - After every frame, the metrics equal those of the batch API for the
+//!   frames so far. IDF1 shares its code with `compute_idf1`.
+//! - IDF1 can fall after a frame without errors, when a target continues on
+//!   another track.
 //! - `last_assignment` is monotonic: an entry is never removed, only
 //!   overwritten. Removing it would lose the ID-switch signal.
 //! - `total_gt` accumulates frame-by-frame, mirroring the batch API.
 
 use std::collections::HashMap;
 
+use crate::identity::IdentityOverlap;
 use crate::matching::{FrameData, match_frame};
 
 /// Aggregated MOT metrics produced by [`MotMetricsBuilder::update`].
@@ -30,7 +40,7 @@ pub struct MotMetrics {
     pub mota: f64,
     /// Multiple Object Tracking Precision (mean matched-pair distance).
     pub motp: f64,
-    /// IDF1 = 2·IDTP / (2·IDTP + IDFP + IDFN).
+    /// IDF1 over all frames seen so far; see [`crate::metrics::compute_idf1`].
     pub idf1: f64,
     /// Cumulative ID switches.
     pub id_switches: usize,
@@ -48,7 +58,8 @@ pub struct MotMetrics {
 ///
 /// Construct with [`MotMetricsBuilder::new`], call [`Self::update`] each
 /// timestep with that frame's ground truth and tracks, and read the
-/// running [`MotMetrics`] from the return value.
+/// running [`MotMetrics`] from the return value. Use [`Self::ingest`] and
+/// [`Self::snapshot`] to take in several frames before reading.
 #[derive(Debug, Clone)]
 pub struct MotMetricsBuilder {
     distance_threshold: f64,
@@ -59,6 +70,7 @@ pub struct MotMetricsBuilder {
     total_idsw: usize,
     total_dist: f64,
     total_matches: usize,
+    identities: IdentityOverlap,
 }
 
 impl MotMetricsBuilder {
@@ -74,14 +86,23 @@ impl MotMetricsBuilder {
             total_idsw: 0,
             total_dist: 0.0,
             total_matches: 0,
+            identities: IdentityOverlap::default(),
         }
     }
 
-    /// Ingest one frame and return the running metrics.
-    ///
-    /// Runs in O(K · M) where K is the number of active tracks and M is
-    /// the number of active ground-truth observations in this frame.
+    /// Ingest one frame and return the running metrics: [`Self::ingest`]
+    /// followed by [`Self::snapshot`].
     pub fn update(&mut self, frame: &FrameData) -> MotMetrics {
+        self.ingest(frame);
+        self.snapshot()
+    }
+
+    /// Ingest one frame without computing the metrics.
+    ///
+    /// The cost depends on the K active tracks and M active ground-truth
+    /// objects of this frame, not on the frames before it.
+    pub fn ingest(&mut self, frame: &FrameData) {
+        self.identities.ingest(frame, self.distance_threshold);
         let fm = match_frame(frame, self.distance_threshold);
         self.total_gt += frame.gt.len();
         self.total_fn += fm.false_negatives.len();
@@ -98,8 +119,6 @@ impl MotMetricsBuilder {
             }
             self.last_assignment.insert(gt_id, track_id);
         }
-
-        self.snapshot()
     }
 
     /// Reset the builder to its initial empty state.
@@ -111,9 +130,13 @@ impl MotMetricsBuilder {
         self.total_idsw = 0;
         self.total_dist = 0.0;
         self.total_matches = 0;
+        self.identities = IdentityOverlap::default();
     }
 
     /// Read current metrics without ingesting a frame.
+    ///
+    /// Solves one matching over the targets and tracks that were ever close to
+    /// each other, whatever the number of frames.
     pub fn snapshot(&self) -> MotMetrics {
         let mota = if self.total_gt > 0 {
             1.0 - (self.total_fn + self.total_fp + self.total_idsw) as f64 / self.total_gt as f64
@@ -127,22 +150,10 @@ impl MotMetricsBuilder {
             0.0
         };
 
-        // IDF1 in this implementation uses the same per-frame match
-        // counts as MOTA, mirroring `compute_idf1` in `metrics.rs`.
-        let idtp = self.total_matches;
-        let idfp = self.total_fp;
-        let idfn = self.total_fn;
-        let denom = 2 * idtp + idfp + idfn;
-        let idf1 = if denom > 0 {
-            (2 * idtp) as f64 / denom as f64
-        } else {
-            0.0
-        };
-
         MotMetrics {
             mota,
             motp,
-            idf1,
+            idf1: self.identities.idf1(),
             id_switches: self.total_idsw,
             true_positives: self.total_matches,
             false_positives: self.total_fp,
@@ -219,6 +230,74 @@ mod tests {
         assert_eq!(last.id_switches, idsw_batch);
         assert_eq!(last.id_switches, 1);
         assert!((last.mota - mota_batch).abs() < 1e-9);
+    }
+
+    /// Spec "Builder and batch agree after every frame", with fragments,
+    /// swaps, misses and false tracks.
+    #[test]
+    fn builder_equals_batch_after_every_frame() {
+        use rand::rngs::StdRng;
+        use rand::{Rng, SeedableRng};
+
+        for seed in 0..10 {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let mut owner: Vec<u64> = (100..104).collect();
+            let mut builder = MotMetricsBuilder::new(1.5);
+            let mut frames = Vec::new();
+            for k in 0..60u64 {
+                if rng.random_bool(0.1) {
+                    owner.swap(0, 1);
+                }
+                if rng.random_bool(0.1) {
+                    owner[2] = 200 + k;
+                }
+                // Neighbours are 1 m apart, so that overlaps are ambiguous.
+                let position = |i: usize| [i as f64, k as f64, 0.0];
+                let mut tracks: Vec<_> = (0..4)
+                    .filter(|_| rng.random_bool(0.8))
+                    .map(|i| (owner[i], position(i)))
+                    .collect();
+                if rng.random_bool(0.3) {
+                    tracks.push((900, [rng.random_range(0.0..9.0), k as f64, 0.0]));
+                }
+                frames.push(FrameData {
+                    gt: (0..4).map(|i| (i as u64, position(i))).collect(),
+                    tracks,
+                });
+                let live = builder.update(&frames[k as usize]);
+                let (mota, motp, id_switches) = compute_mot_metrics(&frames, 1.5);
+                assert_eq!(
+                    live.idf1,
+                    compute_idf1(&frames, 1.5),
+                    "seed {seed}, frame {k}"
+                );
+                assert_eq!((live.mota, live.motp), (mota, motp));
+                assert_eq!(live.id_switches, id_switches);
+            }
+
+            let mut at_once = MotMetricsBuilder::new(1.5);
+            for frame in &frames {
+                at_once.ingest(frame);
+            }
+            assert_eq!(at_once.snapshot(), builder.snapshot());
+        }
+    }
+
+    /// Spec "IDF1 can fall after a frame without errors".
+    #[test]
+    fn idf1_falls_when_a_target_continues_on_another_track() {
+        let mut builder = MotMetricsBuilder::new(1.0);
+        let mut frame = |track_id| {
+            builder.update(&FrameData {
+                gt: vec![(1, [0.0; 3])],
+                tracks: vec![(track_id, [0.0; 3])],
+            })
+        };
+        let before = (0..10).map(|_| frame(1)).last().unwrap();
+        let after = frame(2);
+        assert_eq!(before.idf1, 1.0);
+        assert_eq!(after.idf1, 20.0 / 22.0);
+        assert_eq!(after.false_negatives + after.false_positives, 0);
     }
 
     #[test]

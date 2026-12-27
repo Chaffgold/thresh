@@ -97,9 +97,12 @@ use thresh::eval::per_class::{build_classed_report, class_averaged_mota, Classed
 
 let frames: Vec<ClassedFrameData> = collect_frames(); // (id, [x,y,z], class) per frame
 let report = build_classed_report(&frames, 2.0);
-println!("{}", report.to_table());           // overall + per-class MOTA/HOTA
+println!("{}", report.to_table());           // overall + per-class MOTA/IDF1/HOTA
 println!("{}", class_averaged_mota(&report.per_class));
 ```
+
+`build_classed_report_with_scores` also reports AMOTA and AMOTP. It needs one
+confidence score per track, which the tracker does not provide.
 
 ## nuScenes-mini example
 
@@ -118,7 +121,7 @@ class-blind and per-class report. The dataset is never fetched in CI; the
 
 ## What's deferred
 
-- **Learned automotive detector** (and with it score-thresholded AMOTA and
+- **Learned automotive detector** (and with it AMOTA from real track scores and
   detector-fed baseline comparisons — see the baselines table in
   `docs/eval/automotive-tracking.md`).
 - **BEV fusion frame** — world ENU + measurement-boundary ego compensation

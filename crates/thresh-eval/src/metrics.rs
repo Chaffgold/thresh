@@ -1,7 +1,8 @@
-//! MOTA, MOTP, IDF1, AMOTA computation.
+//! MOTA, MOTP and IDF1 computation. AMOTA is in [`crate::amota`].
 
 use std::collections::HashMap;
 
+use crate::identity::IdentityOverlap;
 use crate::matching::{FrameData, match_frame};
 
 /// Per-frame tracking statistics.
@@ -62,42 +63,24 @@ pub fn compute_mot_metrics(frames: &[FrameData], distance_threshold: f64) -> (f6
     (mota, motp, total_idsw)
 }
 
-/// Compute IDF1: 2*IDTP / (2*IDTP + IDFP + IDFN).
+/// Compute IDF1 = 2·IDTP / (2·IDTP + IDFP + IDFN) over the whole sequence.
 ///
-/// Uses the global optimal trajectory matching approach.
+/// Every target is matched to at most one track and every track to at most one
+/// target, once for all frames, so that the matched pairs are close to each
+/// other in as many frames as possible. These frames are IDTP. The other
+/// ground-truth and track observations are IDFN and IDFP. A target that changes
+/// its track loses the frames of all tracks but one: covered by three tracks
+/// for 40, 30 and 30 frames, it has an IDF1 of 0.4.
+///
+/// A pair is close if its distance is strictly below `distance_threshold`.
+/// Identities must be unique within a frame, and across sequences that are
+/// joined. The result is 0 for a sequence without observations.
 pub fn compute_idf1(frames: &[FrameData], distance_threshold: f64) -> f64 {
-    let mut idtp = 0usize;
-    let mut idfp = 0usize;
-    let mut idfn = 0usize;
-
+    let mut overlap = IdentityOverlap::default();
     for frame in frames {
-        let fm = match_frame(frame, distance_threshold);
-        idtp += fm.matches.len();
-        idfp += fm.false_positives.len();
-        idfn += fm.false_negatives.len();
+        overlap.ingest(frame, distance_threshold);
     }
-
-    let denom = 2 * idtp + idfp + idfn;
-    if denom > 0 {
-        (2 * idtp) as f64 / denom as f64
-    } else {
-        0.0
-    }
-}
-
-/// Compute AMOTA: MOTA averaged over recall thresholds.
-pub fn compute_amota(
-    frames: &[FrameData],
-    distance_threshold: f64,
-    _recall_thresholds: &[f64],
-) -> f64 {
-    // Simplified: compute MOTA at each threshold and average
-    // In practice this filters detections by score, but we compute single MOTA
-    let (mota, _, _) = compute_mot_metrics(frames, distance_threshold);
-
-    // If we had score-based filtering, we'd compute at each recall point
-    // For now, return MOTA (equivalent when all detections have equal score)
-    mota
+    overlap.idf1()
 }
 
 #[cfg(test)]
@@ -133,6 +116,69 @@ mod tests {
         let frames = perfect_frames();
         let idf1 = compute_idf1(&frames, 1.0);
         assert!((idf1 - 1.0).abs() < 1e-10, "IDF1 = {idf1}");
+    }
+
+    /// One target at the origin and the track that covers it in each frame.
+    fn covered_by(tracks: impl IntoIterator<Item = u64>) -> Vec<FrameData> {
+        tracks
+            .into_iter()
+            .map(|id| FrameData {
+                gt: vec![(1, [0.0; 3])],
+                tracks: vec![(id, [0.0; 3])],
+            })
+            .collect()
+    }
+
+    /// Spec "IDF1 with fragmented tracks".
+    #[test]
+    fn idf1_penalizes_fragments() {
+        let frames = covered_by((0..100).map(|k| 10 + u64::from(k >= 40) + u64::from(k >= 70)));
+        assert_eq!(compute_idf1(&frames, 1.0), 0.4);
+    }
+
+    /// Spec "Two tracks swap targets".
+    #[test]
+    fn idf1_of_a_swap_at_half_time() {
+        let (a, b) = ([0.0; 3], [50.0, 0.0, 0.0]);
+        let frames: Vec<FrameData> = (0..100)
+            .map(|k| FrameData {
+                gt: vec![(1, a), (2, b)],
+                tracks: if k < 50 {
+                    vec![(10, a), (11, b)]
+                } else {
+                    vec![(11, a), (10, b)]
+                },
+            })
+            .collect();
+        assert_eq!(compute_idf1(&frames, 1.0), 0.5);
+        assert_eq!(compute_mot_metrics(&frames, 1.0).2, 2);
+    }
+
+    /// Spec "The matching is optimal over all trajectories".
+    #[test]
+    fn idf1_does_not_take_the_largest_overlap_first() {
+        let (a, b) = ([0.0; 3], [50.0, 0.0, 0.0]);
+        let mut frames = covered_by([10; 5]);
+        frames.extend((0..4).map(|_| FrameData {
+            gt: vec![(1, a), (2, b)],
+            tracks: vec![(11, a), (10, b)],
+        }));
+        assert_eq!(compute_idf1(&frames, 1.0), 16.0 / 26.0);
+    }
+
+    /// Spec "No identity error": misses and false tracks alone give the F1
+    /// score of the matches.
+    #[test]
+    fn idf1_without_identity_errors_is_the_detection_f1() {
+        let mut frames = covered_by([10; 20]);
+        for frame in &mut frames[..4] {
+            frame.tracks.clear();
+        }
+        for frame in &mut frames[10..17] {
+            frame.tracks.push((99, [30.0, 0.0, 0.0]));
+        }
+        // 16 matches, 4 misses, 7 false positives.
+        assert_eq!(compute_idf1(&frames, 1.0), 32.0 / 43.0);
     }
 
     #[test]
