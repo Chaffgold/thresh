@@ -93,11 +93,25 @@ no registration or GPU required):
 | Ideal detections (σ = 0) | **0.9251** | 0.8740 | 0.016 m | 0.9708 | 0.9318 | 336 |
 | Perturbed (σ = 0.3 m) | **0.8484** | 0.7566 | 0.442 m | 0.9709 | 0.8273 | 1761 |
 
-**The IDF1 values are not identity scores.** They predate
+**The IDF1 values above are not identity scores.** They predate
 `fix-identity-and-amota-metrics` (2026-12-26) and count per-frame matches, which
-is why IDF1 hardly differs between the rows although the ID switches rise from 336 to
-1761. With the current definition they would be lower. They have not been
-measured again, because that needs the dataset.
+is why IDF1 hardly differs between the rows although the ID switches rise from
+336 to 1761.
+
+Measured again on 2026-12-30 on the same scenes and with the same threshold,
+with the current IDF1 and the corrected matching of far-apart objects:
+
+| Run | Overall MOTA | Class-avg MOTA | MOTP | IDF1 | HOTA | IDSW |
+|---|---|---|---|---|---|---|
+| Ideal detections (σ = 0) | **0.8913** | 0.8708 | 0.039 m | 0.9033 | 0.9153 | 958 |
+| Perturbed (σ = 0.3 m) | **0.8465** | 0.7772 | 0.411 m | 0.8707 | 0.8480 | 1792 |
+
+With ideal detections the overall MOTA is lower and there are nearly three
+times as many ID switches as in June. The two metric corrections do not explain
+this: neither changes the MOTA or the ID switches of the overall row. The cause
+has not been investigated.
+
+The per-class values and the discussion below belong to the run in June.
 
 Per-class MOTA (ideal): Truck 0.950, Car 0.918, Pedestrian 0.898, Bus 0.873,
 Motorcycle 0.866, Bicycle 0.860, Unknown 0.753 (non-automotive nuScenes

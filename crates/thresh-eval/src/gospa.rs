@@ -25,11 +25,11 @@
 //!
 //! The optimal assignment is found with
 //! `thresh_association::hungarian::hungarian_assignment`, passing the
-//! **clamped** per-pair cost `min(d, c)^p` and gate `c^p`. Clamping is
-//! load-bearing: the solver optimizes over the raw matrix entries and only
-//! drops `cost >= gate` matches *after* optimization, so with unclamped
-//! `d^p` costs an entry far above `c^p` can push the solver toward a
-//! matching whose gated value is suboptimal (see the
+//! **clamped** per-pair cost `min(d, c)^p` and gate `c^p`. The solver counts
+//! an entry at or above the gate as the gate, so it would clamp raw `d^p`
+//! costs as well; doing it here keeps the objective visible. Without any
+//! clamp, an entry far above `c^p` could push the solver toward a matching
+//! whose gated value is suboptimal (see the
 //! `clamped_cost_yields_optimal_assignment` test for a concrete Euclidean
 //! counter-example). With clamped costs the solver's padded square
 //! objective is `Σ_matched d^p + c^p·(dim − m)`, which differs from the
@@ -122,8 +122,7 @@ pub struct GospaSummary {
 ///
 /// The assignment is optimal (minimum total cost) via the existing
 /// Hungarian solver on the clamped cost `min(d, c)^p` gated at `c^p`; see
-/// the module docs for why clamping (not raw `d^p`) is required for
-/// optimality. Empty sets are pure cardinality cases: two empty sets yield
+/// the module docs for why the clamp matters. Empty sets are pure cardinality cases: two empty sets yield
 /// distance 0, an empty track set yields all-missed, an empty truth set
 /// yields all-false.
 pub fn gospa_frame(frame: &FrameData, params: &GospaParams) -> GospaResult {
@@ -481,7 +480,8 @@ mod tests {
         assert!((internal2 - gospa_p2 - offset2).abs() < 1e-9);
     }
 
-    // Euclidean counter-example proving the cost clamp is load-bearing:
+    // Euclidean counter-example for a solver without any clamp (here or in
+    // `hungarian_assignment`; either one is enough):
     // raw d^2 matrix [[104.04, 16], [538.24, 81]] (gate 100). Raw costing
     // would pick the diagonal (185.04 < 554.24), whose gated value is
     // 100→dropped + 81 → GOSPA^p = 81 + 50 + 50 = 181. The GOSPA optimum

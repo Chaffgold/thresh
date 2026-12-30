@@ -68,3 +68,21 @@ pub fn match_frame(frame: &FrameData, distance_threshold: f64) -> FrameMatch {
         false_positives: fp_ids,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A missed target and a far false track must not cost the correct match.
+    #[test]
+    fn far_objects_do_not_displace_a_match() {
+        let frame = FrameData {
+            gt: vec![(1, [0.0; 3]), (2, [100.0, 0.0, 0.0])],
+            tracks: vec![(10, [1.0, 0.0, 0.0]), (11, [-100.0, 0.0, 0.0])],
+        };
+        let result = match_frame(&frame, 2.0);
+        assert_eq!(result.matches, vec![(1, 10, 1.0)]);
+        assert_eq!(result.false_negatives, vec![2]);
+        assert_eq!(result.false_positives, vec![11]);
+    }
+}
