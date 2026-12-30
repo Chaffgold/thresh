@@ -32,7 +32,7 @@ The system SHALL compute IDF1 = 2 * IDTP / (2 * IDTP + IDFP + IDFN). IDTP is the
 - **THEN** IDTP SHALL be 8 (A with Y, B with X), not 5, and IDF1 SHALL be 16/26
 
 #### Scenario: No identity error
-- **WHEN** every target keeps one track and every track follows one target
+- **WHEN** over the whole sequence every target is within the threshold of at most one track and every track of at most one target, and the per-frame matching leaves out no such pair
 - **THEN** IDF1 SHALL equal the F1 score of the per-frame matches
 
 ### Requirement: HOTA computation
