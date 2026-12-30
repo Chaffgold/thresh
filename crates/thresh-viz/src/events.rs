@@ -26,6 +26,19 @@ pub fn diff_snapshots(prev: &VizFrame, next: &VizFrame) -> Vec<LifecycleEvent> {
     diff_snapshots_with_tolerance(prev, next, DEFAULT_ID_SWITCH_TOLERANCE_METERS)
 }
 
+/// Derive the events of a recording that holds none, as for a live stream.
+///
+/// `VizFrame::from_tracker` and `VizFrame::from_raw` leave `events` empty. A
+/// recording with any event is left alone.
+pub fn derive_missing_events(frames: &mut [VizFrame]) {
+    if frames.iter().any(|frame| !frame.events.is_empty()) {
+        return;
+    }
+    for k in 1..frames.len() {
+        frames[k].events = diff_snapshots(&frames[k - 1], &frames[k]);
+    }
+}
+
 /// Like [`diff_snapshots`] but with a caller-specified ID-switch position
 /// tolerance.
 pub fn diff_snapshots_with_tolerance(
@@ -228,5 +241,24 @@ mod tests {
                 LifecycleEvent::Died { id: 30 },
             ]
         );
+    }
+
+    #[test]
+    fn missing_events_are_derived_and_existing_ones_kept() {
+        let mut frames = vec![
+            frame(0.0, vec![track(1, 0.0)]),
+            frame(1.0, vec![track(1, 0.0), track(2, 100.0)]),
+            frame(2.0, vec![track(2, 100.0)]),
+        ];
+        derive_missing_events(&mut frames);
+        let events: Vec<_> = frames.iter().map(|f| f.events.clone()).collect();
+        let born = LifecycleEvent::Born { id: 2 };
+        let died = LifecycleEvent::Died { id: 1 };
+        assert_eq!(events, [vec![], vec![born], vec![died]]);
+
+        frames[1].events.clear();
+        derive_missing_events(&mut frames);
+        assert!(frames[1].events.is_empty());
+        derive_missing_events(&mut []);
     }
 }

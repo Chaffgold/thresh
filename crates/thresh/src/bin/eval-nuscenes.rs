@@ -28,7 +28,7 @@ use rand_distr::{Distribution, Normal};
 use thresh::core::track::{TargetClass, TrackState};
 use thresh::data::nuscenes::NuScenesBridge;
 use thresh::eval::AmotaParams;
-use thresh::eval::amota::{UNIFORM_SCORES_NOTE, scores_are_uniform};
+use thresh::eval::amota::uniform_scores_note;
 use thresh::eval::per_class::{
     ClassedFrameData, build_classed_report_with_scores, class_averaged_mota,
 };
@@ -166,16 +166,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &scores,
         &AmotaParams::nuscenes(),
     )?;
-    let uniform = scores_are_uniform(&scores);
+    let note = uniform_scores_note(&scores);
     let class_avg = class_averaged_mota(&report.per_class);
     if json {
         println!("{}", report.to_json());
-        println!("{{\"class_averaged_mota\":{class_avg:.4},\"uniform_track_scores\":{uniform}}}");
+        println!(
+            "{{\"class_averaged_mota\":{class_avg:.4},\"uniform_track_scores\":{}}}",
+            note.is_some()
+        );
     } else {
         println!("{}", report.to_table());
         println!("Class-averaged MOTA: {class_avg:.4}");
-        if uniform {
-            println!("{UNIFORM_SCORES_NOTE}");
+        if let Some(note) = note {
+            println!("{note}");
         }
         println!(
             "({} scenes, noise σ = {noise_sigma} m, threshold = {DEFAULT_DISTANCE_THRESHOLD_M} m)",

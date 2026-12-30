@@ -13,7 +13,7 @@ reads them under default features, without Python and without a network.
 uv run python/scripts/gen_identity_amota_fixtures.py
 ```
 
-- Generated 2026-12-26 with Python 3.10, NumPy 1.26.4 and SciPy 1.13.1.
+- Generated 2026-12-27 with Python 3.10, NumPy 1.26.4 and SciPy 1.13.1.
   Repeated runs are bit-identical.
 
 ## Authorities
@@ -29,7 +29,7 @@ the mean, and it passes one mean score per track.
 
 ## Contents
 
-24 made-up sequences: 12 written by hand, whose values can be derived on paper,
+26 made-up sequences: 14 written by hand, whose values can be derived on paper,
 and 12 random scenes of five targets that wander among each other, with ID
 swaps, new tracks, misses and false tracks. The file contains no code or data
 of TrackEval or nuScenes.

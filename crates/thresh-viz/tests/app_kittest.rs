@@ -139,3 +139,28 @@ fn clicking_track_row_toggles_selection() {
         "clicking the selected row should deselect it"
     );
 }
+
+/// Frames made without events and without ground truth, as a tracker makes
+/// them, still fill the event log when the app draws.
+#[test]
+fn a_recording_without_ground_truth_shows_its_events() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut recording = make_recording();
+    for frame in &mut recording.frames {
+        frame.ground_truth.clear();
+        frame.events.clear();
+    }
+    // A second track appears far from the first.
+    let mut second = recording.frames[4].tracks[0].clone();
+    second.id = 2;
+    second.position[0] += 1000.0;
+    recording.frames[4].tracks.push(second);
+
+    let mut harness = Harness::builder()
+        .with_size(egui::Vec2::new(1280.0, 1600.0))
+        .build_eframe(|_| ThreshVizApp::new(Some(recording)));
+    harness.run();
+    harness.get_by_label_contains("Born  ID 2");
+    assert!(harness.query_by_label("No events yet").is_none());
+}

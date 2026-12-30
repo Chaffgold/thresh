@@ -52,7 +52,7 @@ fn fixture() -> Fixture {
         "../../../test-data/golden/evaluation/identity-amota.json"
     ))
     .unwrap();
-    assert_eq!(fixture.cases.len(), 24);
+    assert_eq!(fixture.cases.len(), 26);
     fixture
 }
 

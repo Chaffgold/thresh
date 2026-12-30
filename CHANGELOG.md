@@ -14,10 +14,10 @@ JPDA and MHT data association, SafeTensors weight loading, Rust-native DETR dete
 ### Added
 
 #### AMOTA and AMOTP (`fix-identity-and-amota-metrics`)
-- `thresh_eval::compute_amota` computes AMOTA and AMOTP as the nuScenes devkit does, from one confidence score per track (`mean_track_scores` averages the scores of single observations). A track without a finite score is an error, and a sequence without ground truth has no value. In this definition ID switches barely count; use IDF1 to judge identities.
+- `thresh_eval::compute_amota` computes AMOTA and AMOTP as the nuScenes devkit does, from one confidence score per track (`mean_track_scores` averages the scores of single observations). A track without a finite score is an error, and a sequence without ground truth has no value. In this definition rare ID switches count little; use IDF1 to judge identities.
 - `build_classed_report_with_scores` adds AMOTA and AMOTP per class and as class means. `ClassReport` also gains IDF1. `eval-nuscenes` reports all of them and says that its track scores are uniform, so its AMOTA is not comparable with published results.
-- `MotMetricsBuilder::ingest` takes in a frame without computing the metrics. The dashboard uses it, so loading a recording computes them once.
-- `crates/thresh-eval/tests/identity_amota_reference.rs` compares IDF1 with TrackEval and AMOTA/AMOTP with the nuScenes devkit on 24 made-up sequences.
+- `MotMetricsBuilder::ingest` takes in a frame without computing the metrics, and `update_all` takes in several and computes them once. The dashboard uses the latter, so loading a recording computes them once.
+- `crates/thresh-eval/tests/identity_amota_reference.rs` compares IDF1 with TrackEval and AMOTA/AMOTP with the nuScenes devkit on 26 made-up sequences.
 
 #### MHT for many targets (`cluster-native-mht-hypotheses`)
 - `AssociationStrategy::Mht` is no longer limited to about ten simultaneous targets; see **Changed** below.
@@ -45,12 +45,12 @@ JPDA and MHT data association, SafeTensors weight loading, Rust-native DETR dete
 
 #### Track Visualization v2 (Desktop App Milestone)
 - **Live streaming integration** in `thresh-viz`: new `streaming::SnapshotBridge` consumes `tokio::sync::broadcast::Receiver<TrackSnapshot>` from `StreamingTracker::subscribe()` on a dedicated tokio runtime, drains into a bounded deque, and surfaces `ConnectionStatus::{Connected, Lagging, Disconnected}` for the dashboard sidebar.
-- **Per-frame MOT metrics** via new `thresh_eval::MotMetricsBuilder` (incremental MOTA / MOTP / IDF1 / ID switches in O(K·M) per frame). Re-exported as `thresh_eval::{MotMetrics, MotMetricsBuilder}`.
+- **Per-frame MOT metrics** via new `thresh_eval::MotMetricsBuilder` (incremental MOTA / MOTP / IDF1 / ID switches; taking in a frame costs one matching of its tracks and targets, and reading IDF1 costs one over the identities seen so far). Re-exported as `thresh_eval::{MotMetrics, MotMetricsBuilder}`.
 - **Track lifecycle events** derived from snapshot diffs: `events::diff_snapshots(prev, next) -> Vec<LifecycleEvent>` emits `Born` / `Died` / `IdSwitched` / `Merged` (last reserved). New `LifecycleEvent` enum on `VizFrame.events`.
 - **Plot enhancements**: 2σ covariance ellipses (toggleable, hotkey `E`) via `geom::ellipse_axes` + `geom::ellipse_polyline`; association lines (toggleable, hotkey `A`) drawn from each measurement to its assigned track using new `VizFrame.associations`.
 - **UI polish**: centralized `KeyBindings`, scrolling lifecycle event log panel (toggleable, hotkey `L`), live connection status indicator, PNG screenshot export with timestamped filenames (hotkey `S`, `--screenshot-dir <PATH>` flag), keyboard shortcuts help overlay (hotkey `?`, also dismissed by `Esc`).
 - **CLI flags** on the `thresh-viz` binary: `--recording`, `--stream` (reserved), `--max-buffered-snapshots`, `--screenshot-dir`, `-h`/`--help`.
-- **Cross-platform GUI build CI**: new `viz-build` job in `.github/workflows/ci.yml` runs `cargo build -p thresh-viz --features gui` on Ubuntu, macOS, and Windows runners with `fail-fast: false`. Build is the smoke test (no headless GUI run required).
+- **Cross-platform GUI build CI**: new `viz-build` job in `.github/workflows/ci.yml` runs `cargo build -p thresh-viz --features gui` on Ubuntu, macOS, and Windows runners with `fail-fast: false`. The Linux job also runs the headless GUI tests.
 - **Headless integration tests** using `egui_kittest`: 5 tests drive simulated keyboard input against a real `ThreshVizApp` and assert state transitions (help overlay open/close, ellipse / association / event-log toggles).
 
 #### JPDA and MHT Data Association
@@ -79,7 +79,7 @@ JPDA and MHT data association, SafeTensors weight loading, Rust-native DETR dete
 - Sample recording at `crates/thresh-viz/test-data/sample_recording.json` for manual exploration.
 
 ### Changed
-- **IDF1 measures identities** (`fix-identity-and-amota-metrics`). `compute_idf1` and `MotMetricsBuilder` counted the matches of each frame, so a target covered by several tracks in turn scored 1.0. They now match every target to at most one track over the whole sequence. Values fall wherever a target changes its track: from 0.866 to 0.843 for `scenarios/synth-low-pd.toml`, for example. All benchmark scenarios that CI runs keep their values. IDF1 values from earlier versions are not comparable when there were ID switches.
+- **IDF1 measures identities** (`fix-identity-and-amota-metrics`). `compute_idf1` and `MotMetricsBuilder` counted the matches of each frame, so a target covered by several tracks in turn scored 1.0. They now match every target to at most one track over the whole sequence. Values usually fall when a target changes its track: from 0.866 to 0.843 for `scenarios/synth-low-pd.toml`, for example. They can rise in dense scenes, because every close pair now counts. All benchmark scenarios that CI runs keep their values. IDF1 values from earlier versions are not comparable.
 - **BREAKING: `compute_amota`** returned plain MOTA and ignored its recall thresholds. It now needs track scores; see **Migration** below.
 - **OpenSpec toolchain 2.4.1 → 2.4.2** (contributor tooling; no code behaviour change). Pin bumped in CI and `CONTRIBUTING.md`; `openspec update` regenerated the `openspec-explore` skill, which now keeps its change-creation and project-recovery guidance in two reference files. Strict validation is unchanged (52 live items, 32 archived).
 - **OpenSpec live specs corrected against the code** (spec-versus-code audit of all 50 live specs): stale statements in 24 specs now describe what the code does — for example the CKF is an IMM leaf through `LeafFilter`, HOTA sweeps position-distance thresholds (not IoU), ego-motion is compensated at the measurement boundary, the Stone Soup bridge is a bounded JPDA/GM-PHD reference (not an operational fallback), and the radar-equation worked example is 14.5 dB (not 18.4 dB). No code changed. Requirements the code does not implement were left as written and are listed in `docs/analysis/spec-code-audit-2026-12.md`.
@@ -131,6 +131,7 @@ JPDA and MHT data association, SafeTensors weight loading, Rust-native DETR dete
 - **BREAKING: the first hypothesis tree.** `thresh_association::mht::HypothesisTree` and `Hypothesis` are deleted, with their 9 unit tests. The tracker was their only user and now runs `MhtForest`. The old tree applied one likelihood matrix to every parent, had no new-track branch, and its N-scan pruning had no caller. See **Migration** below.
 
 ### Corrections
+- **The dashboard logs track events without ground truth.** The event log stayed empty in every live session and for recordings without ground truth. Recordings whose frames hold no events, such as those made with `VizFrame::from_tracker`, now get them derived as in a live session.
 - **UAV track head no longer panics.** `TrackHead::uav()` declared a 5D state while using the 6D constant-velocity model, so any UAV-classed track failed with a dimension mismatch on its first prediction. The head is now 6D `[x, vx, y, vy, z, vz]` with a matching birth covariance.
 - **SBS BaseStation ADS-B messages keep their time.** `sbs_to_measurement` set every measurement's time to 0; it now converts the message's generation date and time to Unix seconds (taken as UTC, since SBS carries no zone) through the new `sbs_timestamp_to_unix`, falling back to the logged date and time when the generation pair is incomplete. Dates that do not exist and years outside 1970..=9999 are rejected. A time of 0 means unknown. Receivers that write local time (FlightAware's dump1090 does) are offset by the host's UTC offset. CI now runs the `adsb`-feature tests and Clippy, which no job compiled before.
 - **Synthetic ADS-B reports are geodetic.** `generate_adsb` wrote local ENU metres into the latitude and longitude fields. It now converts the noisy ENU position to WGS84 degrees and ellipsoid height about an origin given by three new `AdsBConfig` fields (`origin_lat_deg`, `origin_lon_deg`, `origin_alt_m`; default 0). Code that builds `AdsBConfig` with a struct literal must add them. The reported velocity is rotated into the ENU axes at the reported position, as real ADS-B velocity is. The altitude is ellipsoid height, not MSL, so a consumer that adds a geoid separation must use 0.
@@ -163,7 +164,7 @@ JPDA and MHT data association, SafeTensors weight loading, Rust-native DETR dete
   | `hypothesis_count` | `leaves().len()` |
   | `marginal_probabilities` | removed; it had no caller, and its result ignored history |
 - **`VizFrame` gained two new fields**: `associations: Vec<(usize, u64)>` and `events: Vec<LifecycleEvent>`. Both are `#[serde(default)]` so existing JSON recordings load unchanged. Code that constructs `VizFrame` via struct literals must add `associations: Vec::new(), events: Vec::new()` (or use `VizFrame::from_raw` / `from_tracker`).
-- **New incremental metrics API**: `thresh_eval::MotMetricsBuilder` is the recommended way to compute MOTA / MOTP / IDF1 in live tracking sessions. The existing one-shot `compute_mot_metrics` and `compute_idf1` continue to work unchanged.
+- **New incremental metrics API**: `thresh_eval::MotMetricsBuilder` is the recommended way to compute MOTA / MOTP / IDF1 in live tracking sessions. The one-shot `compute_mot_metrics` works unchanged. `compute_idf1` keeps its signature but has a new definition; see **Changed** above.
 - **`thresh-viz` `gui` feature now also activates `thresh-tracker/streaming`** transitively (needed for the live `SnapshotBridge`). No action needed unless you depended on the old, narrower feature graph.
 
 ## [0.2.0] - 2026-04-12
