@@ -131,20 +131,23 @@ impl HungarianSolver {
         let dim = n_rows.max(n_cols);
         self.ensure_capacity(dim);
 
-        // Fill the flat cost buffer (row-major).
+        // Fill the flat cost buffer (row-major). An infeasible pair costs the
+        // limit, like a dummy, whatever its real cost. Otherwise the solver
+        // would give up a feasible pair to avoid an expensive infeasible one.
+        let limit = infeasible_cost(cost, gate, dim);
         for (i, row) in cost.iter().enumerate() {
             let base = i * dim;
             for (j, &val) in row.iter().enumerate() {
-                self.cost_buf[base + j] = val;
+                self.cost_buf[base + j] = val.min(limit);
             }
             for j in n_cols..dim {
-                self.cost_buf[base + j] = gate;
+                self.cost_buf[base + j] = limit;
             }
         }
         for i in n_rows..dim {
             let base = i * dim;
             for j in 0..dim {
-                self.cost_buf[base + j] = gate;
+                self.cost_buf[base + j] = limit;
             }
         }
 
@@ -428,7 +431,11 @@ impl HungarianSolver {
 /// Solve the linear assignment problem using the Hungarian algorithm.
 ///
 /// Finds the assignment that minimizes total cost. Handles rectangular matrices.
-/// Entries with cost >= `gate` are considered infeasible.
+/// Entries with cost >= `gate` are infeasible: such a pair is never returned,
+/// and it counts as `gate` however large it is. A pair below the gate is
+/// therefore never given up because the remaining rows and columns are far
+/// apart. With an infinite gate every finite entry is feasible, and as many
+/// pairs as possible are matched.
 ///
 /// This is a convenience wrapper around [`HungarianSolver`]. For repeated
 /// calls (e.g. every tracker frame), prefer creating a solver once with
@@ -452,6 +459,19 @@ pub fn hungarian_assignment(cost: &[Vec<f64>], gate: f64) -> AssignmentResult {
 // ---------------------------------------------------------------------------
 // Phase helpers
 // ---------------------------------------------------------------------------
+
+/// Cost of a dummy and of an infeasible pair: the gate, or without a finite
+/// gate a cost so high that one more feasible pair always pays off. An infinite
+/// value would hide the differences between the rows of a non-square matrix.
+fn infeasible_cost(cost: &[Vec<f64>], gate: f64, dim: usize) -> f64 {
+    if gate.is_finite() {
+        return gate;
+    }
+    let finite = || cost.iter().flatten().copied().filter(|c| c.is_finite());
+    let max = finite().fold(0.0, f64::max);
+    let min = finite().fold(0.0, f64::min);
+    max + dim as f64 * (max - min) + 1.0
+}
 
 fn empty_result() -> AssignmentResult {
     AssignmentResult {
@@ -734,6 +754,84 @@ mod tests {
         let result = hungarian_assignment(&cost, 50.0);
         assert_eq!(result.matches.len(), 2);
         assert_eq!(result.total_cost, 3.0);
+    }
+
+    /// A missed target and a false track far away must not cost the good pair:
+    /// 1 + 200 is more than 101 + 99, but only the first pair is feasible.
+    #[test]
+    fn an_expensive_infeasible_pair_does_not_displace_a_feasible_one() {
+        let cost = vec![vec![1.0, 101.0], vec![99.0, 200.0]];
+        for far in [200.0, 1e300, f64::INFINITY] {
+            let mut cost = cost.clone();
+            cost[1][1] = far;
+            let result = hungarian_assignment(&cost, 2.0);
+            assert_eq!(result.matches, vec![(0, 0)]);
+            assert_eq!(result.unassigned_rows, vec![1]);
+            assert_eq!(result.unassigned_cols, vec![1]);
+            assert_eq!(result.total_cost, 1.0);
+        }
+    }
+
+    /// Smallest sum of `cost - gate` over all sets of feasible pairs.
+    fn best_gain(cost: &[Vec<f64>], gate: f64, row: usize, used: &mut Vec<bool>) -> f64 {
+        if row == cost.len() {
+            return 0.0;
+        }
+        let mut best = best_gain(cost, gate, row + 1, used);
+        for col in 0..used.len() {
+            if !used[col] && cost[row][col] < gate {
+                used[col] = true;
+                best = best.min(cost[row][col] - gate + best_gain(cost, gate, row + 1, used));
+                used[col] = false;
+            }
+        }
+        best
+    }
+
+    #[test]
+    fn gated_assignment_is_optimal_over_all_feasible_pairs() {
+        use rand::prelude::*;
+        let mut rng = StdRng::seed_from_u64(7);
+        for _ in 0..2000 {
+            let (rows, cols) = (rng.random_range(1..=5), rng.random_range(1..=5));
+            let cost: Vec<Vec<f64>> = (0..rows)
+                .map(|_| (0..cols).map(|_| rng.random::<f64>() * 10.0).collect())
+                .collect();
+            let gate = rng.random_range(1.0..10.0);
+            let result = hungarian_assignment(&cost, gate);
+            assert!(result.matches.iter().all(|&(i, j)| cost[i][j] < gate));
+            let gain = result.total_cost - gate * result.matches.len() as f64;
+            let best = best_gain(&cost, gate, 0, &mut vec![false; cols]);
+            assert!(
+                (gain - best).abs() < 1e-9,
+                "{gain} != {best} for {cost:?}, gate {gate}"
+            );
+        }
+    }
+
+    /// Without a gate: the most pairs, and among those the smallest cost.
+    #[test]
+    fn an_infinite_gate_is_optimal_for_every_shape() {
+        use rand::prelude::*;
+        let mut rng = StdRng::seed_from_u64(11);
+        for _ in 0..2000 {
+            let (rows, cols) = (rng.random_range(1..=5), rng.random_range(1..=5));
+            let cost: Vec<Vec<f64>> = (0..rows)
+                .map(|_| {
+                    (0..cols)
+                        .map(|_| match rng.random_bool(0.2) {
+                            true => f64::INFINITY,
+                            false => rng.random_range(-10.0..10.0),
+                        })
+                        .collect()
+                })
+                .collect();
+            let result = hungarian_assignment(&cost, f64::INFINITY);
+            // One pair more is worth 1000, far more than any cost.
+            let gain = result.total_cost - 1000.0 * result.matches.len() as f64;
+            let best = best_gain(&cost, 1000.0, 0, &mut vec![false; cols]);
+            assert!((gain - best).abs() < 1e-9, "{gain} != {best} for {cost:?}");
+        }
     }
 
     #[test]
