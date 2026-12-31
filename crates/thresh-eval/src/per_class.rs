@@ -19,6 +19,9 @@ use crate::metrics::{compute_idf1, compute_mot_metrics};
 use crate::report::{ClassReport, EvalReport};
 
 /// One evaluation frame with class-tagged ground truth and tracks.
+///
+/// Identities must be unique within a frame across all classes. The per-class
+/// metrics separate the classes, but the class-blind overall metrics do not.
 #[derive(Debug, Clone, Default)]
 pub struct ClassedFrameData {
     /// Ground truth `[(id, [x,y,z], class)]`.
@@ -273,6 +276,30 @@ mod tests {
         assert_eq!((report.mota, report.motp), (mota, motp));
         assert_eq!(report.idf1, compute_idf1(&untagged, 1.0));
         assert_eq!(report.hota, compute_hota_at_threshold(&untagged, 1.0).0);
+
+        // The table shows the same values in the right columns.
+        let table = report.to_table();
+        let cells = |name: &str| -> Vec<String> {
+            let row = table.lines().find(|l| l.starts_with(name)).unwrap();
+            row.split_whitespace().skip(1).map(str::to_string).collect()
+        };
+        let show = |x: f64| format!("{x:.4}");
+        assert_eq!(
+            cells("Overall")[5..],
+            [show(report.amota.unwrap()), show(report.amotp.unwrap())]
+        );
+        assert_ne!(cells("Overall")[5], cells("Overall")[6]);
+        assert_eq!(
+            cells("Car"),
+            [
+                show(car.mota),
+                "0.7500".into(),
+                show(car.hota),
+                show(car.amota.unwrap()),
+                show(car.amotp.unwrap()),
+                "20".into()
+            ]
+        );
 
         // Spec "JSON output format".
         let json: serde_json::Value = serde_json::from_str(&report.to_json()).unwrap();

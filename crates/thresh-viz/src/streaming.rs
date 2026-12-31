@@ -266,10 +266,13 @@ mod tests {
         // Buffer is bounded.
         assert!(bridge.buffered_len() <= 8);
 
-        // Draining past the half-high-water mark must clear Lagging.
+        // Draining past the half-high-water mark must clear Lagging. The
+        // bridge may still be taking in snapshots, so drain until it is done.
         let mut drained = Vec::new();
-        bridge.drain_into(&mut drained);
-        assert_eq!(bridge.status(), ConnectionStatus::Connected);
+        assert!(wait_for(Duration::from_secs(2), || {
+            bridge.drain_into(&mut drained);
+            bridge.status() == ConnectionStatus::Connected
+        }));
     }
 
     #[test]

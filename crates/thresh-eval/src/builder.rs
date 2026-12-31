@@ -14,7 +14,7 @@
 //!   that frame only: one Hungarian solve over the K active tracks and M
 //!   active ground-truth objects, as in the batch API.
 //! - [`MotMetricsBuilder::snapshot`] reads the metrics. IDF1 needs one
-//!   matching of all targets to all tracks seen so far, so its cost depends
+//!   matching of the targets to the tracks seen so far, so its cost depends
 //!   on the identities, not on the number of frames.
 //! - [`MotMetricsBuilder::update`] does both. To take in many frames at once,
 //!   call `ingest` for each and `snapshot` at the end.
@@ -58,8 +58,8 @@ pub struct MotMetrics {
 ///
 /// Construct with [`MotMetricsBuilder::new`], call [`Self::update`] each
 /// timestep with that frame's ground truth and tracks, and read the
-/// running [`MotMetrics`] from the return value. Use [`Self::ingest`] and
-/// [`Self::snapshot`] to take in several frames before reading.
+/// running [`MotMetrics`] from the return value. Use [`Self::update_all`] to
+/// take in several frames before reading.
 #[derive(Debug, Clone)]
 pub struct MotMetricsBuilder {
     distance_threshold: f64,
@@ -119,6 +119,14 @@ impl MotMetricsBuilder {
             }
             self.last_assignment.insert(gt_id, track_id);
         }
+    }
+
+    /// Ingest several frames, then compute the metrics once.
+    pub fn update_all(&mut self, frames: impl IntoIterator<Item = FrameData>) -> MotMetrics {
+        for frame in frames {
+            self.ingest(&frame);
+        }
+        self.snapshot()
     }
 
     /// Reset the builder to its initial empty state.
@@ -261,7 +269,11 @@ mod tests {
                     tracks.push((900, [rng.random_range(0.0..9.0), k as f64, 0.0]));
                 }
                 frames.push(FrameData {
-                    gt: (0..4).map(|i| (i as u64, position(i))).collect(),
+                    // The targets are away for a while; the tracks go on.
+                    gt: (0..4)
+                        .filter(|_| !(30..35).contains(&k))
+                        .map(|i| (i as u64, position(i)))
+                        .collect(),
                     tracks,
                 });
                 let live = builder.update(&frames[k as usize]);
@@ -298,6 +310,24 @@ mod tests {
         assert_eq!(before.idf1, 1.0);
         assert_eq!(after.idf1, 20.0 / 22.0);
         assert_eq!(after.false_negatives + after.false_positives, 0);
+    }
+
+    #[test]
+    fn a_batch_is_matched_once_and_equals_single_frames() {
+        use crate::identity::IDTP_CALLS;
+        // The target continues on another track after 30 frames.
+        let frame = |k: u64| FrameData {
+            gt: vec![(1, [k as f64, 0.0, 0.0])],
+            tracks: vec![(1 + u64::from(k >= 30), [k as f64, 0.0, 0.0])],
+        };
+        let before = IDTP_CALLS.get();
+        let batch = MotMetricsBuilder::new(5.0).update_all((0..50).map(frame));
+        assert_eq!(IDTP_CALLS.get() - before, 1);
+
+        let mut single = MotMetricsBuilder::new(5.0);
+        let last = (0..50).map(|k| single.update(&frame(k))).last();
+        assert_eq!(IDTP_CALLS.get() - before, 51);
+        assert_eq!(last, Some(batch));
     }
 
     #[test]

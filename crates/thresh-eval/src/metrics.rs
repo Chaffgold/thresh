@@ -16,6 +16,10 @@ pub struct FrameStats {
 }
 
 /// Compute MOTA, MOTP, and ID switches across all frames.
+///
+/// Each frame is matched anew, see [`match_frame`]. [`crate::amota`] keeps a
+/// target on its previous track while that is close enough, so AMOTA can count
+/// different matches in the same frames.
 pub fn compute_mot_metrics(frames: &[FrameData], distance_threshold: f64) -> (f64, f64, usize) {
     let mut total_gt = 0usize;
     let mut total_fn = 0usize;

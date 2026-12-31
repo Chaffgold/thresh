@@ -9,12 +9,13 @@
 //! (`eval/tracking/algo.py` and `metrics.py`) with `motmetrics` 1.4.0. Where
 //! the README of the devkit and its code differ, this module follows the code.
 //!
-//! # ID switches barely count
+//! # Rare ID switches count little
 //!
 //! The recall in MOTAR counts matches without ID switches, which makes MOTAR
-//! equal to `max(0, 1 − FP / matches)`. An ID switch lowers AMOTA only because
-//! it lowers the highest recall that is reached. A target that is covered
-//! without a gap by ten successive tracks still has an AMOTA of 0.9. Use
+//! equal to `max(0, 1 − FP / matches)`. An ID switch is not an error of its
+//! own. It is one match less, which lowers the highest recall that is reached
+//! and raises `FP / matches`. A target that is covered for 100 frames by ten
+//! successive tracks of 10 frames still has an AMOTA of 0.9. Use
 //! [`crate::metrics::compute_idf1`] to judge identities.
 //!
 //! # Difference from MOTA in this crate
@@ -97,9 +98,10 @@ pub struct Amota {
     /// Recall points that the tracker reaches. The others count as the worst
     /// value.
     pub reached_points: usize,
-    /// Different score thresholds among the reached points. With 1, the scores
-    /// do not separate good tracks from bad ones, and the averages describe a
-    /// single operating point.
+    /// Different score thresholds among the reached points. With 1, the
+    /// averages describe a single operating point. Equal scores give 1
+    /// (0 if no point is reached), but 1 does not prove equal scores; see
+    /// [`uniform_scores_note`].
     pub score_thresholds: usize,
 }
 
@@ -132,30 +134,46 @@ impl fmt::Display for AmotaError {
 impl std::error::Error for AmotaError {}
 
 /// Mean score of each track from `(track_id, score)` observations, which is
-/// how nuScenes scores a track.
+/// how nuScenes scores a track. Equal observations give exactly that score,
+/// whatever their number, so that tracks with equal scores stay equal.
 pub fn mean_track_scores(observations: impl IntoIterator<Item = (u64, f64)>) -> HashMap<u64, f64> {
-    let mut sums: HashMap<u64, (f64, usize)> = HashMap::new();
-    for (track_id, score) in observations {
-        let (sum, count) = sums.entry(track_id).or_default();
-        *sum += score;
-        *count += 1;
+    struct Scores {
+        first: f64,
+        all_equal: bool,
+        sum: f64,
+        count: usize,
     }
-    sums.into_iter()
-        .map(|(track_id, (sum, count))| (track_id, sum / count as f64))
-        .collect()
+    let mut tracks: HashMap<u64, Scores> = HashMap::new();
+    for (track_id, score) in observations {
+        let scores = tracks.entry(track_id).or_insert(Scores {
+            first: score,
+            all_equal: true,
+            sum: 0.0,
+            count: 0,
+        });
+        scores.all_equal &= score == scores.first;
+        scores.sum += score;
+        scores.count += 1;
+    }
+    let mean = |s: Scores| match s.all_equal {
+        true => s.first,
+        false => s.sum / s.count as f64,
+    };
+    tracks.into_iter().map(|(id, s)| (id, mean(s))).collect()
 }
 
-/// What to print next to AMOTA when [`scores_are_uniform`].
-pub const UNIFORM_SCORES_NOTE: &str = "AMOTA/AMOTP: all tracks have the same score, \
-     so these values are not comparable with published detector-fed results.";
-
-/// Whether all tracks have the same score, so that AMOTA describes a single
-/// operating point and cannot be compared with published results. False
-/// without any track.
-pub fn scores_are_uniform(track_scores: &HashMap<u64, f64>) -> bool {
+/// What to say next to AMOTA when all tracks have the same score, or `None`
+/// when they do not or there is no track.
+///
+/// AMOTA then describes a single operating point and cannot be compared with
+/// published results.
+pub fn uniform_scores_note(track_scores: &HashMap<u64, f64>) -> Option<&'static str> {
     let mut scores = track_scores.values();
-    let first = scores.next();
-    first.is_some() && scores.all(|score| Some(score) == first)
+    let first = scores.next()?;
+    scores.all(|score| score == first).then_some(
+        "AMOTA/AMOTP: all tracks have the same score, so these values are not comparable \
+         with published detector-fed results.",
+    )
 }
 
 /// Compute AMOTA and AMOTP of one class.
@@ -163,6 +181,9 @@ pub fn scores_are_uniform(track_scores: &HashMap<u64, f64>) -> bool {
 /// `track_scores` holds one confidence score per track; only their order and
 /// spacing matter, not their scale. See [`mean_track_scores`]. Identities must
 /// be unique within a frame, and across sequences that are joined.
+///
+/// The [module documentation](crate::amota) explains how the matching differs
+/// from that of MOTA and why ID switches count little.
 ///
 /// Returns `Ok(None)` when there is no ground truth, because AMOTA is not
 /// defined then.
@@ -264,7 +285,8 @@ fn interpolate(x: f64, xs: &[f64], ys: &[f64]) -> f64 {
         return ys[0];
     }
     let below = above - 1;
-    if above == xs.len() {
+    // The slope may overflow for huge scores, and 0 · ∞ is not a number.
+    if above == xs.len() || x == xs[below] {
         return ys[below];
     }
     let slope = (ys[above] - ys[below]) / (xs[above] - xs[below]);
@@ -579,6 +601,11 @@ mod tests {
             AmotaError::NonFiniteScore { track_id: 8, .. }
         ));
         assert!(nan.to_string().contains("track 8"));
+        let infinite = run(HashMap::from([(9, 1.0), (8, f64::INFINITY)])).unwrap_err();
+        assert!(matches!(
+            infinite,
+            AmotaError::NonFiniteScore { track_id: 8, .. }
+        ));
     }
 
     #[test]
@@ -589,6 +616,9 @@ mod tests {
         }];
         let result = compute_amota(&frames, &uniform(&frames), &AmotaParams::nuscenes());
         assert_eq!(result, Ok(None));
+        // A missing score is an error even then.
+        let result = compute_amota(&frames, &HashMap::new(), &AmotaParams::nuscenes());
+        assert_eq!(result, Err(AmotaError::MissingScore { track_id: 9 }));
     }
 
     #[test]
@@ -671,9 +701,108 @@ mod tests {
     fn track_scores_are_means_of_their_observations() {
         let scores = mean_track_scores([(1, 0.5), (2, 0.9), (1, 1.0)]);
         assert_eq!(scores, HashMap::from([(1, 0.75), (2, 0.9)]));
-        assert!(!scores_are_uniform(&scores));
-        assert!(scores_are_uniform(&HashMap::from([(1, 1.0), (2, 1.0)])));
-        assert!(scores_are_uniform(&HashMap::from([(1, 0.5)])));
-        assert!(!scores_are_uniform(&HashMap::new()));
+        assert_eq!(uniform_scores_note(&scores), None);
+        assert_eq!(uniform_scores_note(&HashMap::new()), None);
+        for uniform in [vec![(1, 0.5)], vec![(1, 1.0), (2, 1.0)]] {
+            let note = uniform_scores_note(&uniform.into_iter().collect()).unwrap();
+            assert!(note.contains("AMOTA") && note.contains("same score"));
+            assert!(note.contains("not comparable"));
+        }
+    }
+
+    /// A plain sum of 0.7 gives different means for 60 and for 100 boxes, and
+    /// the false track would drop out although all scores are equal.
+    #[test]
+    fn equal_scores_give_equal_means() {
+        for score in [0.1, 0.3, 0.7, 0.8, 0.9, 0.95] {
+            let boxes = |id: u64, n: usize| std::iter::repeat_n((id, score), n);
+            let scores = mean_track_scores(boxes(1, 100).chain(boxes(3, 60)));
+            assert_eq!(scores, HashMap::from([(1, score), (3, score)]));
+            assert!(uniform_scores_note(&scores).is_some());
+            let frames: Vec<FrameData> = (0..100)
+                .map(|k| {
+                    let mut tracks = vec![object(1, 0.0, 0.0)];
+                    if k < 60 {
+                        tracks.push(object(3, 80.0, 0.0));
+                    }
+                    FrameData {
+                        gt: vec![object(1, 0.0, 0.0)],
+                        tracks,
+                    }
+                })
+                .collect();
+            assert_near(nuscenes(&frames, &scores).amota, 0.4);
+        }
+    }
+
+    /// Hand-derived with a recall of 0.5: the points 0.2 to 0.5 are reached,
+    /// the points 0.6 to 1 are not. A track 3 m off is too far for nuScenes.
+    #[test]
+    fn every_parameter_is_used() {
+        let params = AmotaParams {
+            distance_threshold: 4.0,
+            ground_plane: true,
+            min_recall: 0.2,
+            recall_points: 9,
+        };
+        let frames: Vec<FrameData> = (0..100)
+            .map(|k| FrameData {
+                gt: vec![object(1, 0.0, 0.0)],
+                tracks: if k < 50 {
+                    vec![]
+                } else {
+                    vec![object(9, 3.0, 0.0)]
+                },
+            })
+            .collect();
+        let result = compute_amota(&frames, &uniform(&frames), &params)
+            .unwrap()
+            .unwrap();
+        assert_near(result.amota, 4.0 / 9.0);
+        assert_near(result.amotp, (4.0 * 3.0 + 5.0 * 4.0) / 9.0);
+        assert_eq!((result.recall_points, result.reached_points), (9, 4));
+
+        let kept = HashMap::from([(1, 9)]);
+        let tracks = [object(9, 3.0, 0.0), object(8, 0.1, 0.0)];
+        let pairs = match_with_memory(&[object(1, 0.0, 0.0)], &tracks, &kept, &params);
+        assert_eq!(pairs, vec![(1, 9, 3.0)]);
+    }
+
+    #[test]
+    fn motar_is_never_negative() {
+        let frames = [FrameData {
+            gt: vec![object(1, 0.0, 0.0)],
+            tracks: (0..4)
+                .map(|k| object(9 + k, 50.0 * k as f64, 0.0))
+                .collect(),
+        }];
+        assert_eq!(nuscenes(&frames, &uniform(&frames)).amota, 0.0);
+    }
+
+    #[test]
+    fn a_track_at_the_threshold_does_not_match() {
+        let frames = [FrameData {
+            gt: vec![object(1, 0.0, 0.0)],
+            tracks: vec![object(9, 2.0, 0.0)],
+        }];
+        let result = nuscenes(&frames, &uniform(&frames));
+        assert_eq!((result.amota, result.amotp), (0.0, 2.0));
+    }
+
+    /// The devkit gives 0.975 and 0.05 m. The recall point 0.1 lies exactly on
+    /// the 13th match, where the slope to the next score overflows.
+    #[test]
+    fn huge_scores_do_not_lose_a_recall_point() {
+        let frames: Vec<FrameData> = (0..130)
+            .map(|k| FrameData {
+                gt: vec![object(1, 0.0, 0.0)],
+                tracks: vec![object(if k < 13 { 5 } else { 6 }, 0.0, 0.0)],
+            })
+            .collect();
+        for score in [0.5, 1e308] {
+            let result = nuscenes(&frames, &HashMap::from([(5, score), (6, -score)]));
+            assert_near(result.amota, 0.975);
+            assert_near(result.amotp, 0.05);
+        }
     }
 }

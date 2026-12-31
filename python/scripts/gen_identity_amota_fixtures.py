@@ -165,6 +165,13 @@ def hand_made():
         [([at(1, 0), at(2, 1.2)], [at(10, 1.2), at(11, 1.0, 1.9)]) for _ in n],
         {10: 0.8, 11: 0.5},
     )
+    # The target is away in the second half; the track goes on.
+    yield "target_leaves", [([at(1, 0)] * (k < 50), [at(10, 0)]) for k in n], {}
+    yield (
+        "more_false_tracks_than_matches",
+        [([at(1, 0)], [at(10, 0), at(11, 50), at(12, 100), at(13, 150)]) for _ in n],
+        {},
+    )
     yield "nothing_close", [([at(1, 0)], [at(10, 30)]) for _ in n], {}
     yield "ground_plane_only", [([at(1, 0)], [at(10, 0.5, 0, 5)]) for _ in n], {}
 

@@ -11,9 +11,10 @@ use std::time::Instant;
 use eframe::egui;
 use egui_plot::{Legend, Line, MarkerShape, Plot, PlotPoints, Points};
 
+use thresh_eval::matching::FrameData;
 use thresh_eval::{MotMetrics, MotMetricsBuilder};
 
-use crate::events::diff_snapshots;
+use crate::events::{derive_missing_events, diff_snapshots};
 use crate::geom::{ellipse_axes, ellipse_polyline};
 use crate::recording::{LifecycleEvent, Recording, VizDetection, VizFrame, VizGroundTruth};
 use crate::streaming::{ConnectionStatus, SnapshotBridge};
@@ -107,6 +108,17 @@ pub enum VizSource {
     Live(LiveSource),
 }
 
+impl VizSource {
+    /// All frames so far.
+    fn frames(&self) -> &[VizFrame] {
+        match self {
+            VizSource::None => &[],
+            VizSource::Recording(r) => &r.frames,
+            VizSource::Live(l) => &l.frames,
+        }
+    }
+}
+
 /// Live snapshot ingest state.
 pub struct LiveSource {
     pub bridge: SnapshotBridge,
@@ -149,10 +161,7 @@ pub struct ThreshVizApp {
 
     metrics_builder: MotMetricsBuilder,
     last_metrics: Option<MotMetrics>,
-    /// How often the metrics were computed.
-    #[cfg(test)]
-    metric_reads: usize,
-    metrics_frame_index: Option<usize>,
+    recording_taken_in: bool,
 
     event_log: VecDeque<(f64, LifecycleEvent)>,
 
@@ -195,9 +204,7 @@ impl ThreshVizApp {
             keys: KeyBindings::default(),
             metrics_builder: MotMetricsBuilder::new(METRICS_DISTANCE_THRESHOLD),
             last_metrics: None,
-            #[cfg(test)]
-            metric_reads: 0,
-            metrics_frame_index: None,
+            recording_taken_in: false,
             event_log: VecDeque::with_capacity(EVENT_LOG_CAPACITY),
             screenshot_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             toast: None,
@@ -251,11 +258,7 @@ impl ThreshVizApp {
 
     /// Borrow all frames in the current source.
     fn frames(&self) -> &[VizFrame] {
-        match &self.source {
-            VizSource::None => &[],
-            VizSource::Recording(r) => &r.frames,
-            VizSource::Live(l) => &l.frames,
-        }
+        self.source.frames()
     }
 
     /// Get the currently displayed frame, if any.
@@ -291,70 +294,47 @@ impl ThreshVizApp {
             if self.is_live() {
                 self.current_frame = new_len - 1;
             }
-            self.update_metrics_for_new_frames(prev_len, new_len);
+            self.take_in_new_frames(prev_len, new_len);
         }
     }
 
-    fn update_metrics_for_new_frames(&mut self, prev_len: usize, new_len: usize) {
-        if !self.has_ground_truth() {
-            return;
-        }
-        // Snapshot the relevant per-frame data into owned values before
-        // mutating self — keeps the borrow checker happy even though
-        // `frames()` returns a slice rooted in `self.source`.
-        let snapshots: Vec<(f64, thresh_eval::matching::FrameData, Vec<LifecycleEvent>)> = self
-            .frames()
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i >= prev_len && *i < new_len)
-            .map(|(_, f)| {
-                let fd = thresh_eval::matching::FrameData {
-                    gt: f.ground_truth.iter().map(|g| (g.id, g.position)).collect(),
-                    tracks: f.tracks.iter().map(|t| (t.id, t.position)).collect(),
-                };
-                (f.timestamp, fd, f.events.clone())
-            })
-            .collect();
-
-        for (i, (timestamp, fd, events)) in snapshots.into_iter().enumerate() {
-            self.metrics_builder.ingest(&fd);
-            self.metrics_frame_index = Some(prev_len + i);
-            for ev in events {
+    /// Log the events of new frames. With ground truth, update the metrics too.
+    fn take_in_new_frames(&mut self, prev_len: usize, new_len: usize) {
+        // Borrow only `source`, so that the log and the metrics can change.
+        let frames = &self.source.frames()[prev_len..new_len];
+        for frame in frames {
+            for event in &frame.events {
                 if self.event_log.len() == EVENT_LOG_CAPACITY {
                     self.event_log.pop_front();
                 }
-                self.event_log.push_back((timestamp, ev));
+                self.event_log.push_back((frame.timestamp, event.clone()));
             }
         }
-        self.read_metrics();
-    }
-
-    /// Compute the metrics of all frames taken in. IDF1 matches all targets to
-    /// all tracks seen so far, so this runs once per batch of new frames.
-    fn read_metrics(&mut self) {
-        self.last_metrics = Some(self.metrics_builder.snapshot());
-        #[cfg(test)]
-        {
-            self.metric_reads += 1;
+        if self.has_ground_truth() {
+            // Reading IDF1 matches all targets to all tracks seen so far, so
+            // it happens once for the whole batch.
+            let batch = self.source.frames()[prev_len..new_len]
+                .iter()
+                .map(|f| FrameData {
+                    gt: f.ground_truth.iter().map(|g| (g.id, g.position)).collect(),
+                    tracks: f.tracks.iter().map(|t| (t.id, t.position)).collect(),
+                });
+            self.last_metrics = Some(self.metrics_builder.update_all(batch));
         }
     }
 
-    /// Recompute metrics from scratch for recordings (called once on
-    /// load) so the current-frame display has running totals.
-    fn rebuild_metrics_for_recording(&mut self) {
-        if !matches!(self.source, VizSource::Recording(_)) {
+    /// Take in a recording as a whole. This happens once, on the first redraw,
+    /// because a recording does not change.
+    fn take_in_recording(&mut self) {
+        let VizSource::Recording(recording) = &mut self.source else {
+            return;
+        };
+        if self.recording_taken_in {
             return;
         }
-        self.metrics_builder.reset();
-        self.event_log.clear();
-        self.last_metrics = None;
-        self.metrics_frame_index = None;
-        let total = self.total_frames();
-        if self.has_ground_truth() {
-            self.update_metrics_for_new_frames(0, total);
-            // Reset the displayed metrics frame to the current view.
-            self.metrics_frame_index = Some(self.current_frame.min(total.saturating_sub(1)));
-        }
+        self.recording_taken_in = true;
+        derive_missing_events(&mut recording.frames);
+        self.take_in_new_frames(0, self.total_frames());
     }
 
     /// Apply hotkey input to mutable app state.
@@ -859,15 +839,7 @@ impl eframe::App for ThreshVizApp {
         // Pull any newly-available live snapshots.
         self.ingest_live();
 
-        // For recordings, ensure the metrics builder has been primed
-        // once; recordings don't change so we recompute lazily on first
-        // update.
-        if self.metrics_frame_index.is_none()
-            && matches!(self.source, VizSource::Recording(_))
-            && self.has_ground_truth()
-        {
-            self.rebuild_metrics_for_recording();
-        }
+        self.take_in_recording();
 
         self.handle_input(ctx);
 
@@ -1075,10 +1047,10 @@ mod tests {
         }
     }
 
-    /// Spec "Loading a recording": all frames are taken in, and the metrics,
-    /// with the matching for IDF1, are computed once.
+    /// Spec "Loading a recording": all frames are taken in, and only once.
+    /// `MotMetricsBuilder::update_all` has its own test that it reads once.
     #[test]
-    fn loading_a_recording_computes_the_metrics_once() {
+    fn loading_a_recording_computes_the_metrics() {
         let mut recording = Recording::new("metrics");
         for k in 0..50u64 {
             // The target continues on another track after 30 frames.
@@ -1091,11 +1063,65 @@ mod tests {
             recording.push_frame(frame);
         }
         let mut app = ThreshVizApp::new(Some(recording));
-        app.rebuild_metrics_for_recording();
-        assert_eq!(app.metric_reads, 1);
+        app.take_in_recording();
+        app.take_in_recording();
         let metrics = app.last_metrics.unwrap();
         assert_eq!(metrics.total_ground_truth, 50);
         assert_eq!((metrics.idf1, metrics.id_switches), (0.6, 1));
+    }
+
+    /// Without ground truth there are no metrics, but the events are logged.
+    #[test]
+    fn a_recording_without_ground_truth_fills_the_event_log() {
+        let mut recording = Recording::new("events");
+        for k in 0..(EVENT_LOG_CAPACITY as u64 + 5) {
+            let mut frame = make_frame(k as f64, &[k]);
+            frame.events.push(LifecycleEvent::Born { id: k });
+            recording.push_frame(frame);
+        }
+        let mut app = ThreshVizApp::new(Some(recording));
+        app.take_in_recording();
+        assert!(app.last_metrics.is_none());
+        // The oldest events make room for new ones.
+        assert_eq!(app.event_log.len(), EVENT_LOG_CAPACITY);
+        assert_eq!(app.event_log[0].0, 5.0);
+    }
+
+    /// Spec "Streaming with no ground truth": the event log keeps updating.
+    #[test]
+    fn a_live_stream_without_ground_truth_fills_the_event_log() {
+        use thresh_tracker::streaming::{TrackSnapshot, TrackState};
+        let bridge = SnapshotBridge::with_capacity(16).expect("bridge");
+        let (tx, rx) = tokio::sync::broadcast::channel::<TrackSnapshot>(16);
+        bridge.connect(rx);
+        for ids in [vec![1], vec![1, 2], vec![2]] {
+            let track = |id| TrackState {
+                id,
+                position: [0.0; 3],
+                velocity: [0.0; 3],
+                covariance_diag: [1.0; 6],
+                is_confirmed: true,
+            };
+            tx.send(TrackSnapshot {
+                timestamp: 0.0,
+                tracks: ids.into_iter().map(track).collect(),
+                frames_dropped: 0,
+            })
+            .expect("send");
+        }
+        let mut app = ThreshVizApp::live(bridge);
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        while app.total_frames() < 3 && Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.ingest_live();
+        }
+        assert_eq!(app.total_frames(), 3);
+        assert!(app.last_metrics.is_none());
+        let logged: Vec<_> = app.event_log.iter().map(|(_, e)| e.clone()).collect();
+        let derived: Vec<_> = app.frames().iter().flat_map(|f| f.events.clone()).collect();
+        assert!(logged.contains(&LifecycleEvent::Born { id: 2 }));
+        assert!(logged.contains(&LifecycleEvent::Died { id: 1 }));
+        assert_eq!(logged, derived);
     }
 
     #[test]

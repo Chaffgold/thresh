@@ -419,6 +419,10 @@ mod tests {
         assert_eq!((report.amota, report.amotp), (None, None));
         let car = &report.per_class[0];
         assert_eq!((car.idf1, car.amota, car.amotp), (None, None, None));
+        // Written again, it has no key that the earlier version did not have.
+        let again: serde_json::Value = serde_json::from_str(&report.to_json()).unwrap();
+        let before: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(again, before);
         let table = report.to_table();
         let row = table.lines().find(|l| l.starts_with("Car")).unwrap();
         let cells: Vec<_> = row.split_whitespace().collect();

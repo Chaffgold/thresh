@@ -351,8 +351,8 @@ jobs:
     # platform-specific windowing crates (winit, wayland-client on
     # Linux, AppKit on macOS, win32 on Windows) that can break in
     # ways the default Linux CI doesn't catch. We verify the build
-    # graph compiles on all three OSes; no headless GUI run is
-    # attempted — the build itself is the smoke test.
+    # graph compiles on all three OSes. The GUI tests are headless and
+    # need no GPU; they run on Linux only.
     #
     # `fail-fast: false` so a Windows or macOS hiccup doesn't mask
     # results from the other platforms.
@@ -375,6 +375,9 @@ jobs:
             libxcb-xfixes0-dev
       - name: Build thresh-viz with gui feature
         run: cargo build -p thresh-viz --features gui
+      - name: Test thresh-viz with gui feature
+        if: runner.os == 'Linux'
+        run: cargo test -p thresh-viz --features gui
 
   changes:
     # PR-only path filter: detect whether this PR touches the ONNX
