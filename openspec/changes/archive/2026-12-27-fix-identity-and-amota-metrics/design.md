@@ -101,7 +101,7 @@ An exhaustive matching over small random overlap tables checks IDTP without the 
 - **IDF1 values fall and look like a regression.** → The changelog and `docs/eval` say that the definition changed. Documents give old and new values where they can be measured.
 - **The published nuScenes mini result (IDF1 0.9708 with 336 ID switches) cannot be measured again here,** because the dataset is not on this machine. → It is marked as the old per-frame definition. A new run stays a follow-up.
 - **A long session with thousands of nearby false tracks makes reading IDF1 slow,** since the solver is cubic in the worst case. → Only identities with a close pair enter. A test measures the time at 100 targets and 1000 tracks.
-- **AMOTA and MOTA of one report use different matching rules.** → Documented at both functions. Changing MOTA would alter every baseline.
+- **AMOTA and MOTA of one report use different matching rules.** → Documented at `compute_amota` and `compute_mot_metrics`. Changing MOTA would alter every baseline.
 
 ## Found on the way, not part of this change
 

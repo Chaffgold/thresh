@@ -4,6 +4,7 @@
 Track visualization dashboard in `thresh-viz` for viewing tracker output live or from a recording: a 2D bird's-eye-view plot of track trails, measurements, association lines, and covariance ellipses, a sidebar of per-frame MOT metrics and track lifecycle events, and playback controls over JSON recordings of `VizFrame` frames. It also covers the `TrackSnapshot` type in `thresh-tracker` that captures tracker state at one timestep and serializes to JSON, the streaming connection-status indicator, PNG screenshot export, the keyboard-shortcut help overlay, and CI verification that the GUI builds on Ubuntu, macOS, and Windows.
 
 ## Requirements
+
 ### Requirement: 2D bird's-eye-view track plot
 
 The system MUST render a 2D plot showing track position trails (color-coded by track ID), measurement scatter points, association lines connecting measurements to their assigned tracks, and optional 2σ position-covariance ellipses per track. Association line rendering and covariance ellipse rendering MUST each be toggleable independently via keyboard shortcut.
@@ -44,7 +45,13 @@ The system MUST display a metric sidebar showing per-frame MOT metrics (MOTA, MO
 #### Scenario: Per-frame metric incremental computation
 
 - **WHEN** the dashboard receives a snapshot at timestep T
-- **THEN** the metrics builder MUST update its internal state and emit a fresh `MotMetrics` value at a cost that depends only on that frame (one assignment solve over the K active tracks and M active ground-truth objects), without recomputing over the full history of timesteps 0..T
+- **THEN** the metrics builder MUST update its internal state at a cost that depends only on that frame (one assignment solve over the K active tracks and M active ground-truth objects), without recomputing over the full history of timesteps 0..T
+- **AND** reading a fresh `MotMetrics` value MUST cost one assignment solve over the identities seen so far, whatever the number of timesteps
+
+#### Scenario: Loading a recording
+
+- **WHEN** the dashboard loads a recording with ground truth
+- **THEN** it MUST take in all frames and compute IDF1 once at the end, not once per frame
 
 ### Requirement: Playback from recorded scenarios
 
@@ -114,4 +121,3 @@ The CI pipeline MUST verify that `cargo build -p thresh-viz --features gui` succ
 - **WHEN** a pull request is opened against develop that touches any file under `crates/thresh-viz/`, `crates/thresh-eval/`, `crates/thresh-tracker/src/streaming.rs`, or the workflow file itself
 - **THEN** the `viz-build` CI job MUST run a build matrix across `ubuntu-latest`, `macos-latest`, and `windows-latest`
 - **AND** the job MUST fail if any platform fails to build, with `fail-fast: false` so all three results are visible
-
