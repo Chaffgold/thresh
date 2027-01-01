@@ -1,6 +1,6 @@
 //! ADS-B data ingestion from OpenSky Network and SBS BaseStation format.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::io;
 use std::path::Path;
@@ -692,6 +692,11 @@ pub fn sbs_to_measurement(msg: &SbsMessage) -> Option<Measurement> {
 ///
 /// Groups by ICAO24, sorts by time, and interpolates to a regular 1-second
 /// grid using linear interpolation.
+///
+/// The trajectories are in ascending ICAO24 order, so the result does not
+/// depend on the run. Entry positions are `[latitude in degrees, longitude in
+/// degrees, altitude in metres]`, as reported, and not Cartesian: convert them
+/// before comparing them with tracks.
 pub fn extract_ground_truth(states: &[StateVector]) -> Vec<GroundTruthTrajectory> {
     let grouped = group_states_by_icao24(states);
 
@@ -720,9 +725,10 @@ pub fn extract_ground_truth(states: &[StateVector]) -> Vec<GroundTruthTrajectory
     trajectories
 }
 
-/// Group state vectors by ICAO24, keeping only those with a lat/lon fix.
-fn group_states_by_icao24(states: &[StateVector]) -> HashMap<String, Vec<&StateVector>> {
-    let mut grouped: HashMap<String, Vec<&StateVector>> = HashMap::new();
+/// Group state vectors by ICAO24 in ascending order, keeping only those with a
+/// lat/lon fix.
+fn group_states_by_icao24(states: &[StateVector]) -> BTreeMap<String, Vec<&StateVector>> {
+    let mut grouped: BTreeMap<String, Vec<&StateVector>> = BTreeMap::new();
     for sv in states {
         if sv.latitude.is_some() && sv.longitude.is_some() {
             grouped.entry(sv.icao24.clone()).or_default().push(sv);
@@ -1242,6 +1248,22 @@ mod tests {
         for traj in &trajectories {
             assert!(!traj.entries.is_empty());
         }
+    }
+
+    /// The order decides target IDs, so it must not depend on hashing.
+    #[test]
+    fn ground_truth_is_in_icao24_order() {
+        let icao24 = ["f", "b", "e", "a", "h", "d", "c", "g"];
+        let states: Vec<StateVector> = icao24
+            .iter()
+            .flat_map(|id| [(id, 1000.0), (id, 1001.0)])
+            .map(|(id, time)| make_test_sv(id, time, 40.0, -74.0, 1000.0))
+            .collect();
+        let order: Vec<String> = extract_ground_truth(&states)
+            .into_iter()
+            .map(|trajectory| trajectory.icao24)
+            .collect();
+        assert_eq!(order, ["a", "b", "c", "d", "e", "f", "g", "h"]);
     }
 
     #[test]

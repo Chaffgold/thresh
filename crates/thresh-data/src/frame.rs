@@ -22,7 +22,9 @@ pub struct Frame {
 pub struct GroundTruthEntry {
     /// Unique identifier for this target.
     pub target_id: u64,
-    /// Position as [x, y, z].
+    /// Position in the dataset's coordinate frame: `[x, y, z]` in metres for
+    /// Cartesian frames, `[latitude, longitude, altitude]` in degrees, degrees
+    /// and metres for WGS84 (ADS-B).
     pub position: [f64; 3],
     /// Velocity as [vx, vy, vz], if known.
     pub velocity: Option<[f64; 3]>,

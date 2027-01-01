@@ -2,6 +2,8 @@
 
 #[cfg(feature = "adsb")]
 pub mod adsb;
+#[cfg(feature = "adsb")]
+pub mod adsb_fixtures;
 pub mod benchmark;
 pub mod cache;
 pub mod category;

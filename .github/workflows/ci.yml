@@ -311,9 +311,8 @@ jobs:
     # Same regression gate pattern as synth-benchmark-gate / orbital-benchmark-gate,
     # but for ADS-B scenarios that need the `adsb` feature (reqwest + csv).
     # All adsb-*.toml scenarios in the repo reference cached JSON state-vector
-    # fixtures so this job runs offline. The live-OpenSky fallback path in
-    # `run_adsb_benchmark` is exercised by the `--ignored` integration tests
-    # under `crates/thresh-data/tests/`.
+    # fixtures so this job runs offline. `run_adsb_benchmark` does not fetch
+    # live data.
     name: ADS-B benchmark gate
     runs-on: ubuntu-latest
     steps:
@@ -327,7 +326,7 @@ jobs:
       # The adsb module is behind a non-default feature, so the workspace
       # test and clippy jobs do not compile it. Cover it here.
       - name: Test thresh-data with adsb feature
-        run: cargo test -p thresh-data --features adsb --lib
+        run: cargo test -p thresh-data --features adsb
       - name: Clippy thresh-data with adsb feature
         run: cargo clippy -p thresh-data --features adsb --all-targets -- -D warnings
       - name: Run all ADS-B scenarios

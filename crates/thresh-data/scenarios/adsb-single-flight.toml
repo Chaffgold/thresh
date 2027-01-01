@@ -1,33 +1,36 @@
 name = "adsb-single-flight"
-description = "Single synthetic ADS-B flight descending into JFK. Uses a cached state-vector fixture so the scenario runs offline in the CI benchmark gate and is deterministic across runs."
+description = "One synthetic aircraft on approach to JFK, reported by ADS-B once per second: base leg, 3 deg/s turn onto final, glide slope at 140 kt. Cached state vectors, so the scenario runs offline in the CI benchmark gate."
 
 [source.AdsB]
 region = "JFK"
+# Written by `cargo run -p thresh-data --features adsb --bin gen-adsb-fixtures`.
 state_file = "adsb-single-flight.json"
 ref_lat_deg = 40.6413
 ref_lon_deg = -73.7781
 ref_alt_m = 0.0
 
 [parameters]
-# One sample per second over the ~60 s approach in the fixture.
 duration_s = 60.0
 dt = 1.0
 measurement_noise_sigma = 50.0
-# Generous gate — ADS-B altitude noise is larger than the horizontal
-# component, and the tracker operates in metres so the threshold is in
-# squared-Mahalanobis units.
-gate_threshold = 500.0
+# Squared Mahalanobis distance. A correct update exceeds 50 with a
+# probability of 8e-11 (chi-squared, 3 degrees of freedom).
+gate_threshold = 50.0
 
 [baselines]
-# No MOTA floor (task 6.6 of `orbital-ballistic-filter-models` removed
-# the negative smoke-value convention from every scenario). Measured
-# MOTA on this fixture is -0.2333 (three consecutive runs, deterministic
-# and bitwise-identical; platform: macos-local, 2026-07-12): the ~60 s
-# approach is shorter than the CV tracker's confirmation lag can amortise,
-# so false negatives dominate and no honest floor above 0 exists. A
-# calibrated floor of observed - margin would just be a new negative
-# smoke value, so the accuracy gate is intentionally absent until the
-# ADS-B tracking path is good enough to clear 0.0. Pipeline breakage
-# (fixture parse, WGS84→ENU transform, ground-truth extraction, tracker
-# wiring) still fails CI through the runner's error path, which exits
-# non-zero before the regression check is reached.
+# Calibrated on 2027-01-01 (macOS, `calibrate_adsb_baselines` in
+# src/benchmark.rs). Scores of this seeded run: MOTA 0.9667, IDF1 0.9831. The
+# only misses are the two frames before the track is confirmed. Floors are
+# the scores - 0.15.
+mota = 0.81
+idf1 = 0.83
+# ANEES and ANIS: the range over 200 noise seeds, widened by 0.15.
+#   ANEES 2.9717 in this run, [1.4975, 4.0506] over the seeds
+#   ANIS  2.5524 in this run, [1.9844, 3.6863] over the seeds
+# One aircraft gives few samples, so the bounds are wide: they catch too
+# little process noise (0.1 m/s^2: ANEES 22.1, MOTA still 0.9167), but not too
+# much of it. adsb-tracon does.
+anees_min = 1.34
+anees_max = 4.21
+anis_min = 1.83
+anis_max = 3.84
