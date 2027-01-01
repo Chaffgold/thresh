@@ -106,10 +106,20 @@ with the current IDF1 and the corrected matching of far-apart objects:
 | Ideal detections (σ = 0) | **0.8913** | 0.8708 | 0.039 m | 0.9033 | 0.9153 | 958 |
 | Perturbed (σ = 0.3 m) | **0.8465** | 0.7772 | 0.411 m | 0.8707 | 0.8480 | 1792 |
 
-With ideal detections the overall MOTA is lower and there are nearly three
-times as many ID switches as in June. The two metric corrections do not explain
-this: neither changes the MOTA or the ID switches of the overall row. The cause
-has not been investigated.
+With ideal detections there were nearly three times as many ID switches as in
+June. The cause was the process noise of objects of class `Unknown`
+(cones, barriers, debris): since July they were predicted with the aerospace
+fallback head. `fix-automotive-unknown-head` gives automotive trackers a
+fallback head on the scale of road objects. Measured with it on 2027-01-01:
+
+| Run | Overall MOTA | Class-avg MOTA | MOTP | IDF1 | HOTA | IDSW |
+|---|---|---|---|---|---|---|
+| Ideal detections (σ = 0) | **0.9381** | 0.9156 | 0.036 m | 0.9636 | 0.9651 | 56 |
+| Perturbed (σ = 0.3 m) | **0.8928** | 0.8684 | 0.398 m | 0.9298 | 0.8865 | 895 |
+
+Per-class MOTA (ideal): Motorcycle 0.951, Truck 0.950, Pedestrian 0.943,
+Car 0.936, Unknown 0.887, Bus 0.873, Bicycle 0.868. The head's values were
+chosen on these same ten scenes, so this is not a held-out result.
 
 The per-class values and the discussion below belong to the run in June.
 
