@@ -2341,8 +2341,8 @@ mod tests {
 
     /// Feed a row of static unclassified objects that come and go behind
     /// occlusions, with Gaussian noise of 0.3 m, and return how often an
-    /// object changed track and how many object-frames had a track.
-    fn identity_changes_in_a_static_row(spacing: f64, seed: u64) -> (usize, usize) {
+    /// object changed track and in how many frames each object had one.
+    fn identity_changes_in_a_static_row(spacing: f64, seed: u64) -> (usize, Vec<usize>) {
         use rand::SeedableRng;
         use rand_distr::Distribution;
         let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
@@ -2350,7 +2350,7 @@ mod tests {
         let (objects, dt) = (20, 0.5);
         let mut tracker = MultiObjectTracker::new_automotive_enu(0.5, 16.0);
         let mut identity: Vec<Option<TrackId>> = vec![None; objects];
-        let (mut changes, mut covered) = (0, 0);
+        let (mut changes, mut covered) = (0, vec![0; objects]);
         for k in 0..40 {
             let visible: Vec<usize> = (0..objects)
                 .filter(|&i| row_object_is_visible(i, k))
@@ -2369,7 +2369,7 @@ mod tests {
                 else {
                     continue;
                 };
-                covered += 1;
+                covered[i] += 1;
                 let previous = identity[i].replace(id);
                 changes += usize::from(previous.is_some_and(|p| p != id));
             }
@@ -2384,7 +2384,13 @@ mod tests {
         for seed in 0..10 {
             let (changes, covered) = identity_changes_in_a_static_row(6.0, seed);
             assert_eq!(changes, 0, "seed {seed}");
-            assert!(covered > 400, "only {covered} object-frames were tracked");
+            for (i, &frames) in covered.iter().enumerate() {
+                let visible = (0..40).filter(|&k| row_object_is_visible(i, k)).count();
+                assert!(
+                    frames + 4 >= visible,
+                    "seed {seed}: object {i} had a track in {frames} of {visible} frames"
+                );
+            }
         }
     }
 

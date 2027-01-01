@@ -46,7 +46,7 @@ Going back to 5 m/s² for automotive trackers restores the June numbers, but is 
 | 1 m/s², 25 | 0.9381 / 55 | 0.9047 / 675 | 25 m/s | 8 of 24 |
 | 1 m/s², 4 | 0.9381 / 55 | 0.9059 / 656 | 10 m/s | 4 of 24 |
 
-40 m/s is the highest speed in this comparison. The limit is about 43 m/s at 2 Hz, because the gate reaches 21.7 m from the first detection. The three unchosen rows were measured with a build that overrides the head values. All rows cover at most 22 of 24 frames, because a track is confirmed on its third hit.
+40 m/s is the highest speed in this comparison. With a gate of 16 and 0.5 m measurement noise the limit is about 43 m/s at 2 Hz, because the gate reaches 21.7 m from the first detection. The three unchosen rows were measured with a build that overrides the head values. All rows cover at most 22 of 24 frames, because a track is confirmed on its third hit.
 
 ### 4. Confirmation and deletion stay as they were
 
