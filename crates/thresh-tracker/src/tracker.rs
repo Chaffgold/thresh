@@ -685,8 +685,16 @@ impl MultiObjectTracker {
     /// detections with [`Self::step_with_ego`] so stationary world objects do
     /// not drift due to ego movement. `measurement_noise_sigma` is in metres
     /// (automotive detections are typically sub-metre).
+    ///
+    /// Its registry is [`HeadRegistry::automotive`]: a detection of class
+    /// `Unknown`, and every detection of the classless [`Self::step`], starts
+    /// a track with [`TrackHead::automotive_unknown`] and not with the
+    /// aerospace fallback head. See there for the speeds and manoeuvres that
+    /// head can follow. Aerospace classes keep their own heads.
     pub fn new_automotive_enu(measurement_noise_sigma: f64, gate_threshold: f64) -> Self {
-        Self::new_cv_position(measurement_noise_sigma, gate_threshold)
+        let mut tracker = Self::new_cv_position(measurement_noise_sigma, gate_threshold);
+        tracker.heads = HeadRegistry::automotive();
+        tracker
     }
 
     /// The association strategy, which is fixed at construction.
@@ -2289,6 +2297,119 @@ mod tests {
             speed < 1.0,
             "parked object should be static, got {speed} m/s"
         );
+    }
+
+    /// Only the automotive constructor swaps the fallback head: the others
+    /// keep the aerospace one, which the synthetic and ADS-B benchmark gates
+    /// are calibrated with.
+    #[test]
+    fn only_the_automotive_tracker_has_the_automotive_unknown_head() {
+        let sigma = |tracker: &MultiObjectTracker| {
+            tracker.heads.get(TargetClass::Unknown).process_noise_sigma
+        };
+        assert_eq!(
+            sigma(&MultiObjectTracker::new_automotive_enu(0.5, 16.0)),
+            TrackHead::automotive_unknown().process_noise_sigma
+        );
+        assert_eq!(
+            sigma(&MultiObjectTracker::new_cv_position(0.5, 16.0)),
+            TrackHead::unknown().process_noise_sigma
+        );
+    }
+
+    /// Whether static object `i` of a row is detected in frame `k`: it
+    /// appears at frame `i / 2` and is hidden in 2 frames of every 7.
+    fn row_object_is_visible(i: usize, k: usize) -> bool {
+        k >= i / 2 && (k + 3 * i) % 7 >= 2
+    }
+
+    /// ID of the confirmed track within `reach` of the point `x` on the
+    /// x axis, if there is one: the nearest of them.
+    fn confirmed_track_at(tracker: &MultiObjectTracker, x: f64, reach: f64) -> Option<TrackId> {
+        tracker
+            .tracks
+            .iter()
+            .filter(|t| t.lifecycle == TrackState::Confirmed)
+            .map(|t| {
+                let offset = (t.state[0] - x).powi(2) + t.state[2].powi(2) + t.state[4].powi(2);
+                (offset.sqrt(), t.id)
+            })
+            .filter(|(offset, _)| *offset <= reach)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, id)| id)
+    }
+
+    /// Feed a row of static unclassified objects that come and go behind
+    /// occlusions, with Gaussian noise of 0.3 m, and return how often an
+    /// object changed track and in how many frames each object had one.
+    fn identity_changes_in_a_static_row(spacing: f64, seed: u64) -> (usize, Vec<usize>) {
+        use rand::SeedableRng;
+        use rand_distr::Distribution;
+        let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+        let noise = rand_distr::Normal::new(0.0, 0.3).unwrap();
+        let (objects, dt) = (20, 0.5);
+        let mut tracker = MultiObjectTracker::new_automotive_enu(0.5, 16.0);
+        let mut identity: Vec<Option<TrackId>> = vec![None; objects];
+        let (mut changes, mut covered) = (0, vec![0; objects]);
+        for k in 0..40 {
+            let visible: Vec<usize> = (0..objects)
+                .filter(|&i| row_object_is_visible(i, k))
+                .collect();
+            let detections: Vec<(DVector<f64>, TargetClass)> = visible
+                .iter()
+                .map(|&i| {
+                    let mut position = DVector::from_fn(3, |_, _| noise.sample(&mut rng));
+                    position[0] += i as f64 * spacing;
+                    (position, TargetClass::Unknown)
+                })
+                .collect();
+            tracker.step_classed(&detections, dt);
+            for &i in &visible {
+                let Some(id) = confirmed_track_at(&tracker, i as f64 * spacing, spacing / 2.0)
+                else {
+                    continue;
+                };
+                covered[i] += 1;
+                let previous = identity[i].replace(id);
+                changes += usize::from(previous.is_some_and(|p| p != id));
+            }
+        }
+        (changes, covered)
+    }
+
+    /// Unclassified static objects 6 m apart (cones, barriers) keep one
+    /// identity each. With the aerospace fallback head they trade them.
+    #[test]
+    fn automotive_tracker_keeps_the_identities_of_static_unclassified_objects() {
+        for seed in 0..10 {
+            let (changes, covered) = identity_changes_in_a_static_row(6.0, seed);
+            assert_eq!(changes, 0, "seed {seed}");
+            for (i, &frames) in covered.iter().enumerate() {
+                let visible = (0..40).filter(|&k| row_object_is_visible(i, k)).count();
+                assert!(
+                    frames + 4 >= visible,
+                    "seed {seed}: object {i} had a track in {frames} of {visible} frames"
+                );
+            }
+        }
+    }
+
+    /// An unclassified object at motorway speed is still one track at 2 Hz:
+    /// the fallback head must not be so tight that it only fits static
+    /// objects.
+    #[test]
+    fn automotive_tracker_holds_a_fast_unclassified_object() {
+        let (dt, speed) = (0.5, 40.0);
+        for axis in [0, 1] {
+            let mut tracker = MultiObjectTracker::new_automotive_enu(0.5, 16.0);
+            for k in 0..12 {
+                let mut position = DVector::from_column_slice(&[10.0, 10.0, 0.0]);
+                position[axis] += speed * dt * k as f64;
+                tracker.step_classed(&[(position, TargetClass::Unknown)], dt);
+            }
+            assert_eq!(tracker.alive_count(), 1, "one track for one object");
+            assert_eq!(tracker.confirmed_count(), 1);
+        }
     }
 
     #[test]

@@ -29,6 +29,9 @@ Each class has a tracking head (`thresh_tracker::heads::TrackHead`) expressing
 its motion priors: speed prior as initial velocity covariance (pedestrian ≪
 car), agility as process noise (motorcycle > car > truck > bus), and
 class-appropriate confirmation/deletion (pedestrians confirm and delete fast).
+`MultiObjectTracker::new_automotive_enu` tracks `Unknown` objects with
+`TrackHead::automotive_unknown`, a fallback on the scale of road objects; other
+trackers keep the aerospace fallback `TrackHead::unknown`.
 
 ## Coordinate frames and ego-motion
 

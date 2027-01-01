@@ -166,6 +166,39 @@ impl TrackHead {
         }
     }
 
+    /// Fallback head of an automotive tracker ([`HeadRegistry::automotive`])
+    /// for detections of class `Unknown`: cones, barriers, debris, animals,
+    /// and whatever a detector could not classify.
+    ///
+    /// The aerospace [`Self::unknown`] head is sized for radar plots: a
+    /// 100 m position and 31.6 m/s velocity birth sigma and 10 m/s² of
+    /// process noise. On sub-metre road detections that gate is wider than
+    /// the spacing of the objects, and neighbouring static objects trade
+    /// identities. This head has the road-scale position prior of the
+    /// automotive family, the car head's agility and the truck and bus
+    /// heads' speed prior (10 m/s).
+    ///
+    /// # Limits
+    ///
+    /// With detections at 2 Hz, 0.5 m measurement noise and a gate of 16:
+    ///
+    /// - Objects faster than about 43 m/s start no confirmed track. Give them
+    ///   a class: the car head follows them.
+    /// - Hard braking or a tight turn (5 m/s² or more) can break a track, as
+    ///   it can with the car head.
+    /// - Static objects less than about 5 m apart can still trade identities.
+    pub fn automotive_unknown() -> Self {
+        Self {
+            class: TargetClass::Unknown,
+            state_dim: 6,
+            process_noise_sigma: 2.0,
+            initial_covariance: vec![4.0, 100.0, 4.0, 100.0, 1.0, 1.0],
+            confirmation: ConfirmationPolicy::new(3, 5),
+            deletion: DeletionPolicy::new(5),
+            model: HeadModel::Cv,
+        }
+    }
+
     /// Build the motion model this head's tracks run, combining the
     /// [`HeadModel`] selector with the head's `process_noise_sigma`
     /// (design Decision 6). Earth-orbit/reentry heads use
@@ -309,6 +342,19 @@ impl Default for HeadRegistry {
 }
 
 impl HeadRegistry {
+    /// The default heads, with [`TrackHead::automotive_unknown`] in place of
+    /// the aerospace [`TrackHead::unknown`] fallback: the registry of a
+    /// tracker of road scenes.
+    pub fn automotive() -> Self {
+        let mut registry = Self::default();
+        for head in &mut registry.heads {
+            if head.class == TargetClass::Unknown {
+                *head = TrackHead::automotive_unknown();
+            }
+        }
+        registry
+    }
+
     /// Look up the track head for a given class.
     pub fn get(&self, class: TargetClass) -> &TrackHead {
         self.heads
@@ -407,6 +453,48 @@ mod tests {
         assert_eq!(reg.get(TargetClass::Bus).class, TargetClass::Unknown);
     }
 
+    #[test]
+    fn automotive_registry_replaces_only_the_unknown_head() {
+        let automotive = HeadRegistry::automotive();
+        let default = HeadRegistry::default();
+        assert_eq!(automotive.heads.len(), default.heads.len());
+        for (ours, theirs) in automotive.heads.iter().zip(&default.heads) {
+            assert_eq!(ours.class, theirs.class);
+            assert_eq!(ours.model, theirs.model);
+            let replaced = ours.class == TargetClass::Unknown;
+            assert_eq!(
+                ours.process_noise_sigma != theirs.process_noise_sigma,
+                replaced,
+                "{:?}",
+                ours.class
+            );
+            assert_eq!(
+                ours.initial_covariance != theirs.initial_covariance,
+                replaced,
+                "{:?}",
+                ours.class
+            );
+        }
+    }
+
+    /// The automotive fallback head is on the scale of the road-user heads:
+    /// no more agile than the most agile of them, born no further from its
+    /// detection, and with a speed prior that covers motorway traffic.
+    #[test]
+    fn automotive_unknown_head_is_road_scale() {
+        let head = TrackHead::automotive_unknown();
+        assert_eq!(head.class, TargetClass::Unknown);
+        assert_eq!(head.model, HeadModel::Cv);
+        assert!(head.process_noise_sigma <= TrackHead::motorcycle().process_noise_sigma);
+        assert!(head.process_noise_sigma >= TrackHead::car().process_noise_sigma);
+        assert_eq!(
+            head.initial_covariance[0],
+            TrackHead::car().initial_covariance[0]
+        );
+        assert!(vel_prior(&head) >= vel_prior(&TrackHead::truck()));
+        assert!(vel_prior(&head) < vel_prior(&TrackHead::unknown()));
+    }
+
     // --- Orbital & ballistic heads (orbital-ballistic-filter-models, §5) ---
 
     /// Task 5.2 regression: `TargetClass::Orbital` resolves to the dedicated
@@ -420,8 +508,10 @@ mod tests {
         assert_eq!(head.state_dim, 6);
     }
 
-    /// Task 5.1: every pre-existing head defaults to the CV model, so the
-    /// dispatch change is behavior-preserving for aircraft/UAV/automotive.
+    /// Task 5.1: every pre-existing head defaults to the CV model. The
+    /// dispatch still changed their behavior, except for the aircraft head:
+    /// it put each head's own `process_noise_sigma` in place of the 5 m/s²
+    /// that every track was predicted with before.
     #[test]
     fn preexisting_heads_default_to_cv_model() {
         for head in [
