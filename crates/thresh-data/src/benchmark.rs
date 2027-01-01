@@ -3357,13 +3357,29 @@ mod tests {
             observe_adsb_states(&states, &manifest.parameters, t0, &enu_ref, ADSB_NOISE_SEED);
         let trajectories = crate::adsb::extract_ground_truth(&states);
         let truth = bin_adsb_ground_truth(&trajectories, 1.0, t0, &enu_ref);
-        let in_place: usize = truth
+        // Which target each detection of a step belongs to.
+        let orders: Vec<Vec<u64>> = truth
             .iter()
-            .flat_map(|(step, truth)| truth.iter().zip(&detections[step]))
-            .filter(|((_, t), d)| (t[0] - d[0]).abs() < 1e-3 && (t[1] - d[1]).abs() < 1e-3)
+            .map(|(step, truth)| {
+                let target_of = |d: &DVector<f64>| {
+                    let same = |t: &[f64; 3]| (0..3).all(|axis| (t[axis] - d[axis]).abs() < 1e-3);
+                    let found = truth.iter().find(|(_, t)| same(t));
+                    found.expect("a detection without noise is at its target").0
+                };
+                detections[step].iter().map(target_of).collect()
+            })
+            .collect();
+        // A shuffle leaves one in six in place by chance: 90 of 540.
+        let in_place: usize = orders
+            .iter()
+            .flat_map(|order| (1u64..).zip(order))
+            .filter(|(place, target)| place == *target)
             .count();
-        // One in six by chance: 90 of 540.
         assert!((50..130).contains(&in_place), "{in_place} of 540 in place");
+        // One fixed wrong order would pass that, so steps must also differ
+        // from the step before.
+        let repeated = orders.windows(2).filter(|pair| pair[0] == pair[1]).count();
+        assert!(repeated < 5, "{repeated} of 89 steps repeat the order");
     }
 
     #[cfg(feature = "adsb")]

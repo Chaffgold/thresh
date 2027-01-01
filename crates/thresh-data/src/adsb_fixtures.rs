@@ -14,8 +14,6 @@
 //! track and climb rate come from the same trajectory as the position, so a
 //! report never contradicts itself.
 
-use rand::SeedableRng;
-use rand::rngs::StdRng;
 use thresh_core::measurement::Measurement;
 use thresh_synth::measurement_gen::{AdsBConfig, generate_adsb};
 use thresh_synth::trajectory::{Segment, SegmentType, Trajectory, Waypoint};
@@ -197,8 +195,9 @@ fn report(id: u32, waypoint: &Waypoint) -> StateVector {
         origin_lon_deg: REF_LON_DEG,
         origin_alt_m: 0.0,
     };
-    // Without noise and dropout the random numbers have no effect.
-    let mut rng = StdRng::seed_from_u64(0);
+    // `generate_adsb` draws random numbers for noise and dropout. Both are off,
+    // so the draws have no effect and need no seed.
+    let mut rng = rand::rng();
     let Some(Measurement::AdsB {
         lat,
         lon,
@@ -331,6 +330,11 @@ mod tests {
                 .push(enu(state));
         }
         tracks
+    }
+
+    #[test]
+    fn generator_output_is_repeatable() {
+        assert_eq!(to_json(&tracon()).unwrap(), to_json(&tracon()).unwrap());
     }
 
     #[test]
