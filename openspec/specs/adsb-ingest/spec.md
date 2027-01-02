@@ -4,6 +4,7 @@
 Ingest of historical ADS-B flight data as measurements and as ground truth for cooperative targets. Covers download by time range, bounding box, and optional ICAO24 filter with local caching and backoff under OpenSky API rate limits; parsing of SBS BaseStation messages and OpenSky JSON state vectors; and conversion to `Measurement::AdsB`, regularly sampled ground-truth trajectories, and ENU coordinates relative to a configurable reference point.
 
 ## Requirements
+
 ### Requirement: Download ADS-B data
 Fetch historical flight data by time range, bounding box, and optional ICAO24 filter. The system MUST support this.
 
@@ -26,11 +27,15 @@ Map parsed ADS-B data to `Measurement::AdsB { lat, lon, alt, velocity, time }`. 
 - **THEN** each state vector SHALL become a `Measurement::AdsB` with lat, lon, alt, velocity, and time fields populated
 
 ### Requirement: Extract ground truth trajectories
-Interpolate ADS-B positions to a regular time grid for ground truth trajectories (ADS-B is itself the "truth" for cooperative targets). The system MUST support this.
+Interpolate ADS-B positions to a regular time grid for ground truth trajectories (ADS-B is itself the "truth" for cooperative targets). The system MUST support this. Trajectories SHALL be returned in ascending ICAO24 order. Their positions SHALL be latitude and longitude in degrees and altitude in metres, as reported.
 
 #### Scenario: Interpolate positions to regular time grid
 - **WHEN** irregularly-spaced ADS-B reports for a single ICAO24 are processed for ground truth
 - **THEN** the extractor SHALL produce a uniformly-sampled trajectory with interpolated positions and velocities
+
+#### Scenario: Order of several aircraft
+- **WHEN** reports of several aircraft are processed for ground truth, in any order
+- **THEN** the trajectories SHALL come back in ascending ICAO24 order, the same in every run
 
 ### Requirement: Coordinate transform
 Convert WGS84 lat/lon/alt to ENU (East-North-Up) local frame relative to a configurable reference point. The system MUST support this.
@@ -52,4 +57,3 @@ Respect OpenSky API rate limits with backoff. The system MUST support this.
 #### Scenario: Back off when rate limited
 - **WHEN** a sequence of API requests exceeds the OpenSky free-tier rate limit and a rate-limit response is received
 - **THEN** the client SHALL wait with exponential backoff before retrying
-
