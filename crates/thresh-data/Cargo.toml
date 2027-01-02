@@ -44,6 +44,13 @@ name = "gen-sgp4-fixtures"
 path = "src/bin/gen_sgp4_fixtures.rs"
 required-features = ["orbital"]
 
+# Writes the flights of the adsb-* benchmark scenarios. Run manually; CI reads
+# the committed output and compares it with the generator in a test.
+[[bin]]
+name = "gen-adsb-fixtures"
+path = "src/bin/gen_adsb_fixtures.rs"
+required-features = ["adsb"]
+
 [dev-dependencies]
 tempfile = "3"
 # Hosts the tier-3 golden envelope test (tests/golden_orbital.rs), which

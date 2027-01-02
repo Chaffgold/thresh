@@ -44,13 +44,11 @@ pub struct ScenarioManifest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ScenarioSource {
     Synthetic,
-    /// ADS-B scenario sourced from a cached state-vector fixture or the
-    /// OpenSky Network REST API. Works the same way as `Orbital`: when
-    /// `state_file` is set, the runner reads that file (JSON-serialised
-    /// `Vec<StateVector>`) from the manifest's directory; otherwise it
-    /// falls back to an authenticated OpenSky call bounded by `bbox`.
-    /// `region` stays in the schema for backwards compatibility and
-    /// is echoed in CLI output so older scenarios still print sensibly.
+    /// ADS-B scenario sourced from a cached state-vector fixture: `state_file`
+    /// is a JSON-serialised `Vec<StateVector>` in the manifest's directory.
+    /// It is optional in the schema, but the runner reports an error without
+    /// it: live OpenSky data is not fetched. The runner does not use `region`
+    /// and `bbox`.
     /// `ref_lat_deg` / `ref_lon_deg` / `ref_alt_m` define the tracker's
     /// local ENU frame origin in degrees (human-editable in TOML).
     AdsB {
@@ -1852,26 +1850,31 @@ fn ballistic_step_data(
 // ADS-B benchmark runner (§7.3 / §7.4)
 // ---------------------------------------------------------------------------
 
+/// Noise seed of every ADS-B benchmark run.
+#[cfg(feature = "adsb")]
+const ADSB_NOISE_SEED: u64 = 0xAD5B_5A5A_5A5A_5A5A;
+
 /// Run an ADS-B benchmark scenario end-to-end.
 ///
-/// Feature-gated on `adsb` because it depends on `OpenSkyClient` (and
-/// therefore `reqwest`) plus `StateVector` / `state_to_measurement` from
-/// the ADS-B module. Downstream callers that always need ADS-B should
-/// build `thresh-data` with `--features adsb`; the CLI surfaces a clean
-/// "feature required" error otherwise.
+/// Feature-gated on `adsb` because it depends on `StateVector` and
+/// `state_to_measurement` from the ADS-B module. Downstream callers that
+/// always need ADS-B should build `thresh-data` with `--features adsb`; the
+/// CLI surfaces a clean "feature required" error otherwise.
 ///
 /// Pipeline:
-/// 1. Load state vectors — from a local cached JSON file (`state_file`
-///    relative to the manifest directory) when set; otherwise from
-///    OpenSky via `OpenSkyClient::fetch_states`. The local-file path is
-///    what lets the CI benchmark gate run ADS-B scenarios offline.
-/// 2. Extract per-ICAO24 ground-truth trajectories via the existing
-///    `extract_ground_truth` pipeline.
-/// 3. Convert each state vector to a noisy ADS-B-sourced Cartesian
-///    detection (WGS84 → ENU relative to the scenario's reference point)
-///    and bin everything by the scenario's `dt` step.
-/// 4. Feed the binned detections into the Cartesian ENU tracker and
-///    compute MOTA / MOTP / IDF1 / HOTA against the ground truth.
+/// 1. Load state vectors from the cached JSON file `state_file`, relative to
+///    the manifest directory. A manifest without one is an error: the runner
+///    does not fetch live data.
+/// 2. Extract per-ICAO24 ground-truth trajectories with
+///    `extract_ground_truth`.
+/// 3. Convert the truth, and a noisy detection per state vector, from WGS84
+///    to ENU metres about the scenario's reference point, and bin both by the
+///    scenario's `dt` step.
+/// 4. Feed the binned detections into the Cartesian ENU tracker and compute
+///    MOTA / MOTP / IDF1 / HOTA and the consistency statistics against the
+///    ground truth.
+///
+/// The truth is on a 1 s grid, so scenarios need `dt = 1.0`.
 ///
 /// `manifest_dir` is the parent of the manifest file — used to resolve
 /// relative `state_file` paths.
@@ -1880,21 +1883,13 @@ pub fn run_adsb_benchmark(
     manifest: &ScenarioManifest,
     manifest_dir: &Path,
 ) -> core::result::Result<BenchmarkResult, String> {
-    use crate::adsb::{StateVector, extract_ground_truth};
-    use rand::SeedableRng;
-    use rand::rngs::StdRng;
-    use rand_distr::Normal;
-
     let start = Instant::now();
-    let params = &manifest.parameters;
-
     let ScenarioSource::AdsB {
-        region,
         state_file,
-        bbox,
         ref_lat_deg,
         ref_lon_deg,
         ref_alt_m,
+        ..
     } = &manifest.source
     else {
         return Err(format!(
@@ -1902,116 +1897,89 @@ pub fn run_adsb_benchmark(
             manifest.source
         ));
     };
-
-    // ---- 1. Load ADS-B state vectors ----
-    let states: Vec<StateVector> = if let Some(file) = state_file {
-        let path = manifest_dir.join(file);
-        let contents = std::fs::read_to_string(&path)
-            .map_err(|e| format!("failed to read ADS-B state file {}: {e}", path.display()))?;
-        serde_json::from_str(&contents).map_err(|e| {
-            format!(
-                "failed to parse ADS-B state file {} as JSON: {e}",
-                path.display()
-            )
-        })?
-    } else {
-        // No cached fixture — fall back to live OpenSky. Requires network
-        // access and usually OpenSky credentials; surfaced as a plain
-        // error so the CI gate's "no network" failure mode is obvious.
-        let _ = region;
-        let _ = bbox;
-        return Err(
-            "no state_file set and live OpenSky fetch is not wired into the \
-             benchmark runner. Provide a cached JSON fixture alongside the \
-             manifest to run offline."
-                .to_string(),
-        );
+    let states = load_adsb_states(state_file.as_deref(), manifest_dir)?;
+    let enu_ref = EnuRef {
+        lat_rad: ref_lat_deg.to_radians(),
+        lon_rad: ref_lon_deg.to_radians(),
+        alt_m: *ref_alt_m,
     };
+    let params = &manifest.parameters;
+    let tracker =
+        MultiObjectTracker::new_cv_position(params.measurement_noise_sigma, params.gate_threshold);
+    let mut result = track_adsb_states(manifest, &states, &enu_ref, tracker, ADSB_NOISE_SEED)?;
+    // Like the other runners, include the time to load the input.
+    result.duration_ms = start.elapsed().as_millis() as u64;
+    Ok(result)
+}
 
+/// Load the cached state vectors of an ADS-B scenario.
+#[cfg(feature = "adsb")]
+fn load_adsb_states(
+    state_file: Option<&str>,
+    manifest_dir: &Path,
+) -> core::result::Result<Vec<crate::adsb::StateVector>, String> {
+    let file = state_file.ok_or(
+        "no state_file set and live OpenSky fetch is not wired into the \
+         benchmark runner. Provide a cached JSON fixture alongside the \
+         manifest to run offline.",
+    )?;
+    let path = manifest_dir.join(file);
+    let contents = std::fs::read_to_string(&path)
+        .map_err(|e| format!("failed to read ADS-B state file {}: {e}", path.display()))?;
+    let states: Vec<crate::adsb::StateVector> = serde_json::from_str(&contents).map_err(|e| {
+        format!(
+            "failed to parse ADS-B state file {} as JSON: {e}",
+            path.display()
+        )
+    })?;
     if states.is_empty() {
         return Err("ADS-B state file contained no state vectors".into());
     }
+    Ok(states)
+}
 
-    // ---- 2. Build ground-truth trajectories (ICAO24 → 1 Hz grid) ----
-    let trajectories = extract_ground_truth(&states);
+/// Track noisy detections of the state vectors with `tracker` and score the
+/// result against the truth derived from the same state vectors.
+#[cfg(feature = "adsb")]
+fn track_adsb_states(
+    manifest: &ScenarioManifest,
+    states: &[crate::adsb::StateVector],
+    enu_ref: &EnuRef,
+    mut tracker: MultiObjectTracker,
+    seed: u64,
+) -> core::result::Result<BenchmarkResult, String> {
+    let start = Instant::now();
+    let params = &manifest.parameters;
+
+    let trajectories = crate::adsb::extract_ground_truth(states);
     if trajectories.is_empty() {
         return Err("extract_ground_truth produced no trajectories".into());
     }
-
-    // Stable target-ID assignment — first-seen ICAO24 order so frame IDs
-    // are reproducible across runs.
-    let id_for_icao24: std::collections::HashMap<String, u64> = trajectories
-        .iter()
-        .enumerate()
-        .map(|(i, t)| (t.icao24.clone(), i as u64 + 1))
-        .collect();
-
-    // ---- 3. Build ENU-frame measurements and ground truth ----
-    let ref_lat_rad = ref_lat_deg.to_radians();
-    let ref_lon_rad = ref_lon_deg.to_radians();
-
     // Earliest timestamp (seconds) across all state vectors — used as the
     // zero of the benchmark time base.
     let t0 = states
         .iter()
-        .filter_map(|s| s.time_position.or(Some(s.last_contact)))
+        .map(|s| s.time_position.unwrap_or(s.last_contact))
         .fold(f64::INFINITY, f64::min);
     if !t0.is_finite() {
         return Err("no timestamps in ADS-B state vectors".into());
     }
 
-    // Detections binned by integer step index.
-    let mut rng = StdRng::seed_from_u64(0xAD5B_5A5A_5A5A_5A5A_u64);
-    let normal = Normal::new(0.0, 1.0).unwrap();
-    let enu_ref = EnuRef {
-        lat_rad: ref_lat_rad,
-        lon_rad: ref_lon_rad,
-        alt_m: *ref_alt_m,
-    };
-    let mut dets_by_step = bin_adsb_detections(&states, params, t0, &enu_ref, &normal, &mut rng);
+    let mut dets_by_step = observe_adsb_states(states, params, t0, enu_ref, seed);
+    let mut gt_by_step = bin_adsb_ground_truth(&trajectories, params.dt, t0, enu_ref);
 
-    // Ground truth binned by step, using the 1-Hz-interpolated entries.
-    let mut gt_by_step: std::collections::BTreeMap<i64, Vec<(u64, [f64; 3])>> =
-        std::collections::BTreeMap::new();
-    for traj in &trajectories {
-        let target_id = id_for_icao24[&traj.icao24];
-        for (offset_s, entry) in traj.entries.iter().enumerate() {
-            let t_abs = traj.start_time + offset_s as f64;
-            let step = ((t_abs - t0) / params.dt).round() as i64;
-            gt_by_step
-                .entry(step)
-                .or_default()
-                .push((target_id, entry.position));
-        }
-    }
+    let steps = || dets_by_step.keys().chain(gt_by_step.keys()).copied();
+    let step_lo = steps().min().unwrap_or(0);
+    let step_hi = steps().max().unwrap_or(0);
 
-    // ---- 4. Step the tracker and collect FrameData ----
-    let mut tracker =
-        MultiObjectTracker::new_cv_position(params.measurement_noise_sigma, params.gate_threshold);
     let mut frame_data_vec: Vec<FrameData> = Vec::new();
     let mut estimate_frames: Vec<EstimateFrame> = Vec::new();
-
-    let step_lo = dets_by_step
-        .keys()
-        .chain(gt_by_step.keys())
-        .min()
-        .copied()
-        .unwrap_or(0);
-    let step_hi = dets_by_step
-        .keys()
-        .chain(gt_by_step.keys())
-        .max()
-        .copied()
-        .unwrap_or(0);
-
     for step in step_lo..=step_hi {
-        let dets: Vec<DVector<f64>> = dets_by_step.remove(&step).unwrap_or_default();
+        let dets = dets_by_step.remove(&step).unwrap_or_default();
         tracker.step(&dets, params.dt);
-
-        let gt_positions: Vec<(u64, [f64; 3])> = gt_by_step.remove(&step).unwrap_or_default();
         push_step_frames(
             &tracker,
-            gt_positions,
+            gt_by_step.remove(&step).unwrap_or_default(),
             &mut frame_data_vec,
             &mut estimate_frames,
         );
@@ -2037,12 +2005,78 @@ pub fn run_adsb_benchmark(
     ))
 }
 
-/// ENU reference point for ADS-B measurement conversion.
+/// Noisy detections per step, in a different order in each step.
+///
+/// The state vectors list the aircraft in the same order every second. Without
+/// the shuffle, a tracker that pairs detections with tracks by their place in
+/// the list would score like a correct one.
+#[cfg(feature = "adsb")]
+fn observe_adsb_states(
+    states: &[crate::adsb::StateVector],
+    params: &ScenarioParameters,
+    t0: f64,
+    enu_ref: &EnuRef,
+    seed: u64,
+) -> std::collections::BTreeMap<i64, Vec<DVector<f64>>> {
+    use rand::seq::SliceRandom;
+
+    let mut rng = StdRng::seed_from_u64(seed);
+    let normal = rand_distr::Normal::new(0.0, 1.0).unwrap();
+    let mut dets_by_step = bin_adsb_detections(states, params, t0, enu_ref, &normal, &mut rng);
+    for detections in dets_by_step.values_mut() {
+        detections.shuffle(&mut rng);
+    }
+    dets_by_step
+}
+
+/// Bin the truth by step, in ENU metres. A target's ID is its place in the
+/// ICAO24 order of `trajectories`, counted from 1.
+#[cfg(feature = "adsb")]
+fn bin_adsb_ground_truth(
+    trajectories: &[crate::adsb::GroundTruthTrajectory],
+    dt: f64,
+    t0: f64,
+    enu_ref: &EnuRef,
+) -> std::collections::BTreeMap<i64, Vec<(u64, [f64; 3])>> {
+    let mut gt_by_step: std::collections::BTreeMap<i64, Vec<(u64, [f64; 3])>> =
+        std::collections::BTreeMap::new();
+    for (target_id, trajectory) in (1u64..).zip(trajectories) {
+        for (offset_s, entry) in trajectory.entries.iter().enumerate() {
+            let t_abs = trajectory.start_time + offset_s as f64;
+            let step = ((t_abs - t0) / dt).round() as i64;
+            let [lat_deg, lon_deg, alt_m] = entry.position;
+            let enu = enu_ref.to_enu(lat_deg, lon_deg, alt_m);
+            gt_by_step
+                .entry(step)
+                .or_default()
+                .push((target_id, [enu.x, enu.y, enu.z]));
+        }
+    }
+    gt_by_step
+}
+
+/// ENU reference point of an ADS-B scenario.
 #[cfg(feature = "adsb")]
 struct EnuRef {
     lat_rad: f64,
     lon_rad: f64,
     alt_m: f64,
+}
+
+#[cfg(feature = "adsb")]
+impl EnuRef {
+    /// Convert a reported position to ENU metres about this point. Truth and
+    /// detections both go through here, so they share one frame.
+    fn to_enu(&self, lat_deg: f64, lon_deg: f64, alt_m: f64) -> Vector3<f64> {
+        thresh_core::geodetic::wgs84_to_enu(
+            lat_deg.to_radians(),
+            lon_deg.to_radians(),
+            alt_m,
+            self.lat_rad,
+            self.lon_rad,
+            self.alt_m,
+        )
+    }
 }
 
 /// Bin ADS-B state vectors into per-step noisy ENU detection vectors.
@@ -2055,12 +2089,8 @@ fn bin_adsb_detections(
     normal: &rand_distr::Normal<f64>,
     rng: &mut impl rand::Rng,
 ) -> std::collections::BTreeMap<i64, Vec<DVector<f64>>> {
-    let ref_lat_rad = enu_ref.lat_rad;
-    let ref_lon_rad = enu_ref.lon_rad;
-    let ref_alt_m = enu_ref.alt_m;
     use crate::adsb::state_to_measurement;
     use rand_distr::Distribution;
-    use thresh_core::geodetic::wgs84_to_enu;
 
     let mut dets_by_step: std::collections::BTreeMap<i64, Vec<DVector<f64>>> =
         std::collections::BTreeMap::new();
@@ -2074,14 +2104,7 @@ fn bin_adsb_detections(
             ..
         }) = state_to_measurement(sv)
         {
-            let enu = wgs84_to_enu(
-                lat.to_radians(),
-                lon.to_radians(),
-                alt,
-                ref_lat_rad,
-                ref_lon_rad,
-                ref_alt_m,
-            );
+            let enu = enu_ref.to_enu(lat, lon, alt);
             let step = ((time - t0) / params.dt).round() as i64;
             let noisy = DVector::from_column_slice(&[
                 enu.x + params.measurement_noise_sigma * normal.sample(rng),
@@ -3107,10 +3130,7 @@ mod tests {
                 atmosphere_bias: None,
                 atmosphere_correction: false,
             },
-            baselines: Some(Baselines {
-                mota: Some(-1.0),
-                ..Baselines::default()
-            }),
+            baselines: None,
         }
     }
 
@@ -3223,69 +3243,229 @@ mod tests {
     }
 
     #[cfg(feature = "adsb")]
-    #[test]
-    fn run_adsb_benchmark_runs_committed_single_flight_fixture() {
-        // Runs the real `adsb-single-flight.json` fixture through the
-        // library-level runner (not just the CLI subprocess test) so
-        // coverage of the long tracker-step loop, `extract_ground_truth`
-        // interpolation, and the per-step bin / filter / collect paths
-        // is attributed directly to `benchmark.rs` rather than to the
-        // `tests/thresh_data_cli.rs` integration harness.
+    fn committed_adsb_scenario(
+        name: &str,
+    ) -> (ScenarioManifest, Vec<crate::adsb::StateVector>, EnuRef) {
         let scenarios = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scenarios");
-        let manifest_path = scenarios.join("adsb-single-flight.toml");
-        assert!(manifest_path.exists(), "fixture missing");
-        let manifest = load_scenario(&manifest_path).expect("load manifest");
-        let result = run_adsb_benchmark(&manifest, &scenarios).expect("run_adsb_benchmark");
-        assert_eq!(result.scenario, "adsb-single-flight");
+        let manifest = load_scenario(&scenarios.join(format!("{name}.toml"))).expect("manifest");
+        let states =
+            load_adsb_states(Some(&format!("{name}.json")), &scenarios).expect("state vectors");
+        let enu_ref = EnuRef {
+            lat_rad: crate::adsb_fixtures::REF_LAT_DEG.to_radians(),
+            lon_rad: crate::adsb_fixtures::REF_LON_DEG.to_radians(),
+            alt_m: 0.0,
+        };
+        (manifest, states, enu_ref)
     }
 
+    /// Run a committed ADS-B scenario with another process noise for its
+    /// tracks (class `Unknown`), gate or noise seed, and return the result and
+    /// the baselines it violates.
     #[cfg(feature = "adsb")]
-    #[test]
-    fn run_adsb_benchmark_runs_committed_tracon_fixture() {
-        let scenarios = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scenarios");
-        let manifest_path = scenarios.join("adsb-tracon.toml");
-        assert!(manifest_path.exists(), "fixture missing");
-        let manifest = load_scenario(&manifest_path).expect("load manifest");
-        let result = run_adsb_benchmark(&manifest, &scenarios).expect("run_adsb_benchmark");
-        assert_eq!(result.scenario, "adsb-tracon");
-    }
-
-    #[cfg(feature = "adsb")]
-    #[test]
-    fn run_adsb_benchmark_runs_on_valid_fixture() {
-        // Minimal valid fixture: 3 samples of 1 aircraft descending
-        // into JFK over 3 seconds. Just enough to exercise the happy
-        // path end-to-end through `extract_ground_truth` and the
-        // tracker step loop.
-        let json = r#"[
-            {"icao24":"abc123","callsign":"T1","origin_country":"US",
-             "time_position":1700000000.0,"last_contact":1700000000.0,
-             "longitude":-73.7,"latitude":40.70,"baro_altitude":1000.0,
-             "on_ground":false,"velocity":100.0,"true_track":260.0,
-             "vertical_rate":-5.0,"geo_altitude":1000.0},
-            {"icao24":"abc123","callsign":"T1","origin_country":"US",
-             "time_position":1700000001.0,"last_contact":1700000001.0,
-             "longitude":-73.75,"latitude":40.68,"baro_altitude":900.0,
-             "on_ground":false,"velocity":100.0,"true_track":260.0,
-             "vertical_rate":-100.0,"geo_altitude":900.0},
-            {"icao24":"abc123","callsign":"T1","origin_country":"US",
-             "time_position":1700000002.0,"last_contact":1700000002.0,
-             "longitude":-73.78,"latitude":40.65,"baro_altitude":800.0,
-             "on_ground":false,"velocity":100.0,"true_track":260.0,
-             "vertical_rate":-100.0,"geo_altitude":800.0}
-        ]"#;
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("valid.json"), json).unwrap();
-        let manifest = adsb_manifest(Some("valid.json"));
+    fn run_adsb_variant(
+        name: &str,
+        process_noise: Option<f64>,
+        gate: Option<f64>,
+        seed: u64,
+    ) -> (BenchmarkResult, Vec<String>) {
+        let (manifest, states, enu_ref) = committed_adsb_scenario(name);
+        let params = &manifest.parameters;
+        let mut tracker = MultiObjectTracker::new_cv_position(
+            params.measurement_noise_sigma,
+            gate.unwrap_or(params.gate_threshold),
+        );
+        for head in &mut tracker.heads.heads {
+            if head.class == TargetClass::Unknown {
+                head.process_noise_sigma = process_noise.unwrap_or(head.process_noise_sigma);
+            }
+        }
         let result =
-            run_adsb_benchmark(&manifest, dir.path()).expect("valid fixture must run end-to-end");
+            track_adsb_states(&manifest, &states, &enu_ref, tracker, seed).expect("ADS-B run");
+        let failures = check_regression(&result, manifest.baselines.as_ref().expect("baselines"));
+        (result, failures)
+    }
+
+    /// The committed scenarios meet their baselines, and the only misses are
+    /// the two frames before each track is confirmed.
+    #[cfg(feature = "adsb")]
+    #[test]
+    fn committed_adsb_scenarios_track_every_aircraft() {
+        let scenarios = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scenarios");
+        for (name, frames) in [("adsb-single-flight", 60.0), ("adsb-tracon", 90.0)] {
+            let manifest = load_scenario(&scenarios.join(format!("{name}.toml"))).unwrap();
+            let result = run_adsb_benchmark(&manifest, &scenarios).expect("run_adsb_benchmark");
+            assert_eq!(result.scenario, name);
+            assert!(
+                (result.mota - (1.0 - 2.0 / frames)).abs() < 1e-9,
+                "{result:?}"
+            );
+            assert_eq!(result.id_switches, 0);
+            let baselines = manifest.baselines.expect("baselines");
+            assert!(baselines.mota.expect("a MOTA floor") > 0.0);
+            assert!(baselines.idf1.expect("an IDF1 floor") > 0.0);
+            assert_eq!(check_regression(&result, &baselines), Vec::<String>::new());
+        }
+    }
+
+    /// Truth and detections of the same report are the same point in ENU
+    /// metres. The truth used to stay in degrees.
+    #[cfg(feature = "adsb")]
+    #[test]
+    fn adsb_truth_and_detections_share_one_frame() {
+        let (mut manifest, states, enu_ref) = committed_adsb_scenario("adsb-tracon");
+        manifest.parameters.measurement_noise_sigma = 0.0;
+        let t0 = states[0].last_contact;
+        let normal = rand_distr::Normal::new(0.0, 1.0).unwrap();
+        let mut rng = StdRng::seed_from_u64(0);
+        let detections = bin_adsb_detections(
+            &states,
+            &manifest.parameters,
+            t0,
+            &enu_ref,
+            &normal,
+            &mut rng,
+        );
+        let truth = bin_adsb_ground_truth(
+            &crate::adsb::extract_ground_truth(&states),
+            1.0,
+            t0,
+            &enu_ref,
+        );
+        assert_eq!(truth.len(), 90);
+        for (step, truth) in &truth {
+            let detections = &detections[step];
+            assert_eq!(truth.len(), 6);
+            assert_eq!(detections.len(), 6);
+            // Both are in ICAO24 order.
+            for ((_, t), d) in truth.iter().zip(detections) {
+                for axis in 0..3 {
+                    assert!((t[axis] - d[axis]).abs() < 1e-3, "step {step}: {t:?} {d:?}");
+                }
+            }
+        }
+    }
+
+    /// Association by list position must not pass: the detections of a step
+    /// are rarely in the order of the truth.
+    #[cfg(feature = "adsb")]
+    #[test]
+    fn adsb_detections_arrive_in_varying_order() {
+        let (mut manifest, states, enu_ref) = committed_adsb_scenario("adsb-tracon");
+        manifest.parameters.measurement_noise_sigma = 0.0;
+        let t0 = states[0].last_contact;
+        let detections =
+            observe_adsb_states(&states, &manifest.parameters, t0, &enu_ref, ADSB_NOISE_SEED);
+        let trajectories = crate::adsb::extract_ground_truth(&states);
+        let truth = bin_adsb_ground_truth(&trajectories, 1.0, t0, &enu_ref);
+        // Which target each detection of a step belongs to.
+        let orders: Vec<Vec<u64>> = truth
+            .iter()
+            .map(|(step, truth)| {
+                let target_of = |d: &DVector<f64>| {
+                    let same = |t: &[f64; 3]| (0..3).all(|axis| (t[axis] - d[axis]).abs() < 1e-3);
+                    let found = truth.iter().find(|(_, t)| same(t));
+                    found.expect("a detection without noise is at its target").0
+                };
+                detections[step].iter().map(target_of).collect()
+            })
+            .collect();
+        // A shuffle leaves one in six in place by chance: 90 of 540.
+        let in_place: usize = orders
+            .iter()
+            .flat_map(|order| (1u64..).zip(order))
+            .filter(|(place, target)| place == *target)
+            .count();
+        assert!((50..130).contains(&in_place), "{in_place} of 540 in place");
+        // One fixed wrong order would pass that, so steps must also differ
+        // from the step before.
+        let repeated = orders.windows(2).filter(|pair| pair[0] == pair[1]).count();
+        assert!(repeated < 5, "{repeated} of 89 steps repeat the order");
+    }
+
+    #[cfg(feature = "adsb")]
+    #[test]
+    fn adsb_benchmark_repeated_runs_identical() {
+        for name in ["adsb-single-flight", "adsb-tracon"] {
+            let (first, _) = run_adsb_variant(name, None, None, ADSB_NOISE_SEED);
+            let (second, _) = run_adsb_variant(name, None, None, ADSB_NOISE_SEED);
+            assert_identical_metrics(&first, &second);
+        }
+    }
+
+    /// The baselines fail for a mistuned filter and for a gate that rejects
+    /// correct detections. Wrong process noise leaves MOTA above its floor:
+    /// only the other baselines see it. One aircraft gives too few samples to
+    /// see too much process noise.
+    #[cfg(feature = "adsb")]
+    #[test]
+    fn adsb_baselines_catch_a_mistuned_tracker() {
+        for (name, process_noise, gate) in [
+            ("adsb-single-flight", Some(0.1), None),
+            ("adsb-single-flight", None, Some(1.0)),
+            ("adsb-tracon", Some(0.1), None),
+            ("adsb-tracon", Some(50.0), None),
+            ("adsb-tracon", None, Some(1.0)),
+        ] {
+            let (result, failures) = run_adsb_variant(name, process_noise, gate, ADSB_NOISE_SEED);
+            assert!(
+                !failures.is_empty(),
+                "{name}: process noise {process_noise:?}, gate {gate:?} passed: {result:?}"
+            );
+            if process_noise.is_some() {
+                assert!(!failures.iter().any(|f| f.contains("MOTA")), "{failures:?}");
+            }
+        }
+    }
+
+    /// Calibration of the ADS-B baselines: the range of every statistic over
+    /// 200 noise seeds. Run with
+    /// `cargo test --release -p thresh-data --features adsb --lib calibrate_adsb -- --ignored --nocapture`.
+    #[cfg(feature = "adsb")]
+    #[test]
+    #[ignore = "prints calibration data"]
+    fn calibrate_adsb_baselines() {
+        for name in ["adsb-single-flight", "adsb-tracon"] {
+            for (label, process_noise, gate) in [
+                ("correct", None, None),
+                ("process noise 0.1", Some(0.1), None),
+                ("process noise 50", Some(50.0), None),
+                ("gate 1", None, Some(1.0)),
+            ] {
+                let runs: Vec<_> = std::iter::once(ADSB_NOISE_SEED)
+                    .chain(1..=200)
+                    .map(|seed| run_adsb_variant(name, process_noise, gate, seed))
+                    .collect();
+                let range = |value: fn(&BenchmarkResult) -> Option<f64>| {
+                    let values = || runs[1..].iter().filter_map(|(r, _)| value(r));
+                    let fixed = value(&runs[0].0).unwrap_or(f64::NAN);
+                    let low = values().fold(f64::INFINITY, f64::min);
+                    let high = values().fold(f64::NEG_INFINITY, f64::max);
+                    format!("{fixed:.4} [{low:.4}, {high:.4}]")
+                };
+                let failed = runs[1..].iter().filter(|(_, f)| !f.is_empty()).count();
+                println!(
+                    "{name}, {label}: MOTA {} IDF1 {} ANEES {} ANIS {}, {failed} of 200 seeds fail",
+                    range(|r| Some(r.mota)),
+                    range(|r| Some(r.idf1)),
+                    range(|r| r.anees),
+                    range(|r| r.anis),
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "adsb")]
+    #[test]
+    fn run_adsb_benchmark_runs_on_a_flight_shorter_than_confirmation() {
+        let states = crate::adsb_fixtures::single_flight();
+        let json = crate::adsb_fixtures::to_json(&states[..2]).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("short.json"), json).unwrap();
+        let manifest = adsb_manifest(Some("short.json"));
+        let result = run_adsb_benchmark(&manifest, dir.path()).expect("short flight must run");
         assert_eq!(result.scenario, "adsb-test");
-        // The runner always produces a duration, even on a tiny fixture.
-        // We don't assert on the metric values themselves because the
-        // tracker's M-of-N confirmation window is longer than the 3-sample
-        // fixture — the important thing is the pipeline completes and
-        // emits a BenchmarkResult struct.
-        assert!(result.id_switches == 0);
+        // Two frames of truth, and no track is confirmed yet.
+        assert_eq!(result.mota, 0.0);
     }
 
     // ---- nuScenes runner (§7.7) ----
@@ -3427,9 +3607,9 @@ mod tests {
     // ---------------------------------------------------------------------
 
     /// Spec "Existing TOMLs parse unchanged": every scenario TOML already
-    /// committed under `scenarios/` deserializes, and every one except
-    /// `synth-cv-clean` (whose bounds task 6.6 calibrated and committed)
-    /// carries no consistency bounds — because absent bounds short-circuit
+    /// committed under `scenarios/` deserializes, and every one except the
+    /// calibrated ones (`synth-cv-clean` from task 6.6, and the ADS-B
+    /// scenarios from `repair-adsb-benchmarks`) carries no consistency bounds — because absent bounds short-circuit
     /// `check_bound`, their regression-check outcome on any result is
     /// exactly the pre-change MOT-floor outcome.
     #[test]
@@ -3446,14 +3626,17 @@ mod tests {
             let Some(b) = &manifest.baselines else {
                 continue;
             };
-            if manifest.name == "synth-cv-clean" {
-                // The one calibrated gate (task 6.6): all four bounds set.
+            if ["synth-cv-clean", "adsb-single-flight", "adsb-tracon"]
+                .contains(&manifest.name.as_str())
+            {
+                // The calibrated gates: all four bounds set.
                 assert!(
                     b.anees_min.is_some()
                         && b.anees_max.is_some()
                         && b.anis_min.is_some()
                         && b.anis_max.is_some(),
-                    "synth-cv-clean must carry its calibrated consistency bounds"
+                    "{} must carry its calibrated consistency bounds",
+                    manifest.name
                 );
                 continue;
             }
@@ -3463,8 +3646,8 @@ mod tests {
                     && b.anees_max.is_none()
                     && b.anis_min.is_none()
                     && b.anis_max.is_none(),
-                "{} must not declare consistency bounds (task 6.6 owns synth-cv-clean \
-                 calibration; orbital section 6 owns the rest)",
+                "{} must not declare consistency bounds without calibration: add it \
+                 to the calibrated scenarios above",
                 path.display()
             );
             // Outcome unchanged: with no consistency bounds, only the MOT

@@ -1,8 +1,9 @@
 name = "adsb-tracon"
-description = "Synthetic 4-aircraft TRACON approach to JFK from NE / SE / NW / SW. Exercises the multi-target ADS-B pipeline: state-vector ingestion, WGS84→ENU, ground-truth extraction, and tracker data-association across overlapping descents. Deterministic fixture so the CI gate is reproducible and runs offline."
+description = "Six synthetic aircraft around two parallel runways at JFK, reported by ADS-B once per second: two established on final, two turning onto final from opposite sides, and two level transits that each cross an arrival 1000 ft above it. Exercises the multi-target ADS-B pipeline: state-vector ingestion, WGS84→ENU, ground-truth extraction and data association. Cached state vectors, so it runs offline in the CI benchmark gate."
 
 [source.AdsB]
 region = "JFK-TRACON"
+# Written by `cargo run -p thresh-data --features adsb --bin gen-adsb-fixtures`.
 state_file = "adsb-tracon.json"
 ref_lat_deg = 40.6413
 ref_lon_deg = -73.7781
@@ -12,14 +13,27 @@ ref_alt_m = 0.0
 duration_s = 90.0
 dt = 1.0
 measurement_noise_sigma = 50.0
-gate_threshold = 500.0
+# See adsb-single-flight.toml.
+gate_threshold = 50.0
 
 [baselines]
-# No MOTA floor — same rationale as adsb-single-flight.toml (task 6.6 of
-# `orbital-ballistic-filter-models`: no negative smoke values anywhere).
-# Measured MOTA on this fixture is -0.9556 (three consecutive runs,
-# deterministic and bitwise-identical; platform: macos-local, 2026-07-12):
-# the 90 s window is dominated by confirmation-lag false negatives across
-# the 4 simultaneous descents, so no honest floor above 0 exists yet.
-# The association path this scenario exists to exercise still fails CI
-# through the runner's error path on catastrophic breakage.
+# Calibrated on 2027-01-01 (macOS, `calibrate_adsb_baselines` in
+# src/benchmark.rs). Scores of this seeded run: MOTA 0.9778, IDF1 0.9888, no
+# ID switches. The only misses are the two frames before each track is
+# confirmed. Floors are the scores - 0.15.
+mota = 0.82
+idf1 = 0.83
+# ANEES and ANIS: the range over 200 noise seeds, widened by 0.15.
+#   ANEES 2.9089 in this run, [2.2360, 2.9150] over the seeds
+#   ANIS  2.7347 in this run, [2.3329, 2.8295] over the seeds
+# Not the theoretical 95% interval ([2.79, 3.21]) that synth-cv-clean uses:
+# the tracks have 10 m/s^2 of process noise, more than these aircraft need,
+# so a correct run tends to lie below it.
+# Faults that leave MOTA above its floor:
+#   process noise 0.1 m/s^2 -> ANEES 10.7, ANIS 4.1
+#   process noise 50 m/s^2  -> ANIS 2.11
+# Pairing detections with tracks by list position gives MOTA -0.83.
+anees_min = 2.08
+anees_max = 3.07
+anis_min = 2.18
+anis_max = 2.98
